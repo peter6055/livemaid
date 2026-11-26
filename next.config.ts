@@ -35,6 +35,7 @@ const nextConfig: NextConfig = {
     ? process.env.ALLOWED_DEV_ORIGINS.split(",").map((s) => s.trim())
     : [],
   experimental: {
+    agentUpgrade: "security",
     // The public origin comes from BASE_URL at runtime; server-action CSRF
     // checks trust the proxy via X-Forwarded-Host.
     serverActions: {
