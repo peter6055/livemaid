@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRandomPort } from "./get-random-port.mjs";
 
@@ -8,9 +8,15 @@ export default async function globalSetup() {
   const tmpRoot = join(process.cwd(), "tmp");
   mkdirSync(tmpRoot, { recursive: true });
   const distDir = mkdtempSync(join(tmpRoot, "livemaid-test-next-"));
+  // File-system storage backend: keep every seeded diagram/ folder out of the repo's real `data/`.
+  const dataDir = mkdtempSync(join(tmpRoot, "livemaid-test-data-"));
+  // next dev appends this run's temporary distDir to tsconfig `include`; restore it afterwards.
+  const tsconfigPath = join(process.cwd(), "tsconfig.json");
+  const tsconfigSnapshot = readFileSync(tsconfigPath, "utf8");
   const baseURL = `http://localhost:${port}`;
   process.env.PLAYWRIGHT_BASE_URL = baseURL;
   process.env.NEXT_TEST_DIST_DIR = distDir;
+  process.env.LIVEMAID_DATA_DIR = dataDir;
   console.log(`[globalSetup] Starting test dev server on ${baseURL}`);
   console.log(`[globalSetup] Using distDir: ${distDir}`);
 
@@ -28,6 +34,7 @@ export default async function globalSetup() {
         // Never let a local `.env` point the test server at the real database.
         MONGODB_URI: process.env.MONGODB_URI || "mongodb://localhost:27017/livemaid_test",
         NEXT_TEST_DIST_DIR: distDir,
+        LIVEMAID_DATA_DIR: dataDir,
       },
     });
 
@@ -118,5 +125,7 @@ export default async function globalSetup() {
     } catch {
       // Process already exited.
     }
+    rmSync(dataDir, { recursive: true, force: true });
+    writeFileSync(tsconfigPath, tsconfigSnapshot);
   };
 }

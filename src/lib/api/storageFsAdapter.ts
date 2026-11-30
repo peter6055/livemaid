@@ -19,9 +19,11 @@ import {
 } from "./storageTypes";
 
 export function createFileSystemStorageAdapter(): StorageAdapter {
+  // Tests point LIVEMAID_DATA_DIR at a throwaway directory so specs never write into the user's
+  // real `data/` store.
   const DATA_DIR = IS_DEMO_MODE
     ? path.join(process.cwd(), "demo")
-    : path.join(process.cwd(), "data");
+    : process.env.LIVEMAID_DATA_DIR || path.join(process.cwd(), "data");
   const FOLDERS_DIR = path.join(DATA_DIR, "folders");
 
   async function ensureDataDir() {

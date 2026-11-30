@@ -8,6 +8,8 @@ async function main() {
   const tmpRoot = join(process.cwd(), "tmp");
   mkdirSync(tmpRoot, { recursive: true });
   const distDir = mkdtempSync(join(tmpRoot, "livemaid-test-next-"));
+  // Keep manual test-server runs from writing diagrams into the repo's real `data/`.
+  const dataDir = mkdtempSync(join(tmpRoot, "livemaid-test-data-"));
   const url = `http://localhost:${port}`;
   console.log(`Starting test dev server on ${url}`);
   console.log(`Using distDir: ${distDir}`);
@@ -27,6 +29,7 @@ async function main() {
         // Never let a local `.env` point the test server at the real database.
         MONGODB_URI: process.env.MONGODB_URI || "mongodb://localhost:27017/livemaid_test",
         NEXT_TEST_DIST_DIR: distDir,
+        LIVEMAID_DATA_DIR: dataDir,
       },
     });
   // Next 16 stops `next dev` once per distDir to show its agent upgrade reminder.

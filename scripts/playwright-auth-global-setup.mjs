@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MongoClient } from "mongodb";
 import { getRandomPort } from "./get-random-port.mjs";
@@ -64,6 +64,11 @@ export default async function globalSetup() {
   const tmpRoot = join(process.cwd(), "tmp");
   mkdirSync(tmpRoot, { recursive: true });
   const distDir = mkdtempSync(join(tmpRoot, "livemaid-auth-next-"));
+  // Auth mode stores diagrams in MongoDB, but preferences/secrets still use the FS data dir.
+  const dataDir = mkdtempSync(join(tmpRoot, "livemaid-auth-data-"));
+  // next dev appends this run's temporary distDir to tsconfig `include`; restore it afterwards.
+  const tsconfigPath = join(process.cwd(), "tsconfig.json");
+  const tsconfigSnapshot = readFileSync(tsconfigPath, "utf8");
   const baseURL = `http://127.0.0.1:${port}`;
 
   // Workers are forked after globalSetup, so these reach the app under test.
@@ -92,6 +97,7 @@ export default async function globalSetup() {
         DEMO_MODE: "false",
         NODE_ENV: "development",
         NEXT_TEST_DIST_DIR: distDir,
+        LIVEMAID_DATA_DIR: dataDir,
       },
     });
 
@@ -185,5 +191,7 @@ export default async function globalSetup() {
     }
 
     await resetDatabase(mongoUri);
+    rmSync(dataDir, { recursive: true, force: true });
+    writeFileSync(tsconfigPath, tsconfigSnapshot);
   };
 }

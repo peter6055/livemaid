@@ -2,11 +2,11 @@
 
 ## Test File Conventions
 
-- All tests in TypeScript under `src/test/`.
+- Unit tests in TypeScript under `test/`; Playwright specs under `e2e/`.
 - Unit: Vitest `*.test.ts` — `npm run test`.
 - E2E: Playwright `*.spec.ts` — two entrypoints:
   - `npm run test:e2e` — default/standalone suite (`playwright.config.ts`). It excludes the
-    auth-mode specs under `src/test/e2e/**`.
+    auth-mode specs under `e2e/auth/**`.
   - `npm run test:e2e:auth` — real auth-mode suite (`playwright.auth.config.ts`), requires MongoDB.
 - `playwright.config.ts` uses `testMatch: "**/*.spec.ts"` and `testIgnore: ["**/e2e/**"]`.
 - No co-located tests, no `__tests__/`, no Python/shell ad-hoc test scripts.
@@ -43,10 +43,10 @@ When done testing: `tmux kill-session -t livemaid-test`.
 
 `npm run test:e2e:auth` runs `playwright test --config playwright.auth.config.ts` against real
 auth/workspace mode. It is separate from the default `npm run test:e2e`, which uses
-`scripts/playwright-global-setup.mjs` with workspace/auth disabled and excludes `src/test/e2e/**`
+`scripts/playwright-global-setup.mjs` with workspace/auth disabled and excludes `e2e/auth/**`
 via `testIgnore`.
 
-- **Config:** `playwright.auth.config.ts` at the repo root, `testDir: "./src/test/e2e"`, one worker
+- **Config:** `playwright.auth.config.ts` at the repo root, `testDir: "./e2e/auth"`, one worker
   (shared test DB), 0 retries, 90s timeout, HTML report in `playwright-report/`.
 - **Global setup:** `scripts/playwright-auth-global-setup.mjs` starts a real `next dev` on a random
   free port (20000–30000) with a unique temporary `NEXT_TEST_DIST_DIR` under `tmp/`, and forces auth
@@ -61,9 +61,11 @@ via `testIgnore`.
   ObjectIds; sessions are real signed `next-auth.session-token` JWTs (`@auth/core/jwt`, salt
   `next-auth.session-token`). Tests never mock the API — they hit the real proxy and route handlers.
 - **Data:** diagrams/folders are created through the API and soft-deleted afterwards, like the rest
-  of the E2E suite. The file-system backend keeps the `data/*.json` records with `deletedAt` set.
-- **Suites:** `src/test/e2e/auth-routes.spec.ts` (routing/session basics) and
-  `src/test/e2e/auth-workspace.spec.ts` (workspace data scoping, create dialog, comments,
+  of the E2E suite. Both Playwright setups and `npm run test:dev` point `LIVEMAID_DATA_DIR` at a
+  temporary directory under `tmp/` (removed on teardown), so specs never write into the repo's real
+  `data/` store.
+- **Suites:** `e2e/auth/auth-routes.spec.ts` (routing/session basics) and
+  `e2e/auth/auth-workspace.spec.ts` (workspace data scoping, create dialog, comments,
   member/admin permissions).
 - **Debug:** `npx playwright test --config playwright.auth.config.ts` (add `--headed`, `--grep`, or a
   file path). Open the HTML report in `playwright-report/`.

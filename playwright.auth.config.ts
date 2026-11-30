@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
-  testDir: "./src/test/e2e",
+  testDir: "./e2e/auth",
   testMatch: "**/*.spec.ts",
   timeout: 90_000,
   fullyParallel: false,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { removeEmptySequenceBlocks } from "./mutations";
+import { removeEmptySequenceBlocks } from "@/lib/diagrams/sequence/mutations";
 
 describe("removeEmptySequenceBlocks", () => {
   it("removes an opt block left with no children", () => {

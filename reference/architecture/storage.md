@@ -16,7 +16,7 @@
 All persistence goes through a single **`StorageAdapter` interface**, never the file system directly:
 
 - **`src/lib/api/storageTypes.ts`** — domain types (`DiagramDocument`, `Folder`, `VersionHistoryEntry`), `normalize*` hydration helpers, the `IS_DEMO_MODE` flag, and the `StorageAdapter` interface (the full persistence contract: `getDiagrams`/`getDiagram`/`saveDiagram`/`deleteDiagram` + the `Folder` equivalents + `deleteFolderCascade`).
-- **`src/lib/api/storageFsAdapter.ts`** — `createFileSystemStorageAdapter()`, the only module that imports `fs`. Owns `data/` vs `demo/` selection and the demo-mode write no-ops.
+- **`src/lib/api/storageFsAdapter.ts`** — `createFileSystemStorageAdapter()`, the only module that imports `fs`. Owns `data/` vs `demo/` selection (override the `data/` root with `LIVEMAID_DATA_DIR`, used by the test harness) and the demo-mode write no-ops.
 - **`src/lib/api/storage.ts`** — the public façade everything imports (`@/lib/api/storage`). Re-exports the types and delegates each function to the active adapter. **Swapping backends is a one-line change here** (`createFileSystemStorageAdapter()` → `createMongoStorageAdapter()`); API routes and the frontend keep their identical imports.
 
 **To move diagrams/folders to MongoDB**: implement `createMongoStorageAdapter()` against the same interface (`replaceOne`/`findOne`/`find({deletedAt:null})`, indexes on `folderId`/`parentId`/`deletedAt`/`updatedAt`, atomic `findOneAndUpdate`, `deleteFolderCascade` as two `updateMany` in a transaction), promote `versionHistory` to a `versions` collection, and flip the one line in `storage.ts`.

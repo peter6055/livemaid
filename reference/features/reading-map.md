@@ -55,7 +55,7 @@ Then read the relevant deep-dive:
 
 ## Testing Conventions
 
-- All tests in TypeScript under `src/test/`.
+- Unit tests in TypeScript under `test/` (Vitest); Playwright specs under `e2e/`.
 - Unit tests: Vitest, `*.test.ts`, run `npm run test`.
 - E2E: Playwright, `*.spec.ts`, run `npm run test:e2e`.
 - Do not co-locate tests or add `__tests__/` directories.

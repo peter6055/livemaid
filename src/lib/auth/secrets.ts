@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-const DATA_DIR = path.join(process.cwd(), "data");
+const DATA_DIR = process.env.LIVEMAID_DATA_DIR || path.join(process.cwd(), "data");
 const SECRETS_DIR = path.join(DATA_DIR, ".livemaid");
 
 const AUTH_SECRET_FILE = path.join(SECRETS_DIR, "auth-secret");

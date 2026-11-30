@@ -137,7 +137,7 @@ Promoting a member to admin widens what they see to include standalone-era data;
 ### Unit / integration
 
 ```bash
-npm run test -- src/test/auth/
+npm run test -- test/auth/
 ```
 
 ### Manual end-to-end
@@ -165,8 +165,8 @@ Requires MongoDB (default `mongodb://localhost:27017/livemaid_e2e_auth`, overrid
 - No API mocks: tests exercise the real `src/proxy.ts` guards and route handlers.
 - Diagram/folder fixtures are API-created and soft-deleted afterwards (the diagram file-system backend keeps
   `data/*.json` with `deletedAt` set, as in the rest of the E2E suite).
-- Suites: `src/test/e2e/auth-routes.spec.ts`, `src/test/e2e/auth-workspace.spec.ts`; the default
-  `npm run test:e2e` excludes `src/test/e2e/**`.
+- Suites: `e2e/auth/auth-routes.spec.ts`, `e2e/auth/auth-workspace.spec.ts`; the default
+  `npm run test:e2e` excludes `e2e/auth/**`; `npm run test:e2e:auth` runs them.
 
 ## Key files
 
