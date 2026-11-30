@@ -1,4 +1,4 @@
-import { ObjectId } from "mongodb";
+import { MongoServerError, ObjectId } from "mongodb";
 import type { DbMembership, DbUser } from "@/lib/db/collections";
 import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
 import { normalizeEmail } from "./workspace";
@@ -30,6 +30,18 @@ export async function inviteMember(
   role: "admin" | "member" = "member",
 ): Promise<DbMembership> {
   const memberships = await getMembershipsCollection();
+  // Gate creation only, so admins can still sign in and cancel duplicate pending invites.
+  try {
+    await memberships.createIndex(
+      { workspaceId: 1, invitedEmail: 1 },
+      { unique: true, partialFilterExpression: { status: "pending" } },
+    );
+  } catch (cause) {
+    throw new Error(
+      "Required pending-invite unique index could not be created. Invite creation is blocked; cancel duplicate pending invites or resolve the index error, then retry.",
+      { cause },
+    );
+  }
   const users = await getUsersCollection();
   const email = normalizeEmail(invitedEmail);
 
@@ -65,7 +77,14 @@ export async function inviteMember(
     updatedAt: new Date(),
   };
 
-  await memberships.insertOne(membership);
+  try {
+    await memberships.insertOne(membership);
+  } catch (error) {
+    if (error instanceof MongoServerError && error.code === 11000) {
+      throw new InviteConflictError("An invite is already pending for this email");
+    }
+    throw error;
+  }
   return membership;
 }
 
@@ -81,18 +100,27 @@ export async function acceptInviteByEmail(user: DbUser): Promise<DbMembership | 
     return null;
   }
 
-  await memberships.updateOne(
-    { _id: pending._id },
-    {
-      $set: {
-        userId: user._id,
-        status: "active",
-        updatedAt: new Date(),
+  try {
+    await memberships.updateOne(
+      { _id: pending._id, status: "pending" },
+      {
+        $set: {
+          userId: user._id,
+          status: "active",
+          updatedAt: new Date(),
+        },
       },
-    },
-  );
+    );
+  } catch (error) {
+    if (!(error instanceof MongoServerError && error.code === 11000)) throw error;
+  }
 
-  return { ...pending, userId: user._id, status: "active" };
+  // Another login or provisioning may have won. Never manufacture an accepted invite.
+  return memberships.findOne({
+    userId: user._id,
+    workspaceId: pending.workspaceId,
+    status: "active",
+  });
 }
 
 // DbMembership.status is typed as "active" | "pending", so a soft-delete via
@@ -167,7 +195,7 @@ export async function assertNotLastAdmin(
     _id: new ObjectId(memberId),
     workspaceId: new ObjectId(workspaceId),
   });
-  if (target?.role !== "admin") return;
+  if (target?.role !== "admin" || target.status !== "active" || !target.userId) return;
   // A deactivated admin is not counted as active, so removing/demoting it cannot lock anyone out.
   if (target.userId) {
     const users = await getUsersCollection();

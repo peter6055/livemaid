@@ -1,9 +1,21 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { customFetch } from "@auth/core";
+import { ObjectId } from "mongodb";
 import type { OIDCConfig, Provider } from "@auth/core/providers";
 import type { Profile } from "@auth/core/types";
 import { createAuthConfig } from "@/lib/auth/config";
+import * as authConfig from "@/lib/auth/config";
 import { cachedDiscoveryFetch } from "@/lib/auth/oidcDiscovery";
+import { findOrCreateUser, ensureDefaultWorkspace, getWorkspaceById } from "@/lib/auth/workspace";
+import { acceptInviteByEmail } from "@/lib/auth/invites";
+
+vi.mock("@/lib/auth/workspace", () => ({
+  findOrCreateUser: vi.fn(),
+  ensureDefaultWorkspace: vi.fn(),
+  getWorkspaceById: vi.fn(),
+  getActiveWorkspace: vi.fn(),
+}));
+vi.mock("@/lib/auth/invites", () => ({ acceptInviteByEmail: vi.fn() }));
 
 function resolveProvider(provider: Provider): OIDCConfig<Profile> {
   return (typeof provider === "function" ? provider() : provider) as OIDCConfig<Profile>;
@@ -18,6 +30,10 @@ describe("auth config", () => {
     delete process.env.AUTH_URL;
     delete process.env.BASE_URL;
     delete process.env.MONGODB_URI;
+  });
+
+  it("exports only the auth configuration factory at runtime", () => {
+    expect(Object.keys(authConfig).sort()).toEqual(["createAuthConfig"]);
   });
 
   it("is importable without environment variables", async () => {
@@ -126,5 +142,63 @@ describe("auth config", () => {
     process.env.AUTH_URL = "https://example.com/3434/api/auth";
 
     expect((await createAuthConfig()).basePath).toBe("/3434/api/auth");
+  });
+
+  describe("sign-in email gate", () => {
+    beforeEach(() => {
+      vi.resetAllMocks();
+      delete process.env.DEMO_MODE;
+      process.env.AUTH_OIDC_ISSUER = "https://idp.example.com";
+      process.env.AUTH_OIDC_CLIENT_ID = "client-id";
+      process.env.AUTH_OIDC_CLIENT_SECRET = "client-secret";
+      vi.mocked(findOrCreateUser).mockResolvedValue({ active: true } as Awaited<
+        ReturnType<typeof findOrCreateUser>
+      >);
+    });
+
+    it.each([undefined, { sub: "subject" }, { email: "" }, { email: " \t\n" }])(
+      "rejects a missing or blank profile email before provisioning: %j",
+      async (profile) => {
+        const config = await createAuthConfig();
+        expect(await config.callbacks!.signIn!({ user: { id: "subject" }, profile })).toBe(false);
+        expect(findOrCreateUser).not.toHaveBeenCalled();
+        expect(acceptInviteByEmail).not.toHaveBeenCalled();
+        expect(ensureDefaultWorkspace).not.toHaveBeenCalled();
+      },
+    );
+
+    it("accepts a valid invited profile without bootstrapping another workspace", async () => {
+      const workspaceId = new ObjectId();
+      vi.mocked(acceptInviteByEmail).mockResolvedValue({ workspaceId } as Awaited<
+        ReturnType<typeof acceptInviteByEmail>
+      >);
+      vi.mocked(getWorkspaceById).mockResolvedValue({ name: "Invited" } as Awaited<
+        ReturnType<typeof getWorkspaceById>
+      >);
+      const profile = { sub: "subject", email: "invited@example.test" };
+      const config = await createAuthConfig();
+      expect(
+        await config.callbacks!.signIn!({
+          user: { id: "subject" },
+          profile,
+          account: { provider: "oidc", type: "oidc", providerAccountId: profile.sub },
+        }),
+      ).toBe(true);
+      expect(findOrCreateUser).toHaveBeenCalledWith(profile, undefined);
+      expect(acceptInviteByEmail).toHaveBeenCalledOnce();
+      expect(getWorkspaceById).toHaveBeenCalledWith(workspaceId);
+      expect(ensureDefaultWorkspace).not.toHaveBeenCalled();
+    });
+
+    it("keeps demo sign-in independent of profile email", async () => {
+      process.env.DEMO_MODE = "true";
+      try {
+        const config = await createAuthConfig();
+        expect(await config.callbacks!.signIn!({ user: { id: "subject" } })).toBe(true);
+        expect(findOrCreateUser).not.toHaveBeenCalled();
+      } finally {
+        delete process.env.DEMO_MODE;
+      }
+    });
   });
 });

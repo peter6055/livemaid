@@ -74,4 +74,10 @@ describe("ensureIndexes", () => {
     expect(error).toHaveBeenCalledTimes(1);
     expect(String(error.mock.calls[0][0])).toContain("users");
   });
+
+  it("does not gate shared database access on pending-invite uniqueness", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db } = makeDb("memberships:workspaceId,invitedEmail");
+    await expect(ensureIndexes(db)).resolves.toBeUndefined();
+  });
 });

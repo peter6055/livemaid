@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 // is the dependency-free source of the same symbol.
 import { customFetch } from "@auth/core";
 import { MongoDBAdapter } from "@auth/mongodb-adapter";
+import { ObjectId } from "mongodb";
 import { getMongoClient } from "@/lib/db/client";
 import { isDemoMode } from "@/lib/env";
 import {
@@ -50,11 +51,7 @@ declare module "@auth/core/jwt" {
   }
 }
 
-export type { User, Session } from "next-auth";
-
-export function getAuthSecret() {
-  return ensureAuthSecret();
-}
+export type { Session } from "next-auth";
 
 const DAY_IN_SECONDS = 24 * 60 * 60;
 
@@ -161,7 +158,7 @@ export async function createAuthConfig(): Promise<NextAuthConfig> {
         }
         return false;
       },
-      async signIn({ profile }) {
+      async signIn({ profile, user: authUser, account }) {
         if (!(await areOidcCredentialsConfigured())) {
           throw new Error("Authentication is not configured.");
         }
@@ -171,12 +168,23 @@ export async function createAuthConfig(): Promise<NextAuthConfig> {
         }
 
         const oidcProfile = profile as OidcProfile | undefined;
-        if (!oidcProfile?.email) {
-          return true;
+        if (typeof oidcProfile?.email !== "string" || !oidcProfile.email.trim()) {
+          return false;
         }
 
-        const user = await findOrCreateUser(oidcProfile);
-        if (user.active === false) {
+        if (
+          account?.provider !== "oidc" ||
+          account.type !== "oidc" ||
+          !oidcProfile.sub ||
+          account.providerAccountId !== oidcProfile.sub
+        ) {
+          return false;
+        }
+
+        // Auth.js supplies the linked Mongo user here; unlinked profiles get a provisional UUID.
+        const linkedUserId = ObjectId.isValid(authUser.id ?? "") ? authUser.id : undefined;
+        const user = await findOrCreateUser(oidcProfile, linkedUserId).catch(() => null);
+        if (!user || user.active === false) {
           return false;
         }
         const acceptedInvite = await acceptInviteByEmail(user);
@@ -210,12 +218,15 @@ export async function createAuthConfig(): Promise<NextAuthConfig> {
               const email = user?.email ?? oidcProfile?.email;
               if (email) {
                 active = await ensureDefaultWorkspace(
-                  await findOrCreateUser({
-                    sub: user?.id ?? oidcProfile?.sub ?? token.sub ?? "",
-                    email,
-                    name: user?.name ?? oidcProfile?.name,
-                    image: user?.image ?? oidcProfile?.image,
-                  }),
+                  await findOrCreateUser(
+                    {
+                      sub: user?.id ?? oidcProfile?.sub ?? token.sub ?? "",
+                      email,
+                      name: user?.name ?? oidcProfile?.name,
+                      image: user?.image ?? oidcProfile?.image,
+                    },
+                    userId,
+                  ),
                 );
               }
             }

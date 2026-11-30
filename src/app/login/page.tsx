@@ -98,8 +98,7 @@ export default async function LoginPage({
               <div className="flex items-start gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm text-amber-900">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>
-                  You are not a member of this workspace. Ask an admin to invite your email address,
-                  then sign in again.
+                  Sign-in was denied. Ask a workspace admin to check your account and invitation.
                 </p>
               </div>
             )}

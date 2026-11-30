@@ -156,8 +156,11 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
     }
   };
 
-  const handleRemove = async (memberId: string) => {
+  const handleRemove = async (member: Member) => {
     if (!isAdmin) return;
+    const memberId = member._id;
+    const failureMessage =
+      member.status === "pending" ? "Failed to cancel invite" : "Failed to remove member";
     setRemovingId(memberId);
     try {
       const res = await apiFetch(appUrl(`/api/workspace/${workspaceId}/members/${memberId}`), {
@@ -165,13 +168,13 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => null)) as { error?: string } | null;
-        toast.error(err?.error || "Failed to remove member");
+        toast.error(err?.error || failureMessage);
         return;
       }
-      toast.success("Member removed");
+      toast.success(member.status === "pending" ? "Invite canceled" : "Member removed");
       await loadMembers();
     } catch {
-      toast.error("Failed to remove member");
+      toast.error(failureMessage);
     } finally {
       setRemovingId(null);
     }
@@ -358,7 +361,8 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
               visibleMembers.map((member) => {
                 const label = memberLabel(member);
                 const canToggle = isAdmin && !!member.userId && member.role !== "admin";
-                const canRemove = isAdmin && member.role !== "admin";
+                const isPending = member.status === "pending";
+                const canRemove = isAdmin && (isPending || member.role !== "admin");
                 // Role changes skip yourself and the last remaining admin (the API enforces the
                 // same last-admin rule; this keeps the control from offering a dead action).
                 const canChangeRole =
@@ -388,7 +392,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
                         <span className="capitalize">{member.role}</span>
-                        {member.role === "admin" && (
+                        {member.role === "admin" && !isPending && (
                           <>
                             <span aria-hidden="true">·</span>
                             <Lock className="size-3" aria-hidden="true" />
@@ -462,7 +466,9 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              aria-label={`Remove ${label}`}
+                              aria-label={
+                                isPending ? `Cancel invite for ${label}` : `Remove ${label}`
+                              }
                               aria-busy={removingId === member._id}
                               disabled={removingId === member._id}
                               className="text-muted-foreground hover:text-destructive"
@@ -481,9 +487,13 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                         </AlertDialogTrigger>
                         <AlertDialogContent>
                           <AlertDialogHeader>
-                            <AlertDialogTitle>Remove member?</AlertDialogTitle>
+                            <AlertDialogTitle>
+                              {isPending ? "Cancel invite?" : "Remove member?"}
+                            </AlertDialogTitle>
                             <AlertDialogDescription>
-                              This removes {label} from the workspace. Pending invites are deleted.
+                              {isPending
+                                ? `This cancels the pending invite for ${label}.`
+                                : `This removes ${label} from the workspace.`}
                             </AlertDialogDescription>
                           </AlertDialogHeader>
                           <AlertDialogFooter>
@@ -494,7 +504,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                               variant="destructive"
                               aria-busy={removingId === member._id}
                               disabled={removingId === member._id}
-                              onClick={() => handleRemove(member._id)}
+                              onClick={() => handleRemove(member)}
                             >
                               {removingId === member._id && (
                                 <Loader2
@@ -503,7 +513,13 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                                   aria-hidden="true"
                                 />
                               )}
-                              {removingId === member._id ? "Removing…" : "Remove"}
+                              {removingId === member._id
+                                ? isPending
+                                  ? "Canceling…"
+                                  : "Removing…"
+                                : isPending
+                                  ? "Cancel invite"
+                                  : "Remove"}
                             </AlertDialogAction>
                           </AlertDialogFooter>
                         </AlertDialogContent>

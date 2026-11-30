@@ -191,7 +191,7 @@ test("shows compact member counts, invite controls, status, and row actions", as
   await expect(page.getByRole("button", { name: "Invite member" })).toBeVisible();
 
   await page.getByLabel("Email address").fill("new@example.com");
-  await page.getByRole("combobox", { name: "Role" }).click();
+  await page.getByRole("combobox", { name: "Role", exact: true }).click();
   await page.getByRole("option", { name: "Admin" }).click();
   await page.getByRole("button", { name: "Invite member" }).click();
   await expect(page.getByText("new@example.com")).toBeVisible();
@@ -221,7 +221,7 @@ test("shows compact member counts, invite controls, status, and row actions", as
   await expect(backdrop).toBeVisible();
   await expect(backdrop).toHaveCSS("backdrop-filter", /blur\([1-9]\d*px\)/);
   await expect(backdrop).toHaveCSS("position", "fixed");
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(memberRow).toBeVisible();
   const removeTrigger = memberRow.locator('[data-slot="alert-dialog-trigger"]');
   await removeTrigger.click();
@@ -245,6 +245,6 @@ test("clearly locks member management for non-admin viewers", async ({ page }) =
   await expect(page.getByText("Only workspace admins can manage members.")).toBeVisible();
   await expect(page.getByLabel("Email address")).toHaveCount(0);
   await expect(page.getByRole("switch")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /^Remove / })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^(Remove |Cancel invite for )/ })).toHaveCount(0);
   expect(mutations).toEqual([]);
 });

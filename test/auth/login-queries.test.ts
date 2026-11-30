@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import type { Collection } from "mongodb";
-import type { Profile } from "@auth/core/types";
+import type { Account, Profile } from "@auth/core/types";
 import type { DbUser, DbWorkspace, DbMembership } from "@/lib/db/collections";
 
 vi.mock("@/lib/db/collections", async () => {
@@ -186,18 +187,25 @@ describe("login query cost", () => {
 
     const profile = { sub: "oidc-repeat", email: user.email, name: user.name } as Profile;
     const adapterUser = { id: user._id.toString(), email: user.email, name: user.name };
+    const account: Account = {
+      provider: "oidc",
+      type: "oidc",
+      providerAccountId: profile.sub!,
+    };
 
     const config = await createAuthConfig();
-    await config.callbacks!.signIn!({ user: adapterUser, profile });
+    expect(await config.callbacks!.signIn!({ user: adapterUser, account, profile })).toBe(true);
     const token = await config.callbacks!.jwt!({
       token: { sub: user._id.toString() },
       user: adapterUser,
+      account,
       profile,
       trigger: "signIn",
     });
 
-    // Cause A: one email lookup for the whole login, no duplicate bootstrap.
-    expect(callsMatching(users, "findOne", (filter) => filter.email === user.email)).toBe(1);
+    // One internal-ID lookup for the whole linked login, no email lookup or duplicate bootstrap.
+    expect(spy(users, "findOne")).toHaveBeenCalledTimes(1);
+    expect(spy(users, "findOne")).toHaveBeenCalledWith({ _id: user._id });
 
     // Workspace resolution: active-membership queries + workspace queries combined.
     const workspaceResolutionQueries =
@@ -227,10 +235,12 @@ describe("login query cost", () => {
     const config = await createAuthConfig();
     const accepted = await config.callbacks!.signIn!({
       user: { id: user._id.toString(), email: user.email, name: user.name },
+      account: { provider: "oidc", type: "oidc", providerAccountId: "oidc-blocked" },
       profile: { sub: "oidc-blocked", email: user.email, name: user.name } as Profile,
     });
 
     expect(accepted).toBe(false);
+    expect(spy(users, "findOne")).toHaveBeenCalledWith({ _id: user._id });
     expect(spy(memberships, "insertOne")).not.toHaveBeenCalled();
     expect(await countDocuments(workspaces)).toBe(0);
   });
@@ -267,11 +277,13 @@ describe("login query cost", () => {
 
     const config = await createAuthConfig();
     const accepted = await config.callbacks!.signIn!({
-      user: { id: "oidc-stranger", email: "stranger@example.com", name: "Stranger" },
+      user: { id: randomUUID(), email: "stranger@example.com", name: "Stranger" },
+      account: { provider: "oidc", type: "oidc", providerAccountId: "oidc-stranger" },
       profile: { sub: "oidc-stranger", email: "stranger@example.com", name: "Stranger" } as Profile,
     });
 
     expect(accepted).toBe(false);
+    expect(spy(users, "findOne")).toHaveBeenCalledWith({ email: "stranger@example.com" });
     expect(spy(workspaces, "insertOne")).not.toHaveBeenCalled();
     expect(spy(memberships, "insertOne")).not.toHaveBeenCalled();
     expect(await countDocuments(workspaces)).toBe(1);
@@ -309,12 +321,18 @@ describe("login query cost", () => {
 
     const profile = { sub: "oidc-invited", email: user.email, name: user.name } as Profile;
     const adapterUser = { id: user._id.toString(), email: user.email, name: user.name };
+    const account: Account = {
+      provider: "oidc",
+      type: "oidc",
+      providerAccountId: profile.sub!,
+    };
 
     const config = await createAuthConfig();
-    await config.callbacks!.signIn!({ user: adapterUser, profile });
+    expect(await config.callbacks!.signIn!({ user: adapterUser, account, profile })).toBe(true);
     const token = await config.callbacks!.jwt!({
       token: { sub: user._id.toString() },
       user: adapterUser,
+      account,
       profile,
       trigger: "signIn",
     });

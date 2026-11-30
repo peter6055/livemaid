@@ -17,8 +17,11 @@ export function normalizeEmail(email: string): string {
   return email.toLowerCase().trim();
 }
 
-export async function findOrCreateUser(profile: OidcProfile): Promise<DbUser> {
-  if (!profile.email) {
+export async function findOrCreateUser(
+  profile: OidcProfile,
+  linkedUserId?: string,
+): Promise<DbUser> {
+  if (!profile.email?.trim()) {
     throw new Error("OIDC profile is missing email");
   }
 
@@ -26,9 +29,22 @@ export async function findOrCreateUser(profile: OidcProfile): Promise<DbUser> {
   const users = await getUsersCollection();
   const now = new Date();
 
-  const existing = await users.findOne({ email });
+  const existing = await users.findOne(
+    linkedUserId ? { _id: new ObjectId(linkedUserId) } : { email },
+  );
+  if (linkedUserId && !existing) {
+    throw new Error("Linked OIDC user no longer exists");
+  }
   if (existing) {
+    if (existing.active === false) return existing;
     const updates: Partial<DbUser> = { updatedAt: now };
+    if (existing.email !== email) {
+      const emailOwner = await users.findOne({ email });
+      if (emailOwner && !emailOwner._id.equals(existing._id)) {
+        throw new Error("OIDC email belongs to another user");
+      }
+      updates.email = email;
+    }
     if (profile.name !== undefined && profile.name !== existing.name) {
       updates.name = profile.name;
     }

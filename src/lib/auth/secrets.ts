@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -13,59 +13,55 @@ function generateSecret(): string {
   return randomBytes(32).toString("base64");
 }
 
-function ensureSecretsDir(): void {
-  if (isTest) return;
-  fs.mkdirSync(SECRETS_DIR, { recursive: true });
+function readSecretFile(filePath: string): string {
+  const value = fs.readFileSync(filePath, "utf-8").trim();
+  if (!value) throw new Error(`Secret file is empty: ${filePath}`);
+  return value;
 }
 
-function readSecretFile(filePath: string): string | null {
-  if (isTest) return null;
+function ensureSecretFile(filePath: string): string {
+  if (isTest) return generateSecret();
   try {
-    const value = fs.readFileSync(filePath, "utf-8").trim();
-    return value || null;
-  } catch {
-    return null;
+    return readSecretFile(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-}
 
-function writeSecretFile(filePath: string, value: string): void {
-  if (isTest) return;
-  ensureSecretsDir();
-  fs.writeFileSync(filePath, `${value}\n`, { encoding: "utf-8", mode: 0o600 });
+  fs.mkdirSync(SECRETS_DIR, { recursive: true });
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  const fd = fs.openSync(temporaryPath, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, `${generateSecret()}\n`, "utf-8");
+    } finally {
+      fs.closeSync(fd);
+    }
+    // A hard link publishes complete bytes without replacing another initializer's key.
+    try {
+      fs.linkSync(temporaryPath, filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    return readSecretFile(filePath);
+  } finally {
+    fs.unlinkSync(temporaryPath);
+  }
 }
 
 export function ensureAuthSecret(): string {
   const env = process.env.AUTH_SECRET;
   if (env) return env;
 
-  const file = readSecretFile(AUTH_SECRET_FILE);
-  if (file) {
-    process.env.AUTH_SECRET = file;
-    return file;
-  }
-
-  const generated = generateSecret();
-  writeSecretFile(AUTH_SECRET_FILE, generated);
-  process.env.AUTH_SECRET = generated;
-  return generated;
-}
-
-export function getExistingAuthSecret(): string | null {
-  return process.env.AUTH_SECRET || readSecretFile(AUTH_SECRET_FILE);
+  const value = ensureSecretFile(AUTH_SECRET_FILE);
+  process.env.AUTH_SECRET = value;
+  return value;
 }
 
 export function ensureAuditIpPepper(): string {
   const env = process.env.AUDIT_IP_PEPPER;
   if (env) return env;
 
-  const file = readSecretFile(AUDIT_PEPPER_FILE);
-  if (file) {
-    process.env.AUDIT_IP_PEPPER = file;
-    return file;
-  }
-
-  const generated = generateSecret();
-  writeSecretFile(AUDIT_PEPPER_FILE, generated);
-  process.env.AUDIT_IP_PEPPER = generated;
-  return generated;
+  const value = ensureSecretFile(AUDIT_PEPPER_FILE);
+  process.env.AUDIT_IP_PEPPER = value;
+  return value;
 }

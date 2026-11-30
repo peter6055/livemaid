@@ -253,6 +253,7 @@ export default function Dashboard({
   // True once the initial folder has been hydrated from the URL, so the URL-sync effect below
   // doesn't clear `?folder=` on the very first render (before hydration runs).
   const didHydrateFolderRef = useRef(false);
+  const [hasFolderSelection, setHasFolderSelection] = useState(false);
 
   const fetchData = useCallback(
     async (options: { silent?: boolean } = {}) => {
@@ -320,22 +321,24 @@ export default function Dashboard({
   // mismatch. If the folder no longer exists, the existing validation effect falls back to root
   // and the URL is cleared by the sync effect below.
   useEffect(() => {
-    // Once only. `savedFolderId` changes when the selection is persisted, so keeping it in the
-    // dependency list made this effect re-apply a stale/invalid `?folder=` after the validation
-    // effect cleared it — an infinite setState loop.
-    if (!hydrated || didHydrateFolderRef.current) return;
-    const f = new URLSearchParams(window.location.search).get("folder");
-    if (f) {
-      setCurrentFolderId(f);
-    } else if (savedFolderId) {
-      setCurrentFolderId(savedFolderId);
+    if (!hydrated || hasFolderSelection) return;
+    if (!didHydrateFolderRef.current) {
+      didHydrateFolderRef.current = true;
+      const f = new URLSearchParams(window.location.search).get("folder");
+      if (f) {
+        setHasFolderSelection(true);
+        setCurrentFolderId(f);
+        setUserPref("currentFolderId", f);
+        return;
+      }
     }
-    didHydrateFolderRef.current = true;
-  }, [hydrated, savedFolderId]);
+    // Cache hydration precedes the server response; keep following it until the user chooses.
+    setCurrentFolderId(savedFolderId);
+  }, [hydrated, savedFolderId, setUserPref, hasFolderSelection]);
 
   // Keep the URL in sync with the selected folder using replaceState (no Next navigation / re-fetch
   // and no history spam — folder switches stay bookmarkable/refresh-safe without polluting history).
-  // Also persist the selection to user preferences so it survives browser restart.
+  // Persist explicit selections in their handlers, never mistake a cache restore for a user edit.
   useEffect(() => {
     if (!didHydrateFolderRef.current) return;
     const params = new URLSearchParams(window.location.search);
@@ -343,8 +346,7 @@ export default function Dashboard({
     else params.delete("folder");
     const qs = params.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
-    setUserPref("currentFolderId", currentFolderId);
-  }, [currentFolderId, setUserPref]);
+  }, [currentFolderId]);
 
   const openCreateDialog = () => {
     setCreateName("Untitled Diagram");
@@ -756,8 +758,9 @@ export default function Dashboard({
   useEffect(() => {
     if (!loading && currentFolderId && !folders.some((f) => f.id === currentFolderId)) {
       setCurrentFolderId(null);
+      if (hasFolderSelection) setUserPref("currentFolderId", null);
     }
-  }, [folders, currentFolderId, loading]);
+  }, [folders, currentFolderId, loading, hasFolderSelection, setUserPref]);
 
   // Flattened move-target list (Workspace root + every folder, depth-indented).
   const moveTargets = useMemo(() => {
@@ -791,6 +794,8 @@ export default function Dashboard({
 
   // Folder and quick-view contents are already in client state, so switch immediately.
   const navigateToFolder = (id: string | null) => {
+    setHasFolderSelection(true);
+    setUserPref("currentFolderId", id);
     if (id === currentFolderId && searchInput.trim() === "" && searchQuery.trim() === "") return;
     resetSearch();
     setFolderLoading(false);
@@ -799,6 +804,8 @@ export default function Dashboard({
   };
 
   const selectQuickView = (view: "all" | "recent" | "starred") => {
+    setHasFolderSelection(true);
+    setUserPref("currentFolderId", null);
     resetSearch();
     setFolderLoading(false);
     setQuickView(view);
@@ -1156,7 +1163,9 @@ export default function Dashboard({
                 <DropdownMenuItem
                   onClick={(e) => {
                     e.preventDefault();
-                    setTheme(isDark ? "light" : "dark");
+                    const next = isDark ? "light" : "dark";
+                    setUserPref("theme", next);
+                    setTheme(next);
                   }}
                   className="cursor-pointer gap-2"
                 >

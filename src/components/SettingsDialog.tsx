@@ -290,7 +290,7 @@ export function SettingsDialog({
           <DialogTitle>Settings</DialogTitle>
         </DialogHeader>
 
-        <div className="flex h-[600px] max-h-[calc(100dvh-5rem)] min-h-0 flex-col sm:flex-row">
+        <div className="flex h-[600px] max-h-[calc(100dvh-5rem)] min-h-0 min-w-0 flex-col sm:flex-row">
           <aside className="shrink-0 border-b border-border bg-muted/20 sm:w-48 sm:border-r sm:border-b-0">
             <nav
               className="flex gap-4 overflow-x-auto px-3 py-3 sm:flex-col sm:gap-5 sm:py-4"

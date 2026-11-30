@@ -34,6 +34,9 @@ vi.mock("@/lib/db/collections", async () => {
 
   function createCollection<T extends { _id: ObjectId }>(items: T[]) {
     return {
+      async createIndex() {
+        return "workspaceId_1_invitedEmail_1";
+      },
       async findOne(filter: Record<string, unknown>) {
         return items.find((item) => matches(item, filter)) ?? null;
       },
@@ -182,6 +185,20 @@ describe("invites", () => {
     );
   });
 
+  it("does not read or insert invitations if the required index cannot be ensured", async () => {
+    const workspace = await seedWorkspace();
+    const memberships = await getMembershipsCollection();
+    vi.spyOn(memberships, "createIndex").mockRejectedValueOnce(new Error("Index access denied"));
+    const find = vi.spyOn(memberships, "findOne");
+    const insert = vi.spyOn(memberships, "insertOne");
+
+    await expect(
+      inviteMember(workspace._id.toString(), "index-failed@example.com"),
+    ).rejects.toThrow(/pending.*index/i);
+    expect(find).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+  });
+
   it("prevents inviting an email that is already an active member", async () => {
     const workspace = await seedWorkspace();
     const workspaceId = workspace._id.toString();
@@ -228,6 +245,42 @@ describe("invites", () => {
     const user = await seedUser("nobody@example.com");
     const accepted = await acceptInviteByEmail(user);
     expect(accepted).toBeNull();
+  });
+
+  it("does not represent an invite canceled during acceptance as accepted", async () => {
+    const workspace = await seedWorkspace();
+    const user = await seedUser("canceled-during-accept@example.com");
+    const invite = await inviteMember(workspace._id.toString(), user.email);
+    const memberships = await getMembershipsCollection();
+    const findOne = memberships.findOne.bind(memberships);
+    vi.spyOn(memberships, "findOne").mockImplementationOnce(async (filter) => {
+      const pending = await findOne(filter);
+      await removeMember(workspace._id.toString(), invite._id.toString());
+      return pending;
+    });
+
+    expect(await acceptInviteByEmail(user)).toBeNull();
+    expect(await memberships.findOne({ userId: user._id, status: "active" })).toBeNull();
+  });
+
+  it("does not overwrite an invite concurrently accepted by a different account", async () => {
+    const workspace = await seedWorkspace();
+    const user = await seedUser("claimed-during-accept@example.com");
+    const invite = await inviteMember(workspace._id.toString(), user.email);
+    const memberships = await getMembershipsCollection();
+    const otherUserId = new ObjectId();
+    const findOne = memberships.findOne.bind(memberships);
+    vi.spyOn(memberships, "findOne").mockImplementationOnce(async (filter) => {
+      const pending = await findOne(filter);
+      await memberships.updateOne(
+        { _id: invite._id },
+        { $set: { userId: otherUserId, status: "active" } },
+      );
+      return pending;
+    });
+
+    expect(await acceptInviteByEmail(user)).toBeNull();
+    expect((await memberships.findOne({ _id: invite._id }))?.userId).toEqual(otherUserId);
   });
 
   it("removes a member from the workspace", async () => {
@@ -505,6 +558,40 @@ describe("invites", () => {
       assertNotLastAdmin(workspace._id.toString(), admin._id.toString(), "remove"),
     ).resolves.toBeUndefined();
   });
+
+  it.each(["admin", "member"] as const)(
+    "lets the sole admin cancel a pending %s invite without losing admin access",
+    async (role) => {
+      const workspace = await seedWorkspace();
+      const adminUser = await seedUser(`sole-${role}@example.com`);
+      const memberships = await getMembershipsCollection();
+      const admin: DbMembership = {
+        _id: new ObjectId(),
+        userId: adminUser._id,
+        workspaceId: workspace._id,
+        role: "admin",
+        invitedEmail: null,
+        status: "active",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      await memberships.insertOne(admin);
+      const pending = await inviteMember(
+        workspace._id.toString(),
+        `cancel-${role}@example.com`,
+        role,
+      );
+
+      await assertNotLastAdmin(workspace._id.toString(), pending._id.toString(), "remove");
+      await removeMember(workspace._id.toString(), pending._id.toString());
+
+      expect(await memberships.findOne({ _id: pending._id })).toBeNull();
+      expect(await countActiveAdmins(workspace._id.toString())).toBe(1);
+      await expect(
+        assertNotLastAdmin(workspace._id.toString(), admin._id.toString(), "remove"),
+      ).rejects.toMatchObject({ status: 400 });
+    },
+  );
 
   it("ignores malformed ids instead of throwing", async () => {
     await expect(assertNotLastAdmin("not-an-id", "nope", "remove")).resolves.toBeUndefined();

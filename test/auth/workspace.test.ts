@@ -155,6 +155,23 @@ describe("workspace", () => {
     expect(membership.status).toBe("active");
   });
 
+  it("does not recreate a linked user removed before the profile update", async () => {
+    await expect(
+      findOrCreateUser(
+        { sub: "linked-subject", email: "missing@example.test" },
+        new ObjectId().toHexString(),
+      ),
+    ).rejects.toThrow("Linked OIDC user no longer exists");
+    expect(await (await getUsersCollection()).find({}).toArray()).toEqual([]);
+  });
+
+  it("rejects blank email before creating a user", async () => {
+    await expect(findOrCreateUser({ sub: "new-subject", email: " \t" })).rejects.toThrow(
+      "missing email",
+    );
+    expect(await (await getUsersCollection()).find({}).toArray()).toEqual([]);
+  });
+
   it("is idempotent: second call returns the existing records", async () => {
     const user = await findOrCreateUser({
       sub: "auth-workspace-3",

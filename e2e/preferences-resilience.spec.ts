@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 // PR-03 / PR-04: the preferences provider must keep working without MongoDB (503) and must replay a
 // failed write from its pending outbox on the next change.
@@ -31,7 +31,10 @@ async function openSettings(page: import("@playwright/test").Page) {
 }
 
 test.describe("preferences resilience", () => {
-  test("keeps working when the preferences API is unavailable (503)", async ({ page, request }) => {
+  test("keeps working when the preferences API is unavailable (503)", async ({
+    page,
+    request,
+  }, info) => {
     await page.route(/\/api\/preferences$/, (route) =>
       route.fulfill({ status: 503, contentType: "application/json", body: "{}" }),
     );
@@ -53,12 +56,13 @@ test.describe("preferences resilience", () => {
         JSON.parse(localStorage.getItem("livemaid:preferences") || "{}"),
       );
       expect(cached.theme).toBe("dark");
+      await page.screenshot({ path: info.outputPath("offline-preferences.png") });
     } finally {
       await request.delete(`/api/diagrams/${id}`);
     }
   });
 
-  test("replays a failed write on the next change", async ({ page, request }) => {
+  test("replays a failed write on the next change", async ({ page }, info) => {
     await stubPreferencesGet(page);
     const patches: Record<string, unknown>[] = [];
     let failedOnce = false;
@@ -88,5 +92,6 @@ test.describe("preferences resilience", () => {
 
     // The second flush carries the failed key too (pending outbox replay).
     expect(patches.at(-1)).toMatchObject({ usageAnalytics: true, debugReporting: true });
+    await page.screenshot({ path: info.outputPath("retried-preferences.png") });
   });
 });

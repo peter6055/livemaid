@@ -32,22 +32,35 @@ function unauthenticatedResponse(request: NextRequest): Response {
   return redirectToLogin(request);
 }
 
-// The JWT is stateless, so a removed or deactivated account keeps a valid token
-// until it expires. Expire the cookie on the next protected request and send the
-// user back through login. API clients get a 401 instead of a redirect.
-function revokedSessionResponse(request: NextRequest): Response {
-  const response = request.nextUrl.pathname.startsWith("/api/")
-    ? NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    : redirectToLogin(request);
-  response.cookies.set({
-    name: "next-auth.session-token",
-    value: "",
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 0,
+function expireSessionCookies(request: NextRequest, response: Response): Response {
+  const sessionCookie = /^next-auth\.session-token(?:\.\d+)?$/;
+  const names = new Set(["next-auth.session-token"]);
+  for (const { name } of request.cookies.getAll()) {
+    if (sessionCookie.test(name)) names.add(name);
+  }
+  // Auth.js appends rolling cookies after our callback; remove them only after it finishes.
+  const retained = response.headers.getSetCookie().filter((cookie) => {
+    const name = cookie.split("=", 1)[0];
+    if (!sessionCookie.test(name)) return true;
+    names.add(name);
+    return false;
   });
+  const expired = new NextResponse();
+  for (const name of names) {
+    expired.cookies.set({
+      name,
+      value: "",
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 0,
+    });
+  }
+  response.headers.delete("set-cookie");
+  for (const cookie of [...retained, ...expired.headers.getSetCookie()]) {
+    response.headers.append("set-cookie", cookie);
+  }
   return response;
 }
 
@@ -139,6 +152,7 @@ export default async function proxy(
 
   type AuthHandler = (req: NextAuthRequest) => Response | Promise<Response>;
   type AuthMiddleware = (req: NextRequest, ev: NextFetchEvent) => Promise<Response>;
+  let revoked = false;
 
   // NextAuth is lazily initialized, so the wrapper is resolved asynchronously.
   const authMiddleware = await (
@@ -159,28 +173,25 @@ export default async function proxy(
         tokenWorkspaceId ? isMember(userId, tokenWorkspaceId) : Promise.resolve(true),
       ]);
       if (!userActive || !workspaceActive) {
-        return revokedSessionResponse(request);
+        revoked = true;
+        return unauthenticatedResponse(request);
       }
+
+      // Auth.js reconstructs req.nextUrl without Next's basePath metadata.
+      const workspaceId = getWorkspaceIdFromPath(pathname);
+      if (!workspaceId || tokenWorkspaceId === workspaceId) {
+        return NextResponse.next();
+      }
+
+      return await enforceWorkspaceAccess(request, workspaceId, userId);
     } catch (error) {
       console.error("Failed to verify session state; refusing to serve request.", error);
       return authStateUnavailableResponse();
     }
-
-    const workspaceId = getWorkspaceIdFromPath(req.nextUrl.pathname);
-    if (!workspaceId) {
-      return NextResponse.next();
-    }
-
-    // Membership was just revalidated against MongoDB above, and it is the only gate:
-    // settings are read-only for members, and every mutation stays admin-only in the API.
-    if (tokenWorkspaceId === workspaceId) {
-      return NextResponse.next();
-    }
-
-    return enforceWorkspaceAccess(req, workspaceId, userId);
   });
 
-  return authMiddleware(request, event);
+  const response = await authMiddleware(request, event);
+  return revoked ? expireSessionCookies(request, response) : response;
 }
 
 async function enforceWorkspaceAccess(
