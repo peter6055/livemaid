@@ -14,11 +14,11 @@ COMMAND 2>&1 | head -c 4000
 
 Before implementing ANY features or modifying the editor logic, you MUST read the following core documentation files in the `reference/` directory:
 
-1. `reference/FEATURES_AND_TRUTHS.md`: Compact mandatory entrypoint. It tells you which deeper docs are relevant for the subsystem you are touching. Do not proceed until you have followed its reading map. Update it only when global invariants, support boundaries, or the reading rules change.
-2. `reference/ARCHITECTURE.md`: High-level system architecture overview.
-3. `reference/DESIGN.md`: UI/UX design specifications and aesthetic guidelines.
+1. `reference/features/reading-map.md`: Compact mandatory entrypoint. It tells you which deeper docs are relevant for the subsystem you are touching. Do not proceed until you have followed its reading map. Update it only when global invariants, support boundaries, or the reading rules change.
+2. `reference/architecture/overview.md`: High-level system architecture overview.
+3. `reference/standards/design.md`: UI/UX design specifications and aesthetic guidelines.
 
-If your change is subsystem-specific, you MUST also read the relevant deep-dive document linked from `reference/FEATURES_AND_TRUTHS.md` before implementing.
+If your change is subsystem-specific, you MUST also read the relevant deep-dive document linked from `reference/features/reading-map.md` before implementing.
 
 > **RULE:** ALL future reference documentation intended for AI agents or developers MUST be placed inside the `reference/` folder. Do not place documentation at the root level to keep the repository clean.
 
@@ -167,7 +167,7 @@ fi
 
 # How to Write a Verification Plan (Testplan)
 
-When an agent is asked to write a verification plan, they MUST format it properly as described in `reference/HOW_TO_WRITE_VERIFICATION_PLAN.md`.
+When an agent is asked to write a verification plan, they MUST format it properly as described in `reference/plans/verification-plan.md`.
 Do not duplicate the template inline in this file; follow the dedicated reference doc.
 
 <!-- END:verification-planning-rules -->
@@ -176,7 +176,7 @@ Do not duplicate the template inline in this file; follow the dedicated referenc
 
 # How to Write a Regression Plan
 
-When an agent writes a verification plan for a new feature, they MUST also include a Regression Testplan section formatted as described in `reference/HOW_TO_WRITE_REGRESSION_PLAN.md`.
+When an agent writes a verification plan for a new feature, they MUST also include a Regression Testplan section formatted as described in `reference/plans/regression-plan.md`.
 The regression plan identifies which existing features are at risk of breaking due to the new code, and provides BDD scenarios to verify they remain intact.
 
 <!-- END:regression-planning-rules -->

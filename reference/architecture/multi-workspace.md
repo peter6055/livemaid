@@ -29,7 +29,7 @@
 ### 1.1 Modes and bootstrap
 
 - Auth/mode resolution is env-only: `WORKSPACES_ENABLED` + `MONGODB_URI` + all three `AUTH_OIDC_*`
-  (`src/lib/auth/appConfig.ts`); demo mode is orthogonal.
+  (`src/lib/auth/appConfig.ts`); demo mode always bypasses auth.
 - First OIDC login bootstraps one workspace + admin membership; every later account is invite-only
   (`ensureDefaultWorkspace` refuses when any workspace exists).
 - Invites are `memberships` rows with `status: "pending"`, `userId: null`, normalized `invitedEmail`.
@@ -52,9 +52,9 @@ Diagrams and folders live on the storage adapter (file system today, MongoDB lat
 
 - JWT carries `sub`, `workspaceId`, `role` (`src/lib/auth/config.ts`); `getActiveWorkspace` returns an
   arbitrary first active membership (`$limit 1`).
-- `src/proxy.ts` revalidates the user (`active !== false`) and the membership on **every** protected
-  request, and gates `/workspace/{id}/settings` by the **database** role. A stale or forged token
-  cannot cross tenants.
+- `src/proxy.ts` is responsible for revalidating the user (`active !== false`) and membership on
+  **every** protected request. `/workspace/{id}/settings` admits active members; mutations require
+  the admin role checked by the API against MongoDB.
 - Routes are workspace-addressed; API routes take the workspace from the session
   (`getUserWorkspaceId`) and never from the body.
 
@@ -73,9 +73,8 @@ working tree:
 - `folderId` / `parentId` must exist and be visible to the caller; the folder delete cascade is
   owner-scoped.
 - Diagram `PUT` only accepts mutable fields; ownership/workspace are pinned.
-- `/settings` gating uses the **DB** role instead of the JWT claim (a demoted admin loses it
-  immediately). Settings remains **admin-only** today; the read-only member view promised by WM-04 is
-  **not implemented yet** (#167) and is a prerequisite for the staff-portal UI work.
+- `/settings` admits active members. General and Members are read-only for non-admins; mutations
+  remain admin-only, with the API checking the role against MongoDB.
 - Audit rows are written with the session workspace.
 
 ## 2. Target design (staff portal + multiple workspaces)
@@ -173,13 +172,13 @@ Sharing is **not** membership and must not widen the creator rule by accident. W
 
 ## 5. Phased plan
 
-| Phase | Deliverable                                                                                                                        | Depends on                      |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| P0    | Release fix set: server-pinned `workspaceId`, folder authz, owner-scoped cascade, DB-role settings gate, member read-only settings | — (done)                        |
-| P1    | `switchWorkspace` + deterministic `getActiveWorkspace` + account-menu switcher + tests                                             | Auth.js re-issue path confirmed |
-| P2    | Multi-workspace admin: per-workspace invites, pending-invite list, remove global accept                                            | P1                              |
-| P3    | Staff portal: workspace list/create, provisioning (membership upserts), audit surfacing                                            | P2                              |
-| P4    | Diagram sharing (`shares`), only after the comment seam is generalised                                                             | P2/P3                           |
+| Phase | Deliverable                                                                                                                            | Depends on                      |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| P0    | Release fix set: server-pinned `workspaceId`, folder authz, owner-scoped cascade, membership-gated settings, member read-only settings | — (done)                        |
+| P1    | `switchWorkspace` + deterministic `getActiveWorkspace` + account-menu switcher + tests                                                 | Auth.js re-issue path confirmed |
+| P2    | Multi-workspace admin: per-workspace invites, pending-invite list, remove global accept                                                | P1                              |
+| P3    | Staff portal: workspace list/create, provisioning (membership upserts), audit surfacing                                                | P2                              |
+| P4    | Diagram sharing (`shares`), only after the comment seam is generalised                                                                 | P2/P3                           |
 
 Each phase is reversible and leaves single-workspace installs untouched.
 
@@ -233,7 +232,7 @@ new migration burden**, but it fixes the indexes and the predicate placement:
 | `src/lib/auth/invites.ts`               | invite/accept/remove/role, last-admin guard                       | per-workspace accept, provisioning   |
 | `src/lib/auth/routeAuth.ts`             | visibility scope, `assert*Access`, 403 header                     | none (reuse for sharing)             |
 | `src/lib/auth/permissions.ts`           | `isMember`/`isAdmin`/`requireMemberRole`                          | none                                 |
-| `src/proxy.ts`                          | route protection, DB role gate, revocation, base-path             | none                                 |
+| `src/proxy.ts`                          | route protection, membership gate, revocation, base-path          | none                                 |
 | `src/app/api/workspace/[id]/members/**` | member list/invite/role/remove                                    | provisioning upserts                 |
 | `src/lib/api/storage.ts` + adapters     | diagram/folder persistence (`workspaceId`/`createdBy` on records) | adapter indexes only (Mongo)         |
 | `src/components/SettingsDialog.tsx`     | account/workspace/admin settings, read-only member view           | workspace switcher entry             |

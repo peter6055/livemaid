@@ -8,17 +8,17 @@ LiveMaid runs in one of three modes. The mode decides whether users sign in, whe
 
 ## At a glance
 
-|                            | Standalone (local)            | Workspace                                                                                        | Demo                                 |
-| -------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
-| **Sign-in**                | none                          | OIDC via Auth.js                                                                                 | none                                 |
-| **Who uses it**            | one local user                | invited members of a workspace                                                                   | anonymous visitors                   |
-| **Diagram storage**        | `./data`                      | `./data`, plus MongoDB for users/workspaces/audit                                                | `./demo`                             |
-| **Writes**                 | allowed, persisted            | allowed for records you can access, persisted                                                    | rejected with `403`, never persisted |
-| **What you can see**       | every diagram and folder      | only your own records, plus standalone-era records for admins (see [Permissions](./permissions)) | everything in `./demo`               |
-| **Sessions**               | none                          | JWT cookie, membership re-checked per request                                                    | none                                 |
-| **Settings / members UI**  | not available                 | admins only                                                                                      | not available                        |
-| **Typical use**            | laptop, single-user self-host | self-hosted team instance                                                                        | public read-only showcase            |
-| **Required configuration** | —                             | `WORKSPACES_ENABLED`, `MONGODB_URI`, `AUTH_OIDC_*`                                               | `DEMO_MODE=true`                     |
+|                            | Standalone (local)            | Workspace                                                                                        | Demo                                |
+| -------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| **Sign-in**                | none                          | OIDC via Auth.js                                                                                 | none                                |
+| **Who uses it**            | one local user                | invited members of a workspace                                                                   | anonymous visitors                  |
+| **Diagram storage**        | `./data`                      | `./data`, plus MongoDB for users/workspaces/audit                                                | `./demo`                            |
+| **Writes**                 | allowed, persisted            | allowed for records you can access, persisted                                                    | rejected (`403`) or read-only no-op |
+| **What you can see**       | every diagram and folder      | only your own records, plus standalone-era records for admins (see [Permissions](./permissions)) | everything in `./demo`              |
+| **Sessions**               | none                          | JWT cookie, membership re-checked per request                                                    | none                                |
+| **Settings / members UI**  | not available                 | all members; read-only for non-admins                                                            | not available                       |
+| **Typical use**            | laptop, single-user self-host | self-hosted team instance                                                                        | public read-only showcase           |
+| **Required configuration** | —                             | `WORKSPACES_ENABLED`, `MONGODB_URI`, `AUTH_OIDC_*`                                               | `DEMO_MODE=true`                    |
 
 ## How the mode is chosen
 

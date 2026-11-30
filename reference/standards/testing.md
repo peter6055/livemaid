@@ -8,7 +8,7 @@
   - `npm run test:e2e` — default/standalone suite (`playwright.config.ts`). It excludes the
     auth-mode specs under `e2e/auth/**`.
   - `npm run test:e2e:auth` — real auth-mode suite (`playwright.auth.config.ts`), requires MongoDB.
-- `playwright.config.ts` uses `testMatch: "**/*.spec.ts"` and `testIgnore: ["**/e2e/**"]`.
+- `playwright.config.ts` uses `testDir: "./e2e"`, `testMatch: "**/*.spec.ts"`, and `testIgnore: ["auth/**"]`.
 - No co-located tests, no `__tests__/`, no Python/shell ad-hoc test scripts.
 - **Commit rule**: Only general, reusable tests are committed to the repo. Verification tests written for a specific one-off fix must be discarded after the fix is verified.
 
@@ -54,9 +54,9 @@ via `testIgnore`.
   and dummy `AUTH_OIDC_*` credentials (`https://idp.example.test`, `test-client`, `test-secret`).
   `BASE_URL`/`AUTH_URL` stay empty. It prints the `baseURL`.
 - **MongoDB:** required. Default `mongodb://localhost:27017/livemaid_e2e_auth`, overridable with
-  `MONGODB_URI`. The database name must end with `_e2e_auth`; setup refuses to drop any other
-  database. It drops `users`, `workspaces`, `memberships`, and `auditLogs` before the run and drops
-  the test DB at teardown. CI needs only a MongoDB service on `localhost:27017` (or `MONGODB_URI`).
+  `MONGODB_URI`. The database name must end with `_e2e_auth`; setup refuses to reset any other
+  database. Before the run and at teardown, it drops only `users`, `workspaces`, `memberships`, and
+  `auditLogs`, not the whole database. CI needs only a MongoDB service on `localhost:27017` (or `MONGODB_URI`).
 - **Seeding:** users, workspaces, and memberships go directly into MongoDB with real 24-hex
   ObjectIds; sessions are real signed `next-auth.session-token` JWTs (`@auth/core/jwt`, salt
   `next-auth.session-token`). Tests never mock the API — they hit the real proxy and route handlers.
@@ -64,8 +64,12 @@ via `testIgnore`.
   of the E2E suite. Both Playwright setups and `npm run test:dev` point `LIVEMAID_DATA_DIR` at a
   temporary directory under `tmp/` (removed on teardown), so specs never write into the repo's real
   `data/` store.
-- **Suites:** `e2e/auth/auth-routes.spec.ts` (routing/session basics) and
+- **Suites:** `e2e/auth/auth-routes.spec.ts` (routing/session basics),
   `e2e/auth/auth-workspace.spec.ts` (workspace data scoping, create dialog, comments,
-  member/admin permissions).
+  member/admin permissions), `e2e/auth/member-settings.spec.ts` (member-readable settings),
+  `e2e/auth/session-revocation.spec.ts` (browser cookie and chunk revocation), and
+  `e2e/auth/invite-{cancellation,concurrency}.spec.ts` (cancellation, uniqueness, and acceptance).
+- Real-Mongo concurrency cases live in the auth suite, not Vitest. They use and drop a separate
+  randomly named test database; the default `npm run test` remains database-independent.
 - **Debug:** `npx playwright test --config playwright.auth.config.ts` (add `--headed`, `--grep`, or a
   file path). Open the HTML report in `playwright-report/`.

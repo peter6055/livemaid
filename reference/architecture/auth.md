@@ -6,6 +6,8 @@ This document describes LiveMaid's authentication modes, the workspace data mode
 
 Auth state is determined by environment variables: `WORKSPACES_ENABLED`, `MONGODB_URI`, and `AUTH_OIDC_*`. `AUTH_SECRET` and `AUDIT_IP_PEPPER` are generated automatically and persisted under `data/.livemaid/`.
 
+`DEMO_MODE=true` takes precedence over these settings and always bypasses authentication.
+
 Local development uses a single `.env` file (copy from `.env.example`). Do not use `.env.local`.
 
 ### No auth / local mode (workspace mode disabled)
@@ -67,6 +69,8 @@ AUTH_OIDC_CLIENT_SECRET="your-client-secret"
 
 `AUTH_SECRET` and `AUDIT_IP_PEPPER` are generated automatically and persisted under `data/.livemaid/`. OIDC credentials live in the environment — not in MongoDB. Auth.js's `AUTH_URL` is derived as `${BASE_URL}/api/auth`.
 
+Environment overrides take precedence. Generated secrets are published atomically with a same-directory hard link, so the data volume must support hard links. Concurrent initializers reuse the winning key. Unreadable or empty existing secret files fail rather than being replaced; repair the file or permissions instead of deleting a key to work around the error.
+
 ## Reverse proxy / sub-path deployment
 
 Next.js `basePath` is derived from the pathname of `BASE_URL` at build time. The reverse proxy must forward the prefix intact: a request to `https://example.com/livemaid/login` must reach the app as `/livemaid/login`. Changing that path requires a rebuild.
@@ -91,18 +95,26 @@ https://example.com/livemaid/api/auth/callback/oidc
 
 ## Session revocation
 
+OIDC sign-in requires a non-empty email and a matching configured provider/subject. For an already linked account, the adapter-resolved internal user id remains the identity when the IdP email changes: memberships and diagram ownership do not move. An email belonging to another user is rejected rather than merging accounts, and disabled linked accounts remain denied.
+
 When auth/workspace mode is enabled, every protected request revalidates the session against MongoDB in `src/proxy.ts`. The user must still be active (`users.active !== false`) and still have an active membership in the workspace encoded in the JWT.
 
 A removed or deactivated user is logged out on their next request: the session cookie is expired and pages redirect to `/login`, while API requests receive `401 Unauthorized`. If MongoDB cannot be reached, the request fails closed with a 503 instead of trusting the stale JWT.
 
 ## Data model
 
+Invitation creation first ensures a partial unique index on `(workspaceId, invitedEmail)` for pending memberships. Concurrent duplicate requests return a conflict. If old duplicate pending records prevent index creation, new invitations fail closed, but login and member cancellation remain available: cancel the duplicate rows and retry. Pending admin invitations are cancellable and are not protected by the last-active-admin guard.
+
 MongoDB collections:
 
 - `users` — `{ email, name, image, createdAt, updatedAt }`
+- `accounts` — OIDC provider/account links managed by the Auth.js MongoDB adapter.
 - `workspaces` — `{ name, createdBy, createdAt, updatedAt }`
 - `memberships` — `{ userId, workspaceId, role, invitedEmail, status, createdAt, updatedAt }`
 - `auditLogs` — `{ actorId, workspaceId, action, targetId, metadata, ipHash, createdAt }`
+- `userPreferences` — per-user preferences keyed by owner id (`local` in standalone mode); see [`preferences.md`](./preferences.md).
+
+JWT sessions still use the MongoDB adapter for users and account links; session records are not stored in MongoDB.
 
 ## Standalone ↔ workspace transitions
 
@@ -124,14 +136,13 @@ Promoting a member to admin widens what they see to include standalone-era data;
 
 ## Demo mode
 
-`DEMO_MODE=true` is orthogonal to auth:
+`DEMO_MODE=true` always bypasses auth, even when workspace/OIDC settings are present:
 
-| Mode            | Auth required | Data source                         | Writes          |
-| --------------- | ------------- | ----------------------------------- | --------------- |
-| Legacy + demo   | No            | `demo/`                             | No-op           |
-| Legacy + normal | No            | `data/`                             | Allowed         |
-| OIDC + demo     | Yes           | `demo/`                             | No-op           |
-| OIDC + normal   | Yes           | MongoDB workspaces + scoped `data/` | Allowed by role |
+| Mode       | Auth required | Data source                       | Writes                           |
+| ---------- | ------------- | --------------------------------- | -------------------------------- |
+| Demo       | No            | `demo/`                           | Never persisted (`403` or no-op) |
+| Standalone | No            | `data/`                           | Allowed                          |
+| Workspace  | Yes           | MongoDB accounts + scoped `data/` | Allowed by role                  |
 
 ## Testing
 
@@ -159,14 +170,16 @@ Requires MongoDB (default `mongodb://localhost:27017/livemaid_e2e_auth`, overrid
 `MONGODB_URI`). The global setup starts a real `next dev` in auth mode (`WORKSPACES_ENABLED=true`,
 `DEMO_MODE=false`, dummy `AUTH_OIDC_*`) against a real test database.
 
-- The DB name must end with `_e2e_auth`; setup refuses to drop any other database, clears the auth
-  collections before the run, and drops the test DB at teardown.
+- The DB name must end with `_e2e_auth`; setup refuses to reset any other database. Before the run
+  and at teardown, it drops only `users`, `workspaces`, `memberships`, and `auditLogs`, not the whole database.
 - Users/workspaces/memberships are seeded directly in MongoDB with real 24-hex ObjectIds; sessions
   are real signed `next-auth.session-token` JWTs (`@auth/core/jwt`).
 - No API mocks: tests exercise the real `src/proxy.ts` guards and route handlers.
-- Diagram/folder fixtures are API-created and soft-deleted afterwards (the diagram file-system backend keeps
-  `data/*.json` with `deletedAt` set, as in the rest of the E2E suite).
-- Suites: `e2e/auth/auth-routes.spec.ts`, `e2e/auth/auth-workspace.spec.ts`; the default
+- Diagram/folder fixtures are API-created and soft-deleted afterwards in an isolated temporary
+  file-system data directory, which teardown removes.
+- Suites: `e2e/auth/auth-routes.spec.ts`, `e2e/auth/auth-workspace.spec.ts`,
+  `e2e/auth/member-settings.spec.ts`, `e2e/auth/session-revocation.spec.ts`,
+  `e2e/auth/invite-cancellation.spec.ts`, and `e2e/auth/invite-concurrency.spec.ts`; the default
   `npm run test:e2e` excludes `e2e/auth/**`; `npm run test:e2e:auth` runs them.
 
 ## Key files
@@ -175,7 +188,7 @@ Requires MongoDB (default `mongodb://localhost:27017/livemaid_e2e_auth`, overrid
 - `src/lib/auth/appConfig.ts` — env-only workspace/OIDC enablement checks.
 - `src/lib/auth/secrets.ts` — auto-generated auth secret and audit pepper.
 - `src/instrumentation.ts` — derives `AUTH_URL` from `BASE_URL` at startup.
-- `src/lib/auth/workspace.ts` — user/workspace creation, legacy adoption.
+- `src/lib/auth/workspace.ts` — user/workspace creation and membership resolution.
 - `src/lib/auth/permissions.ts` — role and membership checks.
 - `src/lib/auth/invites.ts` — invite/accept/remove/role-change flow.
 - `src/lib/auth/audit.ts` — audit log writing and IP hashing.
@@ -199,5 +212,6 @@ workspace provisioning.
 
 - Single-workspace MVP: the JWT carries one `workspaceId` and one `role`. True multi-workspace switching is a future change.
 - Invite-only: a second account can never bootstrap its own workspace. Upgrading from a build that auto-provisioned one workspace per account leaves those workspaces and admin memberships in place; delete them to apply invite-only to the existing accounts.
-- First admin owns all legacy data. Ensure the first OIDC login is the intended owner.
+- Every admin can access creator-less legacy/standalone data; login and mode changes never transfer ownership.
 - `removeMember` hard-deletes the membership doc because `DbMembership.status` is typed as `"active" | "pending"`. Audit logs retain the history.
+- Last-admin checks are not atomic across concurrent membership/account mutations. Overlapping changes targeting different admins can still remove the final admins; standalone-compatible coordination remains unresolved.

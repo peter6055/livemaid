@@ -54,12 +54,17 @@ content, so it is validated against the loaded folder tree on hydrate and falls 
    keeps working offline or without a database.
 2. `GET /api/preferences` then overrides the cache, except for writes still queued in the outbox.
 3. A change writes the cache, queues itself in `livemaid:preferences:pending`, and debounces a
-   `PATCH` (500 ms). A failed request stays queued and is replayed on the next load — a consent
-   toggle is never silently lost.
-4. `stored: false` means the account has no document yet: the browser's cached values become the
-   account's values (one-time migration from the pre-localStorage era).
+   `PATCH` (500 ms). Initial seeding and later writes share one serialized sender after the initial
+   GET settles. Acknowledgements remove only sent values that still match the outbox; newer edits
+   remain queued. A failed request stays queued and is replayed on the next load.
+4. `stored: false` means the account has no document yet: it adopts cached presentation settings,
+   but not inherited telemetry consent. Consent changed explicitly in the current session is kept.
 5. Theme is applied through `next-themes`; the stored value is restored once after hydration, so a
    new device may flash one frame (accepted trade-off — no server-side theme read).
+
+The dashboard follows cached and then server-provided folder preferences until an explicit URL
+folder or user selection takes precedence. Passive cache restoration never writes a stale folder
+back over the server preference. Theme controls update both the shared preference and `next-themes`.
 
 Telemetry consent lives in this document too; `TelemetryProvider` reads it from `usePreferences()`
 and re-applies the flags when the stored value arrives.

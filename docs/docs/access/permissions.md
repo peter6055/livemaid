@@ -17,7 +17,7 @@ Roles live in the `memberships` collection, one row per user per workspace:
 
 - Roles are **per workspace**. There is no global admin.
 - The API re-reads the role from MongoDB on every request, so a promotion or demotion applies to API responses immediately.
-- Pages under `/workspace/<id>/settings` are gated by the role stored in the session token — a promoted user must sign out and back in before the settings UI opens.
+- Pages under `/workspace/<id>/settings` are open to active workspace members. Non-admins see read-only settings; mutations require the admin role checked by the API against MongoDB.
 - An admin cannot demote or remove the last remaining admin ("Protected").
 
 ## The visibility rule
@@ -104,7 +104,7 @@ Because ownership is immutable and visibility is derived at request time, promot
 ## Pages
 
 - `/`, `/workspace/:id`, `/workspace/:id/editor/:diagramId` — require a session; the page shell renders and the data comes from the API, so a diagram you cannot access shows as not found rather than leaking its name.
-- `/workspace/:id/settings` and `/workspace/:id/settings/members` — admins only; members are redirected to `/restricted`.
+- `/workspace/:id/settings` and `/workspace/:id/settings/members` — open to active workspace members, read-only for non-admins. Non-members are redirected to `/restricted`; mutations remain admin-only in the API.
 - Deactivating a user or removing their workspace membership revokes an existing session on the next request.
 
 ## Related
