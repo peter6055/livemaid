@@ -21,6 +21,8 @@ Workspace mode is env-only: set the System + Workspace variables below, then res
 | Workspace | `AUTH_OIDC_ISSUER`        | For workspace mode  | OIDC issuer URL (must expose `/.well-known/openid-configuration`).                                   |
 | Workspace | `AUTH_OIDC_CLIENT_ID`     | For workspace mode  | OIDC client ID.                                                                                      |
 | Workspace | `AUTH_OIDC_CLIENT_SECRET` | For workspace mode  | OIDC client secret.                                                                                  |
+| System    | `AUTH_SECRET`             | No                  | Session signing secret. Auto-generated and persisted under `data/.livemaid/` when unset.             |
+| System    | `AUDIT_IP_PEPPER`         | No                  | Pepper for audit IP hashes. Auto-generated and persisted under `data/.livemaid/` when unset.         |
 
 ## Local setup
 
@@ -44,6 +46,18 @@ ALLOWED_DEV_ORIGINS=*.mytail.ts.net,my-machine.mytail.ts.net
 ### `DEMO_MODE`
 
 Set to `true` to run a read-only demo instance. See [Demo mode](./demo-mode).
+
+## System secrets
+
+`AUTH_SECRET` (session signing) and `AUDIT_IP_PEPPER` (audit IP hashing) are generated on first start and
+written to `data/.livemaid/` (mode `0600`). Set them explicitly when `data/` is not on a persistent
+volume: otherwise recreating the container generates new values, which invalidates every session and
+changes the audit IP hashes.
+
+```bash
+AUTH_SECRET="<32+ random bytes>"
+AUDIT_IP_PEPPER="<32+ random bytes>"
+```
 
 ## System settings
 
