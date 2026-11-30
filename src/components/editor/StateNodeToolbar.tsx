@@ -16,6 +16,7 @@ import {
   Diamond,
   Split,
   Merge,
+  SeparatorHorizontal,
 } from "lucide-react";
 import type { StateNodeShapeKind } from "@/lib/diagrams/stateDiagram";
 import { NodeStylePopover } from "./NodeStylePopover";
@@ -102,6 +103,7 @@ export function StateNodeToolbar({
   onMoveToRoot,
   currentShape = "state",
   onChangeShape,
+  onAddConcurrencyDivider,
 }: StateNodeToolbarProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [styleOpen, setStyleOpen] = useState(false);
@@ -371,6 +373,23 @@ export function StateNodeToolbar({
               </div>
             )}
           </div>
+        )}
+
+        {/* Concurrency divider (composites): insert a parallel region inside the composite. */}
+        {onAddConcurrencyDivider && (
+          <button
+            type="button"
+            className="pointer-events-auto flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            title="Add concurrency divider"
+            onMouseDownCapture={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onAddConcurrencyDivider();
+            }}
+          >
+            <SeparatorHorizontal className="h-3.5 w-3.5" />
+            Divider
+          </button>
         )}
 
         {/* Add note (state / composite) — pick placement (left/right) FIRST, then create. */}

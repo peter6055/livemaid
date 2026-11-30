@@ -380,6 +380,10 @@ export function LiveMaidEditor({
   const [commentDraft, setCommentDraft] = useState("");
   const [commentReplyDrafts, setCommentReplyDrafts] = useState<Record<string, string>>({});
   const allowBrowserBackRef = useRef(false);
+  // URL of the history entry the user tried to go Back to while unsaved.
+  const leftUrlRef = useRef<string | null>(null);
+  // Set once the user confirms leaving; later popstates must not re-open the dialog.
+  const leavingEditorRef = useRef(false);
   // Ref so useCanvasInteraction can trigger shape-comment placement without creating a
   // circular dependency: the helper needs getSequenceMessageEndpointGeometry from the hook.
   const openShapeCommentComposerRef = useRef<
@@ -4322,8 +4326,15 @@ export function LiveMaidEditor({
     setPendingNavigation(null);
     setIsExitConfirmOpen(false);
     if (next.url === "__browser_back__") {
-      allowBrowserBackRef.current = true;
-      window.history.back();
+      const target = leftUrlRef.current;
+      leftUrlRef.current = null;
+      leavingEditorRef.current = true;
+      if (target && target !== window.location.href) {
+        window.location.assign(target);
+      } else {
+        // The first Back landed on our own guard entry (same URL); skip it and the editor entry.
+        window.history.go(-2);
+      }
       return;
     }
     performNavigation(next.url, next.message);
@@ -4689,10 +4700,18 @@ export function LiveMaidEditor({
   }, [hasUnsavedChangesRef]);
 
   useEffect(() => {
+    // Capture the editor URL before pushing the sentinel: after a popstate the address bar already
+    // points at the entry the user tried to reach, so we need this to restore/leave correctly.
+    const editorUrl = window.location.href;
     const guardState = { __editorGuard: true };
-    window.history.pushState(guardState, "", window.location.href);
+    // React StrictMode mounts effects twice in development; pushing twice would make Back need two
+    // presses. Only install the sentinel when it is not already the current entry.
+    if (!(window.history.state && window.history.state.__editorGuard)) {
+      window.history.pushState(guardState, "", editorUrl);
+    }
 
     const handlePopState = () => {
+      if (leavingEditorRef.current) return;
       if (allowBrowserBackRef.current) {
         allowBrowserBackRef.current = false;
         return;
@@ -4704,12 +4723,13 @@ export function LiveMaidEditor({
         return;
       }
 
+      leftUrlRef.current = window.location.href;
       setPendingNavigation({
         url: "__browser_back__",
         message: "Leaving editor...",
       });
       setIsExitConfirmOpen(true);
-      window.history.pushState(guardState, "", window.location.href);
+      window.history.pushState(guardState, "", editorUrl);
     };
 
     window.addEventListener("popstate", handlePopState);

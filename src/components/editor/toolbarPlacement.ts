@@ -31,9 +31,22 @@ export function useFlipToolbarBelow(ref: RefObject<HTMLElement | null>) {
     if (!el || !node || !pane) return;
     const nodeRect = node.getBoundingClientRect();
     const paneRect = pane.getBoundingClientRect();
-    const roomAbove = nodeRect.top - paneRect.top;
+    const toolbarRect = el.getBoundingClientRect();
+    // The in-canvas toolbar strip (undo/redo/shape/...) sits at the top-left of the pane and would
+    // swallow clicks on a node toolbar drawn underneath it. Treat its bottom edge as the ceiling
+    // when the (centred) toolbar would overlap it horizontally.
+    // The strip lives in the canvas panel but may not be a descendant of the selection overlay's
+    // nearest clipping ancestor, so resolve it from the document (one editor per page).
+    const strip = document.querySelector<HTMLElement>("[data-canvas-toolbar]");
+    const stripRect = strip?.getBoundingClientRect();
+    const toolbarLeft = nodeRect.left + nodeRect.width / 2 - toolbarRect.width / 2;
+    const toolbarRight = toolbarLeft + toolbarRect.width;
+    const overlapsStrip =
+      !!stripRect && toolbarLeft < stripRect.right && toolbarRight > stripRect.left;
+    const ceiling = overlapsStrip ? Math.max(paneRect.top, stripRect!.bottom + 8) : paneRect.top;
+    const roomAbove = nodeRect.top - ceiling;
     const roomBelow = paneRect.bottom - nodeRect.bottom;
-    const needed = el.getBoundingClientRect().height + TOOLBAR_GAP_PX;
+    const needed = toolbarRect.height + TOOLBAR_GAP_PX;
     setBelow(roomAbove < needed && roomBelow > roomAbove);
   });
 
