@@ -160,13 +160,18 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
 
       const server = normalizePreferences(data.preferences);
       const pending = readPending();
-      // A fresh account adopts this browser's values (including the theme, which next-themes
-      // already persisted under its own key before this feature existed). An existing account only
-      // replays the outbox.
+      // A fresh account adopts this browser's presentation values (including the theme, which
+      // next-themes already persisted under its own key before this feature existed). Consent is
+      // never inherited from a previous browser user: a new account always starts opted out.
       const cached = mergePreferences(readCache(), pending);
       const seed: Partial<UserPreferences> = data.stored
         ? pending
-        : { ...cached, theme: pending.theme ?? readDeviceTheme() ?? cached.theme };
+        : {
+            viewMode: pending.viewMode ?? cached.viewMode,
+            sortBy: pending.sortBy ?? cached.sortBy,
+            currentFolderId: pending.currentFolderId ?? cached.currentFolderId,
+            theme: pending.theme ?? readDeviceTheme() ?? cached.theme,
+          };
       if (Object.keys(seed).length > 0 && (await sendPreferences(seed))) clearPending();
       if (cancelled) return;
 

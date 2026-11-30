@@ -5,6 +5,8 @@ import {
   updateMemberRole,
   removeMember,
   setUserActive,
+  assertNotLastAdmin,
+  InviteConflictError,
 } from "@/lib/auth";
 import { getRequiredSession, handleRouteError } from "@/lib/auth/routeAuth";
 import { getMembershipsCollection } from "@/lib/db/collections";
@@ -28,6 +30,9 @@ export async function PATCH(
     }
 
     if (hasRole) {
+      if (body.role !== "admin") {
+        await assertNotLastAdmin(workspaceId, memberId, "demote");
+      }
       await updateMemberRole(workspaceId, memberId, body.role);
       await writeAuditLog({
         actorId: session.user.id,
@@ -50,6 +55,9 @@ export async function PATCH(
           { status: 400 },
         );
       }
+      if (!body.active) {
+        await assertNotLastAdmin(workspaceId, memberId, "deactivate");
+      }
       await setUserActive(membership.userId.toString(), body.active);
       await writeAuditLog({
         actorId: session.user.id,
@@ -63,6 +71,9 @@ export async function PATCH(
 
     return new NextResponse(null, { status: 204 });
   } catch (error) {
+    if (error instanceof InviteConflictError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     return handleRouteError(error);
   }
 }
@@ -76,6 +87,8 @@ export async function DELETE(
     const session = await getRequiredSession();
     await requireAdmin(session.user.id, workspaceId);
 
+    await assertNotLastAdmin(workspaceId, memberId, "remove");
+
     await removeMember(workspaceId, memberId);
     await writeAuditLog({
       actorId: session.user.id,
@@ -86,6 +99,9 @@ export async function DELETE(
     });
     return new NextResponse(null, { status: 204 });
   } catch (error) {
+    if (error instanceof InviteConflictError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     return handleRouteError(error);
   }
 }

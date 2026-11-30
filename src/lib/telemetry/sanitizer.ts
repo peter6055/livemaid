@@ -11,6 +11,11 @@ const SENSITIVE_RULES = [
     replacement: "[connection-string]",
   },
   { pattern: /(?:bearer|basic|digest)\s+[a-zA-Z0-9_\-=.]{16,}/gi, replacement: "[auth-token]" },
+  // A bare JWT is a credential even without a "bearer" prefix.
+  {
+    pattern: /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+    replacement: "[jwt]",
+  },
 ];
 
 const SENSITIVE_KEY_PATTERNS =

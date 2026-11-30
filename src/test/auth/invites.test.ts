@@ -124,6 +124,9 @@ import {
   updateMemberRole,
   setUserActive,
   getWorkspaceMembers,
+  assertNotLastAdmin,
+  InviteConflictError,
+  countActiveAdmins,
 } from "@/lib/auth/invites";
 import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
 
@@ -437,5 +440,73 @@ describe("invites", () => {
     await setUserActive(user._id.toString(), true);
     const reactivated = await users.findOne({ _id: user._id });
     expect(reactivated?.active).toBe(true);
+  });
+
+  it("refuses to demote, remove or deactivate the last active admin", async () => {
+    const workspace = await seedWorkspace();
+    const adminUser = await seedUser("admin@example.com");
+    const memberships = await getMembershipsCollection();
+    const admin: DbMembership = {
+      _id: new ObjectId(),
+      userId: adminUser._id,
+      workspaceId: workspace._id,
+      role: "admin",
+      invitedEmail: null,
+      status: "active",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    await memberships.insertOne(admin);
+
+    expect(await countActiveAdmins(workspace._id.toString())).toBe(1);
+    for (const action of ["demote", "remove", "deactivate"] as const) {
+      await expect(
+        assertNotLastAdmin(workspace._id.toString(), admin._id.toString(), action),
+      ).rejects.toBeInstanceOf(InviteConflictError);
+    }
+
+    // A second active admin lifts the restriction.
+    const otherUser = await seedUser("admin2@example.com");
+    await memberships.insertOne({
+      _id: new ObjectId(),
+      userId: otherUser._id,
+      workspaceId: workspace._id,
+      role: "admin",
+      invitedEmail: null,
+      status: "active",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await expect(
+      assertNotLastAdmin(workspace._id.toString(), admin._id.toString(), "remove"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("allows removing an admin whose account is already deactivated", async () => {
+    const workspace = await seedWorkspace();
+    const user = await seedUser("inactive-admin@example.com");
+    const users = await getUsersCollection();
+    await users.updateOne({ _id: user._id }, { $set: { active: false } });
+    const memberships = await getMembershipsCollection();
+    const admin: DbMembership = {
+      _id: new ObjectId(),
+      userId: user._id,
+      workspaceId: workspace._id,
+      role: "admin",
+      invitedEmail: null,
+      status: "active",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    await memberships.insertOne(admin);
+
+    await expect(
+      assertNotLastAdmin(workspace._id.toString(), admin._id.toString(), "remove"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("ignores malformed ids instead of throwing", async () => {
+    await expect(assertNotLastAdmin("not-an-id", "nope", "remove")).resolves.toBeUndefined();
   });
 });

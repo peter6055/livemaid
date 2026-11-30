@@ -5,6 +5,7 @@ import {
   writeAuditLog,
   getWorkspaceMembers,
   inviteMember,
+  InviteConflictError,
 } from "@/lib/auth";
 import { getRequiredSession, handleRouteError } from "@/lib/auth/routeAuth";
 
@@ -33,8 +34,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!email) {
       return NextResponse.json({ error: "Email is required" }, { status: 400 });
     }
+    // Browsers validate type=email, but the API must not trust that.
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return NextResponse.json({ error: "A valid email address is required" }, { status: 400 });
+    }
 
-    const membership = await inviteMember(workspaceId, email, role);
+    let membership;
+    try {
+      membership = await inviteMember(workspaceId, email, role);
+    } catch (error) {
+      if (error instanceof InviteConflictError) {
+        return NextResponse.json({ error: error.message }, { status: error.status });
+      }
+      throw error;
+    }
     await writeAuditLog({
       actorId: session.user.id,
       workspaceId,

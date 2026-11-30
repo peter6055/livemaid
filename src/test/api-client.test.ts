@@ -8,14 +8,14 @@ afterEach(() => {
   assign.mockReset();
 });
 
-function stubBrowser(status: number, pathname = "/livemaid/dashboard") {
+function stubBrowser(status: number, pathname = "/livemaid/dashboard", headers?: HeadersInit) {
   vi.stubGlobal("window", {
     __APP_BASE__: "/livemaid",
     location: { assign, pathname, href: `https://example.test${pathname}` },
   });
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response(null, { status })),
+    vi.fn(async () => new Response(null, { status, headers })),
   );
 }
 
@@ -49,8 +49,8 @@ describe("apiFetch", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
-  it("redirects to the restricted page on 403", async () => {
-    stubBrowser(403);
+  it("redirects to the restricted page only when the API marks a workspace denial", async () => {
+    stubBrowser(403, "/livemaid/dashboard", { "x-livemaid-workspace-denied": "1" });
 
     const res = await apiFetch("http://localhost/api/diagrams");
 
@@ -58,8 +58,17 @@ describe("apiFetch", () => {
     expect(assign).toHaveBeenCalledWith("/livemaid/restricted");
   });
 
-  it("does not reload the restricted page on another 403", async () => {
-    stubBrowser(403, "/livemaid/restricted");
+  it("does not navigate on an ordinary 403 (demo read-only, validation)", async () => {
+    stubBrowser(403);
+
+    const res = await apiFetch("http://localhost/api/diagrams");
+
+    expect(res.status).toBe(403);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("does not reload the restricted page on another denial", async () => {
+    stubBrowser(403, "/livemaid/restricted", { "x-livemaid-workspace-denied": "1" });
 
     const res = await apiFetch("http://localhost/api/diagrams");
 

@@ -26,7 +26,7 @@ vi.mock("@/lib/auth", () => ({
 }));
 
 import middleware from "@/proxy";
-import { isAdmin, isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
+import { isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
 
 function makeRequest(pathname: string, auth?: Record<string, unknown>): NextRequest {
   const request = new NextRequest(`http://localhost:3434${pathname}`, {
@@ -60,7 +60,6 @@ describe("middleware", () => {
   beforeEach(() => {
     clearAuthEnv();
     vi.mocked(isMember).mockResolvedValue(true);
-    vi.mocked(isAdmin).mockResolvedValue(true);
     vi.mocked(isUserActive).mockResolvedValue(true);
   });
 
@@ -81,25 +80,27 @@ describe("middleware", () => {
     expect(location).toContain("/login");
   });
 
-  it("sends an authenticated non-member to the restricted page", async () => {
+  it("sends an authenticated non-member to the restricted page, including settings", async () => {
     enableAuth();
     vi.mocked(isMember).mockImplementation(
       async (_userId, workspaceId) => workspaceId === "ws-mine",
     );
 
-    const response = (await middleware(
-      makeRequest("/workspace/ws-other", {
-        user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
-      }),
-      {} as never,
-    )) as Response;
+    for (const pathname of ["/workspace/ws-other", "/workspace/ws-other/settings"]) {
+      const response = (await middleware(
+        makeRequest(pathname, {
+          user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
+        }),
+        {} as never,
+      )) as Response;
 
-    const location = response.headers.get("location") ?? "";
-    expect(location).toContain("/restricted");
-    expect(location).not.toContain("/login");
+      const location = response.headers.get("location") ?? "";
+      expect(location).toContain("/restricted");
+      expect(location).not.toContain("/login");
+    }
   });
 
-  it("sends a member without admin role to the restricted page for settings", async () => {
+  it("lets a member without admin role open the read-only workspace settings", async () => {
     enableAuth();
 
     const response = (await middleware(
@@ -109,8 +110,8 @@ describe("middleware", () => {
       {} as never,
     )) as Response;
 
-    const location = response.headers.get("location") ?? "";
-    expect(location).toContain("/restricted");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("location")).toBeNull();
   });
 
   it("lets workspace members through to non-settings pages", async () => {

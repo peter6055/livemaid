@@ -159,8 +159,12 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
 
   // Soft-delete a folder and REPARENT its contents to the folder's own parent so nothing is
   // orphaned: child folders inherit `deleted.parentId`, and diagrams inside the folder move to
-  // `deleted.parentId` (null === workspace root).
-  async function deleteFolderCascade(id: string): Promise<boolean> {
+  // `deleted.parentId` (null === workspace root). `canAccess` keeps the cascade inside the
+  // caller's visibility: without it, deleting a folder would rewrite other users' records.
+  async function deleteFolderCascade(
+    id: string,
+    canAccess?: (record: { createdBy?: string }) => boolean,
+  ): Promise<boolean> {
     if (IS_DEMO_MODE) return false;
     const folder = await getFolder(id);
     if (!folder) return false;
@@ -169,7 +173,9 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     const now = new Date().toISOString();
 
     // Reparent direct child folders.
-    const childFolders = (await getFolders()).filter((f) => f.parentId === id);
+    const childFolders = (await getFolders()).filter(
+      (f) => f.parentId === id && (!canAccess || canAccess(f)),
+    );
     for (const child of childFolders) {
       await saveFolder({ ...child, parentId: targetParent, updatedAt: now });
     }
@@ -177,7 +183,7 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     // Move diagrams that live in this folder up to the parent.
     const diagrams = await getDiagrams();
     for (const d of diagrams) {
-      if (d.folderId === id) {
+      if (d.folderId === id && (!canAccess || canAccess(d))) {
         await saveDiagram({ ...d, folderId: targetParent, updatedAt: now });
       }
     }

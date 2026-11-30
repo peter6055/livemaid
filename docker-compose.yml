@@ -12,8 +12,21 @@ services:
       - ./data:/app/data
     environment:
       - NODE_ENV=production
-      - MONGODB_URI=${MONGODB_URI:-}
       - BASE_URL=${BASE_URL:-}
+      - MONGODB_URI=${MONGODB_URI:-}
+      # Workspace mode (OIDC sign-in). Leave WORKSPACES_ENABLED unset/false for standalone mode.
+      - WORKSPACES_ENABLED=${WORKSPACES_ENABLED:-false}
+      - AUTH_OIDC_ISSUER=${AUTH_OIDC_ISSUER:-}
+      - AUTH_OIDC_CLIENT_ID=${AUTH_OIDC_CLIENT_ID:-}
+      - AUTH_OIDC_CLIENT_SECRET=${AUTH_OIDC_CLIENT_SECRET:-}
+      # Optional: persist instead of auto-generating under ./data/.livemaid
+      - AUTH_SECRET=${AUTH_SECRET:-}
+      - AUDIT_IP_PEPPER=${AUDIT_IP_PEPPER:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   livemaid-demo:

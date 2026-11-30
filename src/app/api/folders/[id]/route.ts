@@ -6,6 +6,7 @@ import {
   getRequiredSession,
   getUserWorkspaceId,
   assertFolderAccess,
+  canAccessResource,
   handleRouteError,
   getVisibilityScope,
 } from "@/lib/auth/routeAuth";
@@ -153,6 +154,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         if (!parent) {
           return NextResponse.json({ error: "Parent folder not found" }, { status: 400 });
         }
+        assertFolderAccess(scope, parent);
 
         const allFolders = await getFolders();
         const childrenOf = (pid: string) => allFolders.filter((f) => f.parentId === pid);
@@ -237,7 +239,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     }
     assertFolderAccess(scope, existing);
 
-    const success = await deleteFolderCascade(id);
+    const success = await deleteFolderCascade(id, (record) => canAccessResource(scope, record));
     if (!success) {
       return NextResponse.json({ error: "Folder not found" }, { status: 404 });
     }

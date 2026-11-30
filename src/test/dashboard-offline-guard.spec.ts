@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { stubPreferences } from "./dashboard-preferences-stub";
 
 const now = "2026-08-28T12:00:00.000Z";
 const OFFLINE_MESSAGE = "This action requires an internet connection.";
@@ -50,6 +51,7 @@ function newCounts(): MutationCounts {
 }
 
 async function mockDashboardData(page: Page, counts: MutationCounts) {
+  await stubPreferences(page);
   const diagramsBody = JSON.stringify({ items: [diagram], total: 1 });
   const foldersBody = JSON.stringify([folder]);
   const fulfillOk = () => ({

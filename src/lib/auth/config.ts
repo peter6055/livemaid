@@ -1,4 +1,5 @@
 import type { DefaultSession, NextAuthConfig } from "next-auth";
+import { NextResponse } from "next/server";
 // next-auth re-exports this, but its entrypoint pulls in next/server; @auth/core
 // is the dependency-free source of the same symbol.
 import { customFetch } from "@auth/core";
@@ -153,7 +154,12 @@ export async function createAuthConfig(): Promise<NextAuthConfig> {
       async authorized({ request, auth }) {
         const pathname = request.nextUrl.pathname;
         if (pathname === "/login" || pathname.startsWith("/api/auth/")) return true;
-        return !!auth?.user?.id;
+        if (auth?.user?.id) return true;
+        // API consumers get a machine-readable 401; browsers get the sign-in page.
+        if (pathname.startsWith("/api/")) {
+          return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        return false;
       },
       async signIn({ profile }) {
         if (!(await areOidcCredentialsConfigured())) {

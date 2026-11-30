@@ -3,6 +3,17 @@ import type { DbMembership, DbUser } from "@/lib/db/collections";
 import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
 import { normalizeEmail } from "./workspace";
 
+/** A rejected invite that the route should report as a client error, not a 500. */
+export class InviteConflictError extends Error {
+  constructor(
+    message: string,
+    public status: 409 | 400 = 409,
+  ) {
+    super(message);
+    this.name = "InviteConflictError";
+  }
+}
+
 export type WorkspaceMemberView = {
   _id: string;
   userId: string | null;
@@ -28,7 +39,7 @@ export async function inviteMember(
     status: "pending",
   });
   if (pending) {
-    throw new Error("An invite is already pending for this email");
+    throw new InviteConflictError("An invite is already pending for this email");
   }
 
   const existingUser = await users.findOne({ email });
@@ -39,7 +50,7 @@ export async function inviteMember(
       status: "active",
     });
     if (active) {
-      throw new Error("User is already a member of this workspace");
+      throw new InviteConflictError("User is already a member of this workspace");
     }
   }
 
@@ -139,4 +150,51 @@ export async function getWorkspaceMembers(workspaceId: string): Promise<Workspac
       active: user ? user.active !== false : true,
     };
   });
+}
+
+/**
+ * Prevents locking a workspace out: the last active admin may not be demoted, removed or
+ * deactivated. Throws InviteConflictError(400) so the route reports a client error.
+ */
+export async function assertNotLastAdmin(
+  workspaceId: string,
+  memberId: string,
+  action: "demote" | "remove" | "deactivate",
+): Promise<void> {
+  if (!ObjectId.isValid(workspaceId) || !ObjectId.isValid(memberId)) return;
+  const memberships = await getMembershipsCollection();
+  const target = await memberships.findOne({
+    _id: new ObjectId(memberId),
+    workspaceId: new ObjectId(workspaceId),
+  });
+  if (target?.role !== "admin") return;
+  // A deactivated admin is not counted as active, so removing/demoting it cannot lock anyone out.
+  if (target.userId) {
+    const users = await getUsersCollection();
+    const targetUser = await users.findOne({ _id: target.userId });
+    if (!targetUser || targetUser.active === false) return;
+  }
+  if ((await countActiveAdmins(workspaceId)) > 1) return;
+  throw new InviteConflictError(`Cannot ${action} the last admin of this workspace`, 400);
+}
+
+/** Active admins whose account is still enabled — used to prevent locking a workspace out. */
+export async function countActiveAdmins(workspaceId: string): Promise<number> {
+  const memberships = await getMembershipsCollection();
+  const users = await getUsersCollection();
+  const admins = await memberships
+    .find({
+      workspaceId: new ObjectId(workspaceId),
+      role: "admin",
+      status: "active",
+    })
+    .toArray();
+
+  let count = 0;
+  for (const membership of admins) {
+    if (!membership.userId) continue;
+    const user = await users.findOne({ _id: membership.userId });
+    if (user && user.active !== false) count += 1;
+  }
+  return count;
 }

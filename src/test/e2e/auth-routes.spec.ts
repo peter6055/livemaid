@@ -1,44 +1,6 @@
-import { test, expect, type Page } from "@playwright/test";
-import { encode } from "@auth/core/jwt";
-
-const TEST_WORKSPACE_ID = "ws-test-livemaid";
-
-async function createSessionCookie(): Promise<{ name: string; value: string }> {
-  const secret = process.env.AUTH_SECRET;
-  if (!secret) {
-    throw new Error("AUTH_SECRET must be set in the environment to run authenticated E2E tests");
-  }
-
-  const token = await encode({
-    secret,
-    salt: "next-auth.session-token",
-    token: {
-      sub: "test-user-id",
-      email: "test@example.com",
-      name: "Test User",
-      workspaceId: TEST_WORKSPACE_ID,
-      role: "admin",
-    },
-    maxAge: 60 * 60,
-  });
-
-  return { name: "next-auth.session-token", value: token };
-}
-
-async function signInAsTestUser(page: Page): Promise<void> {
-  const cookie = await createSessionCookie();
-  await page.context().addCookies([
-    {
-      name: cookie.name,
-      value: cookie.value,
-      domain: "localhost",
-      path: "/",
-      httpOnly: true,
-      secure: false,
-      sameSite: "Lax",
-    },
-  ]);
-}
+import { randomUUID } from "node:crypto";
+import { test, expect } from "@playwright/test";
+import { seedWorkspace, signInAs } from "./auth-helpers";
 
 test.describe("auth routes", () => {
   test("/login renders the SSO button when auth is configured", async ({ page }) => {
@@ -46,18 +8,51 @@ test.describe("auth routes", () => {
     await expect(page.getByRole("button", { name: /sign in with sso/i })).toBeVisible();
   });
 
-  test("old /editor/{id} redirects to the workspace-scoped editor when authenticated", async ({
-    page,
-  }) => {
-    await signInAsTestUser(page);
-    await page.goto("/editor/abc");
-    await page.waitForURL(`**/workspace/${TEST_WORKSPACE_ID}/editor/abc`, { timeout: 10000 });
+  test("unauthenticated page requests redirect to /login", async ({ page }) => {
+    await page.goto("/");
+    await page.waitForURL("**/login");
+    await expect(page.getByRole("heading", { name: "Sign in to LiveMaid" })).toBeVisible();
   });
 
-  test("/workspace/{id} renders the dashboard shell", async ({ page }) => {
-    await signInAsTestUser(page);
-    await page.goto(`/workspace/${TEST_WORKSPACE_ID}`);
-    await expect(page.locator("header").getByText("LiveMaid")).toBeVisible();
-    await expect(page.getByRole("button", { name: /sign out/i })).toBeVisible();
+  test("unauthenticated API requests return 401 JSON", async ({ request }) => {
+    const response = await request.get("/api/diagrams");
+    expect(response.status()).toBe(401);
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
+  });
+
+  test("a seeded session opens the workspace shell", async ({ page }) => {
+    const seeded = await seedWorkspace({ role: "admin" });
+    await signInAs(page, seeded);
+    await page.goto(`/workspace/${seeded.workspaceId}`);
+
+    const header = page.locator("header");
+    await expect(header.getByText("LiveMaid", { exact: true })).toBeVisible();
+
+    const accountMenu = page.getByRole("button", { name: "Account menu" });
+    await expect(accountMenu).toBeVisible();
+    await accountMenu.click();
+    await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+  });
+
+  test("old /editor/<id> redirects to the workspace-scoped editor", async ({ page }) => {
+    const seeded = await seedWorkspace({ role: "admin" });
+    await signInAs(page, seeded);
+
+    const legacyId = `legacy-${randomUUID()}`;
+    await page.goto(`/editor/${legacyId}`);
+    await page.waitForURL(`**/workspace/${seeded.workspaceId}/editor/${legacyId}`);
+    await expect(page).toHaveURL(
+      new RegExp(`/workspace/${seeded.workspaceId}/editor/${legacyId}$`),
+    );
+  });
+
+  test("a session for workspace A cannot open workspace B", async ({ page }) => {
+    const workspaceA = await seedWorkspace({ role: "admin" });
+    const workspaceB = await seedWorkspace({ role: "admin" });
+    await signInAs(page, workspaceA);
+
+    await page.goto(`/workspace/${workspaceB.workspaceId}`);
+    await page.waitForURL("**/restricted");
+    await expect(page.getByRole("heading", { name: "Access restricted" })).toBeVisible();
   });
 });

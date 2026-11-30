@@ -271,10 +271,16 @@ export default function Dashboard({
         ]);
         if (!diagRes.ok) throw new Error("Failed to fetch");
         const { items } = await diagRes.json();
-        const folderData = folderRes.ok ? await folderRes.json() : [];
 
         setDiagrams(items);
-        setFolders(folderData);
+        if (folderRes.ok) {
+          setFolders(await folderRes.json());
+        } else {
+          // Keep the last known folders so a transient failure doesn't blank the sidebar or
+          // clear the open folder (the validation effect falls back to root when a folder is
+          // missing from the list).
+          toast.error("Failed to load folders");
+        }
       } catch (error) {
         toast.error("Failed to load diagrams");
       } finally {
@@ -314,10 +320,14 @@ export default function Dashboard({
   // mismatch. If the folder no longer exists, the existing validation effect falls back to root
   // and the URL is cleared by the sync effect below.
   useEffect(() => {
+    // Once only. `savedFolderId` changes when the selection is persisted, so keeping it in the
+    // dependency list made this effect re-apply a stale/invalid `?folder=` after the validation
+    // effect cleared it — an infinite setState loop.
+    if (!hydrated || didHydrateFolderRef.current) return;
     const f = new URLSearchParams(window.location.search).get("folder");
     if (f) {
       setCurrentFolderId(f);
-    } else if (savedFolderId && hydrated) {
+    } else if (savedFolderId) {
       setCurrentFolderId(savedFolderId);
     }
     didHydrateFolderRef.current = true;

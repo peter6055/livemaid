@@ -17,6 +17,7 @@ vi.mock("@/lib/auth", () => ({
   inviteMember: vi.fn(),
   updateMemberRole: vi.fn(),
   removeMember: vi.fn(),
+  assertNotLastAdmin: vi.fn(),
   AuthorizationError: class AuthorizationError extends Error {
     code = "FORBIDDEN" as const;
     constructor(message = "Forbidden") {
@@ -282,6 +283,29 @@ describe("API route protection and workspace scoping", () => {
       );
       expect(mockedAuth.writeAuditLog).toHaveBeenCalledWith(
         expect.objectContaining({ action: "diagram.create", workspaceId: "ws-1" }),
+      );
+    });
+
+    it("ignores a client-supplied workspaceId when creating", async () => {
+      mockedAuth.auth.mockResolvedValue(makeSession("ws-1"));
+      mockedStorage.saveDiagram.mockResolvedValue(undefined);
+
+      const res = await postDiagram(
+        jsonRequest("http://localhost/api/diagrams", "POST", {
+          name: "Spoofed",
+          type: "flowchart",
+          workspaceId: "ws-2",
+        }),
+      );
+      const json = await res.json();
+
+      expect(res.status).toBe(201);
+      expect(json.workspaceId).toBe("ws-1");
+      expect(mockedStorage.saveDiagram).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws-1" }),
+      );
+      expect(mockedAuth.writeAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws-1" }),
       );
     });
 

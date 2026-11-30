@@ -20,6 +20,7 @@
   block. Concurrency emits a pre-seeded composite containing a `--` divider because Mermaid
   concurrency is a composite-region divider, not an independent node shape. Fork emits the fork node
   plus two outgoing target-state transitions so the fork is useful immediately.
-- Composite container selection intentionally shows only Rename and a destructive Delete action in
-  the floating toolbar. State-specific actions such as Style, Note, Divider, and Move into
-  composite stay off the composite container toolbar.
+- Composite container selection shows Rename, a destructive Delete, Move into composite, Style and
+  Note in the floating toolbar (same visual actions as a regular state; the committed
+  `node-style-toolbar.spec.ts` asserts this). The "Concurrency divider" action is declared in the
+  toolbar props but not rendered yet — a pre-existing gap on `main`, not a regression.

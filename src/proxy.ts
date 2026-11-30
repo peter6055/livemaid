@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextFetchEvent, NextRequest } from "next/server";
 import type { NextAuthRequest } from "next-auth";
-import { auth, isAuthEnabled, isAdmin, isMember, isUserActive } from "@/lib/auth";
+import { auth, isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
 import { isDemoMode } from "@/lib/env";
 import { appUrl } from "@/lib/api/url";
 
@@ -24,6 +24,14 @@ function redirectToLogin(request: NextRequest): NextResponse {
   return NextResponse.redirect(new URL(appUrl("/login"), request.url));
 }
 
+// API consumers get a machine-readable 401 instead of an HTML login page (AU-05/AU-09).
+function unauthenticatedResponse(request: NextRequest): Response {
+  if (request.nextUrl.pathname.startsWith("/api/")) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  return redirectToLogin(request);
+}
+
 // The JWT is stateless, so a removed or deactivated account keeps a valid token
 // until it expires. Expire the cookie on the next protected request and send the
 // user back through login. API clients get a 401 instead of a redirect.
@@ -43,7 +51,7 @@ function revokedSessionResponse(request: NextRequest): Response {
   return response;
 }
 
-// Signed in, but the token does not grant this workspace (or admin settings).
+// Signed in, but the token does not grant this workspace.
 // A login redirect would just bounce them back; show the restricted page.
 function redirectToRestricted(request: NextRequest): Response {
   return NextResponse.redirect(new URL(appUrl("/restricted"), request.url));
@@ -139,7 +147,7 @@ export default async function proxy(
     const userId = req.auth?.user?.id;
     const tokenWorkspaceId = req.auth?.user?.workspaceId;
     if (!userId) {
-      return redirectToLogin(request);
+      return unauthenticatedResponse(request);
     }
 
     // Revoke immediately when the account was deactivated or its workspace
@@ -163,15 +171,9 @@ export default async function proxy(
       return NextResponse.next();
     }
 
-    // The token's workspace membership is verified above. Use the JWT role for
-    // settings; other workspace URLs still fall through to a fresh check.
+    // Membership was just revalidated against MongoDB above, and it is the only gate:
+    // settings are read-only for members, and every mutation stays admin-only in the API.
     if (tokenWorkspaceId === workspaceId) {
-      if (req.nextUrl.pathname.startsWith(`/workspace/${workspaceId}/settings`)) {
-        const role = req.auth?.user?.role;
-        if (role !== "admin") {
-          return redirectToRestricted(request);
-        }
-      }
       return NextResponse.next();
     }
 
@@ -188,20 +190,6 @@ async function enforceWorkspaceAccess(
 ): Promise<Response> {
   if (!(await isMember(userId, workspaceId))) {
     return redirectToRestricted(request);
-  }
-
-  return enforceWorkspaceAdmin(request, workspaceId, userId);
-}
-
-async function enforceWorkspaceAdmin(
-  request: NextRequest,
-  workspaceId: string,
-  userId: string,
-): Promise<Response> {
-  if (request.nextUrl.pathname.startsWith(`/workspace/${workspaceId}/settings`)) {
-    if (!(await isAdmin(userId, workspaceId))) {
-      return redirectToRestricted(request);
-    }
   }
 
   return NextResponse.next();

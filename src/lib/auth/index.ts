@@ -29,6 +29,8 @@ export {
 export { type AuditAction, hashIp, getClientIp, writeAuditLog } from "./audit";
 export {
   inviteMember,
+  InviteConflictError,
+  assertNotLastAdmin,
   acceptInviteByEmail,
   removeMember,
   updateMemberRole,

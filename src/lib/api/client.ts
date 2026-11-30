@@ -18,7 +18,12 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<Respo
 
   if (response.status === 401) {
     redirectTo("/login?reason=expired");
-  } else if (response.status === 403) {
+  } else if (
+    response.status === 403 &&
+    response.headers.get("x-livemaid-workspace-denied") === "1"
+  ) {
+    // Only a workspace/role denial navigates the whole app. Demo read-only and validation 403s
+    // are surfaced by the caller instead.
     redirectTo("/restricted");
   }
   return response;

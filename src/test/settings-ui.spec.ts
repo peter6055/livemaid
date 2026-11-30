@@ -107,6 +107,29 @@ async function mockMembers(page: Page, viewerIsAdmin = true, mutationDelayMs = 0
 
 test.beforeEach(async ({ page }) => {
   await mockDashboard(page);
+  // Preferences are persisted server-side (Mongo) and reused across runs; pin a known initial
+  // document so the telemetry toggles start OFF regardless of earlier tests.
+  await page.route(/\/api\/preferences$/, async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          preferences: {
+            viewMode: "grid",
+            sortBy: "edited",
+            currentFolderId: null,
+            theme: "system",
+            usageAnalytics: false,
+            debugReporting: false,
+          },
+          stored: true,
+        }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+  });
 });
 
 test("opens settings and switches between preferences and workspace tabs", async ({ page }) => {

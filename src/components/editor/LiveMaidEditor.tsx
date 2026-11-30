@@ -25,7 +25,7 @@ import {
   findFlowchartEdgeLine,
   findFlowchartSubgraphLine,
 } from "@/lib/diagrams/flowchart/selectionLineMap";
-import { deleteFlowchartSubgraph } from "@/lib/diagrams/flowchart/deletion";
+import { deleteFlowchartNode, deleteFlowchartSubgraph } from "@/lib/diagrams/flowchart/deletion";
 import {
   isSubgraphTitleId,
   subgraphIdFromTitleId,
@@ -322,8 +322,21 @@ export function LiveMaidEditor({
   }, [code]);
   useEffect(() => {
     const name = doc?.name;
-    document.title = name ? `${name} — LiveMaid` : "LiveMaid Editor";
-  }, [doc?.name]);
+    const title = name ? `${name} — LiveMaid` : "LiveMaid Editor";
+    document.title = title;
+    // Next.js metadata can re-apply the route title after this effect; re-assert once after paint
+    // (and once more after the metadata flush) so the tab reliably shows the diagram name.
+    const raf = requestAnimationFrame(() => {
+      document.title = title;
+    });
+    const timer = window.setTimeout(() => {
+      document.title = title;
+    }, 150);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [doc?.name, doc?.id]);
   useEffect(() => {
     return () => {
       document.title = "LiveMaid Editor";
@@ -779,8 +792,10 @@ export function LiveMaidEditor({
   // Double-click routing for class diagrams: a class node opens the property panel; the diagram
   // title or a note enters inline text-edit mode. The browser does NOT reliably fire a native
   // `dblclick` here — the first click selects the node and mounts a selection overlay, so the
-  // second click lands on a different target and no `dblclick` is dispatched. So we detect a
-  // double-click by TIMING: two mousedowns at (nearly) the same point within 400 ms.
+  // second click lands on a different target and no native `dblclick` is dispatched. So we detect a
+  // double-click by TIMING: two mousedowns at (nearly) the same point. The window is generous
+  // (1.5 s) because the first click's selection re-render can delay the second press on slow
+  // hardware; a second click on an already-selected object has no other meaning.
   // `elementsFromPoint` then sees through any overlay div to find the real SVG target underneath.
   useEffect(() => {
     if (determineDiagramType(code) !== "classDiagram") return;
@@ -920,7 +935,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0; // reset so a third quick press doesn't re-trigger
       } else {
@@ -930,7 +945,14 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code]);
 
   // Open the ER relationship-label inline editor (US4) at a viewport point. The shared
@@ -1015,7 +1037,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0;
       } else {
@@ -1025,12 +1047,19 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code, openErEdgeLabelEditor]);
 
   // Double-click routing for state diagrams: the diagram TITLE, a NOTE, a COMPOSITE container, or a
   // regular STATE enters inline label-edit mode. Same TIMING detection as the class/ER routers (the
-  // first click mounts the selection overlay, so the browser never dispatches a native `dblclick`);
+  // first click mounts the selection overlay, so the browser never dispatches a native `dblclick`).
   // `elementsFromPoint` sees through the overlay to the underlying SVG element.
   useEffect(() => {
     if (determineDiagramType(code) !== "stateDiagram") return;
@@ -1184,7 +1213,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0;
       } else {
@@ -1194,7 +1223,14 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code]);
 
   // Double-click routing for timeline diagrams: the diagram title (`.timelineDiagramTitleText`)
@@ -1234,7 +1270,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0;
       } else {
@@ -1244,7 +1280,14 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code]);
 
   // Commit the state-diagram inline edit (title / state-or-composite label / note text / transition
@@ -2178,7 +2221,26 @@ export function LiveMaidEditor({
     });
     newCode = filteredLines.join("\n");
 
-    // 2. Remove inline HTML formatting tags from label
+    // 2. Drop `class <id> <classes>` assignments for this node (a reset should clear the
+    // class-based styling too, not only `style` lines). Shared statements keep their other ids.
+    const withoutClasses = newCode
+      .split("\n")
+      .flatMap((line) => {
+        const m = line.match(/^(\s*class\s+)([\w,\s]+?)(\s+)(\w+)\s*$/);
+        if (!m) return [line];
+        const ids = m[2]
+          .split(",")
+          .map((v) => v.trim())
+          .filter(Boolean);
+        if (!ids.includes(selectedNodeId)) return [line];
+        const remaining = ids.filter((id) => id !== selectedNodeId);
+        if (remaining.length === 0) return [];
+        return [`${m[1]}${remaining.join(",")}${m[3]}${m[4]}`];
+      })
+      .join("\n");
+    newCode = withoutClasses;
+
+    // 3. Remove inline HTML formatting tags from label
     const nodeRegex = new RegExp(
       `(^|[^a-zA-Z0-9_])(${escapeRegExp(selectedNodeId)}\\s*(?:\\@\\{\\s*shape:[^,]+,\\s*label:\\s*|\\(\\(\\(|\\[\\/|\\[\\\\|\\[\\(|\\[\\[|\\(\\[|\\(\\(|\\{\\{|\\[|\\(|\\{|\\>)\\s*["']?)([\\s\\S]*?)(["']?\\s*(?:\\)\\)\\)|\\)\\]|\\)\\)|\\}\\}|\\/\\]|\\\\\\]|\\]\\]|\\s*\\}|\\]|\\)|\\}))`,
       "m",
@@ -2239,9 +2301,41 @@ export function LiveMaidEditor({
       const { src, dst, occurrenceIndex } = parseEdgeId(selectedNodeId);
       if (!src || !dst) return;
       const updatedCode = updateLinkAnimation(code, src, dst, occurrenceIndex, animate);
+      const keepSelected = selectedNodeId;
       handleCodeChange(updatedCode);
+      // Animation adds (or removes) an explicit edge id, so Mermaid re-creates the edge element
+      // under a different data-id (`e_A_B_0` vs `L_A_B_0`) and the old selection id no longer
+      // resolves — the toolbar would vanish mid-edit. Re-select the rendered edge after the
+      // re-render using the same canonicalisation the click path uses.
+      const canonicalEdgeId = (el: Element) => {
+        const raw = (el.getAttribute("data-id") || el.id || "").replace("-hit-target", "");
+        const m = raw.match(/^L[_-]([a-zA-Z0-9]+)[_-]([a-zA-Z0-9]+)[_-](\d+)$/);
+        if (m) return `L_${m[1]}_${m[2]}_${2 * Math.floor(parseInt(m[3], 10) / 2)}`;
+        return raw.replace(/[-_]\d+$/, "");
+      };
+      // The re-render can take a few frames on a slow device; retry until the NEW edge exists.
+      // Match only the id family we are switching to, otherwise the stale element (still in the DOM
+      // for a frame) matches and the selection never moves.
+      const selector = animate
+        ? `[data-id="e_${src}_${dst}_${occurrenceIndex}"]`
+        : `[data-id^="L_${src}_${dst}_"]`;
+      let attempts = 0;
+      const reselect = () => {
+        const el = containerRef.current?.querySelector(selector);
+        if (el) {
+          setSelectedNodeId(canonicalEdgeId(el));
+          window.setTimeout(() => {}, 300);
+          return;
+        }
+        // A Mermaid re-render can take a second or two on a large diagram; keep looking.
+        if (attempts++ < 60) window.setTimeout(reselect, 100);
+        else {
+          setSelectedNodeId(keepSelected);
+        }
+      };
+      window.setTimeout(reselect, 40);
     },
-    [code, handleCodeChange, selectedNodeId],
+    [code, containerRef, handleCodeChange, selectedNodeId, setSelectedNodeId],
   );
 
   const handleDeleteEdge = useCallback(() => {
@@ -4179,53 +4273,8 @@ export function LiveMaidEditor({
       // Flowchart subgraph container deletion: unwrap children to the parent scope.
       newCode = deleteFlowchartSubgraph(code, selectedNodeId);
     } else {
-      // Flowchart deletion logic
-      const escapedDeleteId = escapeRegExp(selectedNodeId);
-      const toRegex = new RegExp(
-        `([a-zA-Z0-9_]+)\\s*(-->|==>|-\\.->)\\s*${escapedDeleteId}([^a-zA-Z0-9_]|$)`,
-        "g",
-      );
-      const fromRegex = new RegExp(
-        `(^|[^a-zA-Z0-9_])${escapedDeleteId}\\s*(-->|==>|-\\.->)\\s*([a-zA-Z0-9_]+)`,
-        "g",
-      );
-
-      const parents = [];
-      let matchTo;
-      while ((matchTo = toRegex.exec(code)) !== null) {
-        parents.push({ id: matchTo[1], arrow: matchTo[2] });
-      }
-
-      const children = [];
-      let matchFrom;
-      while ((matchFrom = fromRegex.exec(code)) !== null) {
-        children.push({ id: matchFrom[3], arrow: matchFrom[2] });
-      }
-
-      const nodesToPreserve = new Set([...parents.map((p) => p.id), ...children.map((c) => c.id)]);
-      const preservedDefinitions = [];
-      for (const nodeId of nodesToPreserve) {
-        const nodeRegex = new RegExp(
-          `(^|[^a-zA-Z0-9_])(${nodeId}\\s*(?:\\@\\{\\s*shape:[^,]+,\\s*label:\\s*|\\(\\(\\(|\\[\\/|\\[\\\\|\\[\\(|\\[\\[|\\(\\[|\\(\\(|\\{\\{|\\[|\\(|\\{|\\>)\\s*["']?)([\\s\\S]*?)(["']?\\s*(?:\\)\\)\\)|\\)\\]|\\)\\)|\\}\\}|\\/\\]|\\\\\\]|\\]\\]|\\s*\\}|\\]|\\)|\\}))`,
-          "m",
-        );
-        const match = newCode.match(nodeRegex);
-        if (match) {
-          preservedDefinitions.push(`\n    ${match[2]}${match[3]}${match[4]}`);
-        } else {
-          preservedDefinitions.push(`\n    ${nodeId}`);
-        }
-      }
-
-      const lines = newCode.split("\n");
-      const filteredLines = lines.filter((line) => {
-        const mentionRegex = new RegExp(
-          `(^|[^a-zA-Z0-9_])${escapeRegExp(selectedNodeId)}([^a-zA-Z0-9_]|$)`,
-        );
-        return !mentionRegex.test(line);
-      });
-
-      newCode = filteredLines.join("\n") + preservedDefinitions.join("");
+      // Flowchart node deletion: keep every other endpoint's inline definition.
+      newCode = deleteFlowchartNode(code, selectedNodeId);
     }
 
     handleCodeChange(newCode);
@@ -5089,8 +5138,8 @@ export function LiveMaidEditor({
           {isCodePanelOpen && (
             <>
               <ResizablePanel
-                defaultSize={26}
-                minSize={15}
+                defaultSize="26%"
+                minSize="15%"
                 className="bg-background flex flex-col border-r border-border"
               >
                 <EditorCodePanel
@@ -5106,10 +5155,13 @@ export function LiveMaidEditor({
           )}
 
           <ResizablePanel
-            defaultSize={isCodePanelOpen ? 74 : 100}
+            defaultSize={isCodePanelOpen ? "74%" : "100%"}
             className="bg-white relative overflow-hidden text-zinc-900 min-w-0"
           >
-            <div className="absolute top-4 left-4 z-10 flex gap-3 pointer-events-auto">
+            <div
+              data-canvas-toolbar
+              className="absolute top-4 left-4 z-10 flex gap-3 pointer-events-auto"
+            >
               <div className="flex items-center gap-2 rounded-xl bg-background p-2 border border-border shadow-sm">
                 <Button
                   variant="ghost"
@@ -5344,8 +5396,8 @@ export function LiveMaidEditor({
               onApplyClassEdits={handleApplyClassEdits}
               onCloseClassPanel={handleDeselect}
               onClassPanelValidityChange={handleClassPanelValidityChange}
-              onAddClassRelationship={handleAddClassRelationship}
               onLinkNoteToClass={handleLinkNoteToClass}
+              onAddClassRelationship={handleAddClassRelationship}
               onCreateClassLinked={handleCreateClassLinked}
               onCreateNoteForClass={handleCreateNoteForClass}
               onUpdateClassRelationshipType={handleUpdateClassRelationshipType}

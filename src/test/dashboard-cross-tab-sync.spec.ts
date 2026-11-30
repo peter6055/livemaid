@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { stubPreferences } from "./dashboard-preferences-stub";
 
 const now = "2026-07-08T12:00:00.000Z";
 
@@ -68,6 +69,7 @@ const updatedDiagrams = [
 const folders: unknown[] = [];
 
 async function mockDashboardData(page: Page, getDiagrams: () => unknown[]) {
+  await stubPreferences(page);
   await page.route("**/api/diagrams", async (route) => {
     if (route.request().method() !== "GET") {
       await route.continue();

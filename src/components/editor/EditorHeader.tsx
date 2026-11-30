@@ -1,5 +1,6 @@
 import { DiagramDocument, Folder } from "@/lib/api/storage";
 import { useTheme } from "next-themes";
+import { usePreferences } from "@/lib/preferences/provider";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -77,6 +78,7 @@ export function EditorHeader({
   // doesn't reflect the actual dark/light in effect. Use the resolved value so the toggle's state
   // and action stay correct even before the user has explicitly picked a theme.
   const { resolvedTheme, setTheme } = useTheme();
+  const { update: updatePreference } = usePreferences();
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -209,7 +211,11 @@ export function EditorHeader({
             <DropdownMenuItem
               onClick={(e) => {
                 e.preventDefault();
-                setTheme(resolvedTheme === "dark" ? "light" : "dark");
+                const next = resolvedTheme === "dark" ? "light" : "dark";
+                // Persist the choice too: the preferences provider restores the stored account theme,
+                // so a next-themes-only change would be reverted on the next render.
+                updatePreference("theme", next);
+                setTheme(next);
               }}
               className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex justify-between items-center w-full"
             >

@@ -1,252 +1,211 @@
-import { test, expect, type Page } from "@playwright/test";
-import { encode } from "@auth/core/jwt";
+import { randomUUID } from "node:crypto";
+import { test, expect, type APIRequestContext } from "@playwright/test";
+import { createDiagram, seedWorkspace, signInAs, signedApi } from "./auth-helpers";
 
-const TEST_WORKSPACE_ID = "ws-test-livemaid";
-const TEST_USER_ID = "507f1f77bcf86cd799439011";
+// Workspaces are seeded fresh per test, but the auth global setup does not drop diagrams, so every
+// name is unique and anything created through the API is removed again at the end of the test.
+const uniqueName = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`;
 
-async function createSessionCookie(): Promise<{ name: string; value: string }> {
-  const secret = process.env.AUTH_SECRET;
-  if (!secret) {
-    throw new Error("AUTH_SECRET must be set in the environment to run authenticated E2E tests");
+async function findDiagramByName(
+  api: APIRequestContext,
+  name: string,
+): Promise<Record<string, unknown> | undefined> {
+  const res = await api.get("/api/diagrams");
+  expect(res.ok()).toBeTruthy();
+  const { items } = (await res.json()) as { items: Array<Record<string, unknown>> };
+  return items.find((item) => item.name === name);
+}
+
+async function deleteDiagramByName(api: APIRequestContext, name: string): Promise<void> {
+  const diagram = await findDiagramByName(api, name);
+  if (diagram) {
+    await api.delete(`/api/diagrams/${diagram.id as string}`);
   }
-
-  const token = await encode({
-    secret,
-    salt: "next-auth.session-token",
-    token: {
-      sub: TEST_USER_ID,
-      email: "test@example.com",
-      name: "Test User",
-      workspaceId: TEST_WORKSPACE_ID,
-      role: "admin",
-    },
-    maxAge: 60 * 60,
-  });
-
-  return { name: "next-auth.session-token", value: token };
 }
 
-async function signInAsTestUser(page: Page): Promise<void> {
-  const cookie = await createSessionCookie();
-  await page.context().addCookies([
-    {
-      name: cookie.name,
-      value: cookie.value,
-      domain: "localhost",
-      path: "/",
-      httpOnly: true,
-      secure: false,
-      sameSite: "Lax",
-    },
-  ]);
-}
+test.describe("workspace scoping", () => {
+  test("dashboard lists the signed-in user's diagrams and not another member's", async ({
+    page,
+    playwright,
+  }) => {
+    const owner = await seedWorkspace({ role: "admin" });
+    const other = await seedWorkspace({ role: "member", workspaceId: owner.workspaceId });
+    const ownerApi = await signedApi(playwright, owner);
+    const otherApi = await signedApi(playwright, other);
+    const ownerName = uniqueName("owner-diagram");
+    const otherName = uniqueName("other-diagram");
 
-function makeDiagram(name: string, id = "diag-1") {
-  return {
-    id,
-    name,
-    type: "flowchart",
-    code: "flowchart TD\nA --> B",
-    workspaceId: TEST_WORKSPACE_ID,
-    comments: [],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-}
+    await createDiagram(ownerApi, ownerName);
+    await createDiagram(otherApi, otherName);
 
-test.describe("workspace client integration", () => {
-  test.beforeEach(async ({ page }) => {
-    await signInAsTestUser(page);
+    try {
+      await signInAs(page, owner);
+      await page.goto(`/workspace/${owner.workspaceId}`);
+
+      await expect(page.getByText(ownerName).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(otherName)).toHaveCount(0);
+    } finally {
+      await deleteDiagramByName(ownerApi, ownerName);
+      await deleteDiagramByName(otherApi, otherName);
+      await ownerApi.dispose();
+      await otherApi.dispose();
+    }
   });
 
-  test("dashboard loads diagrams for the workspace", async ({ page }) => {
-    let requestedWorkspaceId: string | null = null;
+  test("a member cannot read or update another user's diagram", async ({ page, playwright }) => {
+    const admin = await seedWorkspace({ role: "admin" });
+    const member = await seedWorkspace({ role: "member", workspaceId: admin.workspaceId });
+    const adminApi = await signedApi(playwright, admin);
+    const memberApi = await signedApi(playwright, member);
+    const name = uniqueName("private-diagram");
+    const diagram = await createDiagram(adminApi, name);
 
-    await page.route(/\/api\/diagrams(\?.*)?$/, async (route, request) => {
-      const url = new URL(request.url());
-      requestedWorkspaceId = url.searchParams.get("workspaceId");
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          items: [makeDiagram("Workspace Diagram")],
-          total: 1,
-        }),
-      });
-    });
+    try {
+      expect((await memberApi.get(`/api/diagrams/${diagram.id}`)).status()).toBe(404);
+      expect(
+        (
+          await memberApi.put(`/api/diagrams/${diagram.id}`, { data: { name: "hijacked" } })
+        ).status(),
+      ).toBe(404);
 
-    await page.route(/\/api\/folders(\?.*)?$/, async (route) => {
-      await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
-    });
+      await signInAs(page, member);
+      await page.goto(`/workspace/${admin.workspaceId}`);
 
-    await page.goto(`/workspace/${TEST_WORKSPACE_ID}`);
-    await expect(page.getByText("Workspace Diagram").first()).toBeVisible();
-    expect(requestedWorkspaceId).toBe(TEST_WORKSPACE_ID);
+      // The member owns nothing, so the dashboard settles on the empty state and never lists the
+      // admin's diagram.
+      await expect(page.getByRole("heading", { name: "No diagrams yet" })).toBeVisible();
+      await expect(page.getByText(name)).toHaveCount(0);
+    } finally {
+      await adminApi.delete(`/api/diagrams/${diagram.id}`);
+      await adminApi.dispose();
+      await memberApi.dispose();
+    }
   });
+});
 
-  test("creating a diagram adds it to the workspace", async ({ page }) => {
-    let createBody: Record<string, unknown> | null = null;
+test.describe("diagram creation", () => {
+  test("the create dialog stores the session workspace and author", async ({
+    page,
+    playwright,
+  }) => {
+    // A member only ever sees their own records, so their brand-new workspace is genuinely empty
+    // and the empty-state "Create Diagram" call to action renders (an admin also sees creator-less
+    // records left behind by earlier runs).
+    const member = await seedWorkspace({ role: "member" });
+    const api = await signedApi(playwright, member);
+    const name = uniqueName("ui-diagram");
 
-    await page.route(/\/api\/diagrams(\?.*)?$/, async (route, request) => {
-      if (request.method() === "POST") {
-        const body = (await request.postDataJSON()) as Record<string, unknown>;
-        createBody = body;
-        await route.fulfill({
-          status: 201,
-          contentType: "application/json",
-          body: JSON.stringify({
-            id: "new-diag",
-            name: body.name,
-            type: body.type,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            workspaceId: TEST_WORKSPACE_ID,
-          }),
-        });
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ items: [], total: 0 }),
-      });
-    });
+    try {
+      await signInAs(page, member);
+      await page.goto(`/workspace/${member.workspaceId}`);
 
-    await page.route(/\/api\/folders(\?.*)?$/, async (route) => {
-      await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
-    });
+      await page.getByRole("button", { name: "Create Diagram", exact: true }).click();
+      await page.getByLabel("Diagram name").fill(name);
+      await page.getByRole("button", { name: "Create diagram", exact: true }).click();
 
-    await page.goto(`/workspace/${TEST_WORKSPACE_ID}`);
-    await page.getByRole("button", { name: "New Diagram" }).click();
-    await page.getByLabel("Diagram name").fill("New Workspace Diagram");
-    await page.getByRole("button", { name: "Create diagram" }).click();
+      await expect(page.getByText(name).first()).toBeVisible({ timeout: 30_000 });
 
-    await expect.poll(() => createBody).toBeTruthy();
-    expect(createBody).toHaveProperty("workspaceId", TEST_WORKSPACE_ID);
+      const created = await findDiagramByName(api, name);
+      expect(created).toBeTruthy();
+      expect(created?.workspaceId).toBe(member.workspaceId);
+      expect(created?.createdBy).toBe(member.userId);
+    } finally {
+      await deleteDiagramByName(api, name);
+      await api.dispose();
+    }
   });
+});
 
-  test("comment creation no longer sends authorId", async ({ page }) => {
-    const diagramId = "diag-comments";
-    let commentBody: Record<string, unknown> | null = null;
+test.describe("comments", () => {
+  test("a comment created in the editor is authored by the session user", async ({
+    page,
+    playwright,
+  }) => {
+    const admin = await seedWorkspace({ role: "admin" });
+    const api = await signedApi(playwright, admin);
+    const diagram = await createDiagram(api, uniqueName("comment-diagram"));
+    const content = uniqueName("comment-body");
 
-    await page.route(`/api/diagrams/${diagramId}`, async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify(makeDiagram("Comment Test", diagramId)),
-      });
-    });
+    try {
+      await signInAs(page, admin);
+      await page.goto(`/workspace/${admin.workspaceId}/editor/${diagram.id}`);
+      await expect(page.locator(".mermaid-container")).toBeVisible({ timeout: 30_000 });
 
-    await page.route(/\/api\/folders(\?.*)?$/, async (route) => {
-      await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
-    });
+      await page.getByRole("button", { name: "Open comments", exact: true }).click();
+      await page.getByRole("button", { name: "Add comment", exact: true }).click();
 
-    await page.route(`/api/diagrams/${diagramId}/comments`, async (route, request) => {
-      if (request.method() === "POST") {
-        const body = await request.postDataJSON();
-        commentBody = body;
-        await route.fulfill({
-          status: 201,
-          contentType: "application/json",
-          body: JSON.stringify({
-            id: "comment-1",
-            anchor: body?.anchor,
-            messages: [
-              {
-                id: "m1",
-                content: body?.content,
-                authorId: TEST_USER_ID,
-                timestamp: new Date().toISOString(),
-              },
-            ],
-            resolved: false,
-            starred: false,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          }),
-        });
-        return;
-      }
-      await route.continue();
-    });
+      const commentRequest = page.waitForRequest(
+        (request) =>
+          request.method() === "POST" &&
+          request.url().includes(`/api/diagrams/${diagram.id}/comments`),
+      );
+      await page.locator(".mermaid-container").click({ position: { x: 40, y: 40 } });
+      await page.getByPlaceholder("Write the first message...").fill(content);
+      await page.getByRole("button", { name: "Add", exact: true }).click();
 
-    await page.goto(`/workspace/${TEST_WORKSPACE_ID}/editor/${diagramId}`);
-    await expect(page.locator(".mermaid-container")).toBeVisible({ timeout: 10000 });
+      const request = await commentRequest;
+      expect(request.postDataJSON()).not.toHaveProperty("authorId");
 
-    await page.getByRole("button", { name: "Comments" }).click();
-    await page.getByRole("button", { name: "Add comment" }).click();
-    await page.locator(".mermaid-container").click();
-
-    await page.getByPlaceholder("Write the first message...").fill("Test comment");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
-
-    await expect.poll(() => commentBody).toBeTruthy();
-    expect(commentBody).not.toHaveProperty("authorId");
-  });
-
-  test("admin can invite a member", async ({ page }) => {
-    let inviteBody: Record<string, unknown> | null = null;
-    const members: Array<Record<string, unknown>> = [
-      {
-        _id: "mem-admin-1",
-        userId: TEST_USER_ID,
-        invitedEmail: null,
-        role: "admin",
-        status: "active",
-      },
-    ];
-
-    await page.route("/api/auth/session", async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          user: {
-            id: TEST_USER_ID,
-            email: "test@example.com",
-            name: "Test User",
-            workspaceId: TEST_WORKSPACE_ID,
-            role: "admin",
+      await expect
+        .poll(
+          async () => {
+            const res = await api.get(`/api/diagrams/${diagram.id}/comments`);
+            if (!res.ok()) return `HTTP ${res.status()}`;
+            const comments = (await res.json()) as Array<{
+              messages: Array<{ content: string; authorId: string }>;
+            }>;
+            return (
+              comments
+                .flatMap((comment) => comment.messages)
+                .find((message) => message.content === content)?.authorId ?? "no comment"
+            );
           },
-        }),
+          { timeout: 20_000 },
+        )
+        .toBe(admin.userId);
+    } finally {
+      await api.delete(`/api/diagrams/${diagram.id}`);
+      await api.dispose();
+    }
+  });
+});
+
+test.describe("member invites", () => {
+  test("an admin can invite a member and a member cannot invite", async ({ playwright }) => {
+    const admin = await seedWorkspace({ role: "admin" });
+    const member = await seedWorkspace({ role: "member", workspaceId: admin.workspaceId });
+    const adminApi = await signedApi(playwright, admin);
+    const memberApi = await signedApi(playwright, member);
+    const inviteEmail = `invite-${randomUUID()}@example.test`;
+
+    try {
+      const inviteRes = await adminApi.post(`/api/workspace/${admin.workspaceId}/members`, {
+        data: { email: inviteEmail, role: "member" },
       });
-    });
-
-    await page.route(`/api/workspace/${TEST_WORKSPACE_ID}/members`, async (route, request) => {
-      if (request.method() === "POST") {
-        const body = await request.postDataJSON();
-        inviteBody = body as Record<string, unknown>;
-        const newMember = {
-          _id: "mem-new",
-          userId: null,
-          invitedEmail: (body as Record<string, unknown>)?.email,
-          role: (body as Record<string, unknown>)?.role,
-          status: "pending",
-        };
-        members.push(newMember);
-        await route.fulfill({
-          status: 201,
-          contentType: "application/json",
-          body: JSON.stringify(newMember),
-        });
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify(members),
+      expect(inviteRes.status()).toBe(201);
+      expect(await inviteRes.json()).toMatchObject({
+        invitedEmail: inviteEmail,
+        role: "member",
+        status: "pending",
       });
-    });
 
-    await page.goto(`/workspace/${TEST_WORKSPACE_ID}/settings/members`);
-    await page.getByLabel("Email").fill("invite@example.com");
-    await page.getByRole("combobox", { name: "Role" }).click();
-    await page.getByRole("option", { name: "Admin" }).click();
-    await page.getByRole("button", { name: "Invite" }).click();
+      const listRes = await adminApi.get(`/api/workspace/${admin.workspaceId}/members`);
+      expect(listRes.ok()).toBeTruthy();
+      const members = (await listRes.json()) as Array<{
+        invitedEmail: string | null;
+        status: string;
+      }>;
+      expect(
+        members.some((entry) => entry.invitedEmail === inviteEmail && entry.status === "pending"),
+      ).toBe(true);
 
-    await expect.poll(() => inviteBody).toBeTruthy();
-    expect(inviteBody).toHaveProperty("email", "invite@example.com");
-    expect(inviteBody).toHaveProperty("role", "admin");
-    await expect(page.getByText("invite@example.com")).toBeVisible();
+      const forbidden = await memberApi.post(`/api/workspace/${admin.workspaceId}/members`, {
+        data: { email: `blocked-${randomUUID()}@example.test`, role: "member" },
+      });
+      expect(forbidden.status()).toBe(403);
+    } finally {
+      await adminApi.dispose();
+      await memberApi.dispose();
+    }
   });
 });

@@ -31,7 +31,7 @@ function readSecretFile(filePath: string): string | null {
 function writeSecretFile(filePath: string, value: string): void {
   if (isTest) return;
   ensureSecretsDir();
-  fs.writeFileSync(filePath, `${value}\n`, "utf-8");
+  fs.writeFileSync(filePath, `${value}\n`, { encoding: "utf-8", mode: 0o600 });
 }
 
 export function ensureAuthSecret(): string {

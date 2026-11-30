@@ -1,4 +1,4 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,6 +43,10 @@ export function EdgeManipulationToolbar({
   onDeleteEdge,
 }: EdgeManipulationToolbarProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  // The menu items are plain buttons (not DropdownMenuItem), so the menu must be closed explicitly
+  // after a pick — otherwise it stays open and blocks the next toolbar click. This state must be
+  // declared before any early return to keep the hook order stable.
+  const [openMenu, setOpenMenu] = useState<"arrow" | "stroke" | "color" | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -145,7 +149,10 @@ export function EdgeManipulationToolbar({
     >
       <div className="flex items-center gap-0.5 bg-background border border-border rounded-xl px-1.5 py-1 shadow-lg text-foreground">
         {/* Arrow Type Dropdown */}
-        <DropdownMenu>
+        <DropdownMenu
+          open={openMenu === "arrow"}
+          onOpenChange={(open) => setOpenMenu(open ? "arrow" : null)}
+        >
           <DropdownMenuTrigger
             render={
               <button
@@ -166,7 +173,10 @@ export function EdgeManipulationToolbar({
             {ARROW_TYPES.map((type) => (
               <button
                 key={type.value}
-                onClick={() => onUpdateStyle({ arrowType: type.value })}
+                onClick={() => {
+                  onUpdateStyle({ arrowType: type.value });
+                  setOpenMenu(null);
+                }}
                 className={`flex w-full items-center gap-3 px-2 py-2 text-left text-sm rounded-lg hover:bg-accent hover:text-accent-foreground transition-colors ${arrowType === type.value ? "bg-accent ring-1 ring-indigo-500" : ""}`}
               >
                 <span className="w-12 shrink-0 text-center font-mono text-base tracking-tighter text-indigo-500">
@@ -179,7 +189,10 @@ export function EdgeManipulationToolbar({
         </DropdownMenu>
 
         {/* Stroke Style Dropdown */}
-        <DropdownMenu>
+        <DropdownMenu
+          open={openMenu === "stroke"}
+          onOpenChange={(open) => setOpenMenu(open ? "stroke" : null)}
+        >
           <DropdownMenuTrigger
             render={
               <button
@@ -200,7 +213,10 @@ export function EdgeManipulationToolbar({
             {STROKE_STYLES.map((styleItem) => (
               <button
                 key={styleItem.value}
-                onClick={() => onUpdateStyle({ stroke: styleItem.value })}
+                onClick={() => {
+                  onUpdateStyle({ stroke: styleItem.value });
+                  setOpenMenu(null);
+                }}
                 className={`flex w-full items-center gap-3 px-2 py-2 text-left text-sm rounded-lg hover:bg-accent hover:text-accent-foreground transition-colors ${stroke === styleItem.value ? "bg-accent ring-1 ring-indigo-500" : ""}`}
               >
                 <span className="w-12 shrink-0 text-center font-mono text-base tracking-tighter text-indigo-500">
@@ -213,7 +229,10 @@ export function EdgeManipulationToolbar({
         </DropdownMenu>
 
         {/* Line/Edge Color Picker */}
-        <DropdownMenu>
+        <DropdownMenu
+          open={openMenu === "color"}
+          onOpenChange={(open) => setOpenMenu(open ? "color" : null)}
+        >
           <DropdownMenuTrigger
             render={
               <button
@@ -239,7 +258,10 @@ export function EdgeManipulationToolbar({
               return (
                 <button
                   key={c.name}
-                  onClick={() => onUpdateColor(c.strong)}
+                  onClick={() => {
+                    onUpdateColor(c.strong);
+                    setOpenMenu(null);
+                  }}
                   className={`w-8 h-8 rounded-full border border-slate-200 hover:scale-110 transition-transform focus:outline-none relative ${isSelected ? "ring-2 ring-indigo-500 ring-offset-2 scale-110 dark:ring-offset-background" : ""}`}
                   style={{ backgroundColor: c.strong }}
                   title={c.name}

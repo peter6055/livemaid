@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { getDiagrams, saveDiagram, DiagramDocument } from "@/lib/api/storage";
+import {
+  getDiagram,
+  getDiagrams,
+  getFolder,
+  saveDiagram,
+  DiagramDocument,
+} from "@/lib/api/storage";
 import { nanoid } from "nanoid";
 import {
   getDiagramCatalogItem,
@@ -9,6 +15,7 @@ import {
 import { isAuthEnabled, writeAuditLog } from "@/lib/auth";
 import { isDemoMode } from "@/lib/env";
 import {
+  assertFolderAccess,
   filterVisibleResources,
   getRequiredSession,
   getUserWorkspaceId,
@@ -39,14 +46,19 @@ export async function GET(request: Request) {
 
     if (search) {
       const lowerSearch = search.toLowerCase();
-      diagrams = diagrams.filter((d) => d.name.toLowerCase().includes(lowerSearch));
+      diagrams = diagrams.filter((d) =>
+        typeof d.name === "string" ? d.name.toLowerCase().includes(lowerSearch) : false,
+      );
     }
 
     const total = diagrams.length;
 
     if (limitStr !== null && offsetStr !== null) {
-      const limit = parseInt(limitStr, 10);
-      const offset = parseInt(offsetStr, 10);
+      const limit = Number(limitStr);
+      const offset = Number(offsetStr);
+      if (!Number.isInteger(limit) || !Number.isInteger(offset) || limit < 0 || offset < 0) {
+        return NextResponse.json({ error: "Invalid limit or offset" }, { status: 400 });
+      }
       diagrams = diagrams.slice(offset, offset + limit);
     }
 
@@ -82,19 +94,28 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    if (authEnabled && typeof body.workspaceId === "string") {
-      workspaceId = body.workspaceId;
-    }
 
     const template =
       typeof body.templateId === "string" ? getDiagramTemplate(body.templateId) : null;
     const requestedType =
       template?.type ?? (typeof body.type === "string" ? body.type : "flowchart");
-    const { name, code } = body;
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const code = body.code;
     const folderId = typeof body.folderId === "string" ? body.folderId : null;
 
     if (!name) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
+    }
+
+    // A folder may only be set if it exists and the caller can see it.
+    if (folderId && authEnabled) {
+      const session = await getRequiredSession();
+      const scope = await getVisibilityScope(session, workspaceId!);
+      const folder = await getFolder(folderId);
+      if (!folder) {
+        return NextResponse.json({ error: "Folder not found" }, { status: 400 });
+      }
+      assertFolderAccess(scope, folder);
     }
 
     if (!isCreatableDiagramType(requestedType)) {

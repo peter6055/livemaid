@@ -13,6 +13,8 @@ import {
 } from "@/lib/auth/routeAuth";
 import type { AuditAction } from "@/lib/auth/audit";
 
+const MAX_COMMENT_LENGTH = 4000;
+
 // Comments are gated by diagram ownership today. When diagram sharing ships, this is the seam:
 // member → own or shared with them, admin → own or shared or creator-less (records with no
 // `createdBy`, i.e. created in standalone mode).
@@ -168,6 +170,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!content) {
       return NextResponse.json({ error: "Comment content is required" }, { status: 400 });
     }
+    if (content.length > MAX_COMMENT_LENGTH) {
+      return NextResponse.json(
+        { error: `Comment content must be at most ${MAX_COMMENT_LENGTH} characters` },
+        { status: 400 },
+      );
+    }
 
     const now = new Date().toISOString();
     const comment: DiagramComment = {
@@ -237,6 +245,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const commentId = typeof body.commentId === "string" ? body.commentId : "";
     if (!commentId) {
       return NextResponse.json({ error: "commentId is required" }, { status: 400 });
+    }
+
+    if (typeof body.content === "string" && body.content.trim().length > MAX_COMMENT_LENGTH) {
+      return NextResponse.json(
+        { error: `Comment content must be at most ${MAX_COMMENT_LENGTH} characters` },
+        { status: 400 },
+      );
     }
 
     const now = new Date().toISOString();

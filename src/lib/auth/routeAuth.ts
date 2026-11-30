@@ -87,12 +87,22 @@ export function assertFolderAccess(scope: VisibilityScope, folder: { createdBy?:
   assertResourceAccess(scope, folder, "Folder not found");
 }
 
+// Marks a 403 as "the session does not grant this workspace/role". The browser client only
+// navigates to /restricted for these; other 403s (demo read-only, validation) are ordinary
+// responses and must not tear the page down.
+export const WORKSPACE_DENIED_HEADER = "x-livemaid-workspace-denied";
+
 export function handleRouteError(error: unknown): NextResponse {
   if (error instanceof RouteAuthError) {
-    return NextResponse.json({ error: error.message }, { status: error.status });
+    const response = NextResponse.json({ error: error.message }, { status: error.status });
+    if (error.status === 403) response.headers.set(WORKSPACE_DENIED_HEADER, "1");
+    return response;
   }
   if (error instanceof AuthorizationError) {
-    return NextResponse.json({ error: error.message }, { status: 403 });
+    return NextResponse.json(
+      { error: error.message },
+      { status: 403, headers: { [WORKSPACE_DENIED_HEADER]: "1" } },
+    );
   }
   return NextResponse.json({ error: "Internal server error" }, { status: 500 });
 }

@@ -1,5 +1,12 @@
 import { NextResponse } from "next/server";
-import { getDiagram, saveDiagram, deleteDiagram } from "@/lib/api/storage";
+import {
+  getDiagram,
+  getFolder,
+  saveDiagram,
+  deleteDiagram,
+  type DiagramDocument,
+} from "@/lib/api/storage";
+import type { VersionHistoryEntry } from "@/lib/api/storageTypes";
 import { nanoid } from "nanoid";
 import { isAuthEnabled, writeAuditLog } from "@/lib/auth";
 import { isDemoMode } from "@/lib/env";
@@ -7,6 +14,7 @@ import {
   getRequiredSession,
   getUserWorkspaceId,
   assertDiagramAccess,
+  assertFolderAccess,
   handleRouteError,
   getVisibilityScope,
 } from "@/lib/auth/routeAuth";
@@ -78,50 +86,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         return NextResponse.json(existing, { status: 409 });
       }
 
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { expectedCode: _expectedCode, ...updates } = body;
-
-      const nextStarred = typeof updates.starred === "boolean" ? updates.starred : existing.starred;
-      const nextStarredAt =
-        typeof updates.starredAt === "string" || updates.starredAt === null
-          ? updates.starredAt
-          : existing.starredAt;
-      const requestedHistory = Array.isArray(updates.versionHistory)
-        ? updates.versionHistory
-        : null;
-      const baseHistory = requestedHistory ?? existing.versionHistory ?? [];
-
-      const nextVersionHistory =
-        typeof updates.code === "string" && updates.code !== existing.code
-          ? [
-              {
-                id: nanoid(),
-                code: existing.code,
-                timestamp: existing.updatedAt,
-                label: (() => {
-                  const n = ((existing.versionHistory ?? []).length || 0) + 1;
-                  const d = new Date(existing.updatedAt);
-                  const h = d.getHours() % 12 || 12;
-                  const m = String(d.getMinutes()).padStart(2, "0");
-                  const ampm = d.getHours() >= 12 ? "PM" : "AM";
-                  return `Snapshot ${n} - ${h}:${m} ${ampm}`;
-                })(),
-                starred: false,
-              },
-              ...baseHistory,
-            ].slice(0, 100)
-          : baseHistory;
-
-      const updated = {
-        ...existing,
-        ...updates,
-        id,
-        updatedAt: new Date().toISOString(),
-        starred: Boolean(nextStarred),
-        starredAt: nextStarred ? (nextStarredAt ?? new Date().toISOString()) : null,
-        versionHistory: nextVersionHistory,
-      };
-
+      const updated = buildDiagramUpdate(existing, id, body);
       await saveDiagram(updated);
       return NextResponse.json(updated);
     }
@@ -143,51 +108,16 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       return NextResponse.json(existing, { status: 409 });
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { expectedCode: _expectedCode, ...updates } = body;
+    // A folder may only be set if it exists and the caller can see it.
+    if (typeof body.folderId === "string") {
+      const folder = await getFolder(body.folderId);
+      if (!folder) {
+        return NextResponse.json({ error: "Folder not found" }, { status: 400 });
+      }
+      assertFolderAccess(scope, folder);
+    }
 
-    const nextStarred = typeof updates.starred === "boolean" ? updates.starred : existing.starred;
-    const nextStarredAt =
-      typeof updates.starredAt === "string" || updates.starredAt === null
-        ? updates.starredAt
-        : existing.starredAt;
-    const requestedHistory = Array.isArray(updates.versionHistory) ? updates.versionHistory : null;
-    const baseHistory = requestedHistory ?? existing.versionHistory ?? [];
-
-    const nextVersionHistory =
-      typeof updates.code === "string" && updates.code !== existing.code
-        ? [
-            {
-              id: nanoid(),
-              code: existing.code,
-              timestamp: existing.updatedAt,
-              label: (() => {
-                const n = ((existing.versionHistory ?? []).length || 0) + 1;
-                const d = new Date(existing.updatedAt);
-                const h = d.getHours() % 12 || 12;
-                const m = String(d.getMinutes()).padStart(2, "0");
-                const ampm = d.getHours() >= 12 ? "PM" : "AM";
-                return `Snapshot ${n} - ${h}:${m} ${ampm}`;
-              })(),
-              starred: false,
-            },
-            ...baseHistory,
-          ].slice(0, 100)
-        : baseHistory;
-
-    const updated = {
-      ...existing,
-      ...updates,
-      id,
-      // Ownership is immutable: a client payload can never reassign a diagram to another user
-      // or workspace.
-      createdBy: existing.createdBy,
-      workspaceId: existing.workspaceId,
-      updatedAt: new Date().toISOString(),
-      starred: Boolean(nextStarred),
-      starredAt: nextStarred ? (nextStarredAt ?? new Date().toISOString()) : null,
-      versionHistory: nextVersionHistory,
-    };
+    const updated = buildDiagramUpdate(existing, id, body);
 
     await saveDiagram(updated);
     await writeAuditLog({
@@ -252,4 +182,71 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   } catch (error) {
     return handleRouteError(error);
   }
+}
+
+// Only these fields may be changed through the API. Everything else on the document is
+// server-owned: spreading the request body would let a client rewrite `createdAt`, `type`,
+// `deletedAt`, `comments` (with a forged author), `subPages`, ownership, etc.
+function buildDiagramUpdate(
+  existing: DiagramDocument,
+  id: string,
+  body: Record<string, unknown>,
+): DiagramDocument {
+  const code = typeof body.code === "string" ? body.code : existing.code;
+  const name = typeof body.name === "string" ? body.name.trim() : existing.name;
+  const folderId =
+    body.folderId === null
+      ? null
+      : typeof body.folderId === "string"
+        ? body.folderId
+        : existing.folderId;
+  const nextStarred = typeof body.starred === "boolean" ? body.starred : existing.starred;
+  const nextStarredAt =
+    typeof body.starredAt === "string" || body.starredAt === null
+      ? body.starredAt
+      : existing.starredAt;
+  const requestedHistory = Array.isArray(body.versionHistory)
+    ? (body.versionHistory as VersionHistoryEntry[])
+    : null;
+  const baseHistory = requestedHistory ?? existing.versionHistory ?? [];
+
+  const nextVersionHistory =
+    code !== existing.code
+      ? [
+          {
+            id: nanoid(),
+            code: existing.code,
+            timestamp: existing.updatedAt,
+            label: (() => {
+              const n = ((existing.versionHistory ?? []).length || 0) + 1;
+              const d = new Date(existing.updatedAt);
+              const h = d.getHours() % 12 || 12;
+              const m = String(d.getMinutes()).padStart(2, "0");
+              const ampm = d.getHours() >= 12 ? "PM" : "AM";
+              return `Snapshot ${n} - ${h}:${m} ${ampm}`;
+            })(),
+            starred: false,
+          },
+          ...baseHistory,
+        ].slice(0, 100)
+      : baseHistory;
+
+  return {
+    ...existing,
+    id,
+    name: name || existing.name,
+    code,
+    folderId,
+    createdBy: existing.createdBy,
+    workspaceId: existing.workspaceId,
+    deletedAt: existing.deletedAt,
+    comments: existing.comments,
+    subPages: existing.subPages,
+    createdAt: existing.createdAt,
+    type: existing.type,
+    updatedAt: new Date().toISOString(),
+    starred: Boolean(nextStarred),
+    starredAt: nextStarred ? (nextStarredAt ?? new Date().toISOString()) : null,
+    versionHistory: nextVersionHistory,
+  };
 }

@@ -27,6 +27,14 @@ describe("sanitizer", () => {
       expect(result).toContain("[credential]");
     });
 
+    it("strips a bare JWT even without a bearer prefix", () => {
+      const result = sanitizeString(
+        "session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U leaked",
+      );
+      expect(result).toContain("[jwt]");
+      expect(result).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    });
+
     it("strips connection strings", () => {
       const result = sanitizeString("mongodb://admin:pass@localhost:27017/mydb");
       expect(result).toContain("[connection-string]");

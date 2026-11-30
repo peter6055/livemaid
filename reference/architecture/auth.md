@@ -34,7 +34,8 @@ Behavior:
 - Diagrams stay on disk but are scoped by `workspaceId`.
 - Comments are attributed to the signed-in user via the session.
 - URLs are workspace-scoped: `/workspace/{id}`, `/workspace/{id}/editor/{id}`, etc.
-- Roles: **admin** (invite/remove/change roles, settings) vs. **member** (create/edit/delete diagrams).
+- Roles: **admin** (invite/remove/change roles, edit settings) vs. **member** (create/edit/delete diagrams, view workspace settings read-only).
+- Every workspace member can open `/workspace/{id}/settings`: General and Members render read-only for non-admins. A signed-in user who is not a member of that workspace is redirected to `/restricted`. Mutations (invite, role change, remove, deactivate) stay admin-only in the API — the view being open does not widen write access.
 
 Disabling workspace mode is an env change (`WORKSPACES_ENABLED=false` or clearing OIDC/Mongo). There is no Settings UI to flip the mode.
 
@@ -147,6 +148,26 @@ npm run test -- src/test/auth/
 4. Visit `/workspace/{id}/settings/members` to invite another user.
 5. Have the invited user sign in with the matching email.
 
+### Automated auth-mode E2E
+
+```bash
+npm run test:e2e:auth   # playwright test --config playwright.auth.config.ts
+```
+
+Requires MongoDB (default `mongodb://localhost:27017/livemaid_e2e_auth`, override with
+`MONGODB_URI`). The global setup starts a real `next dev` in auth mode (`WORKSPACES_ENABLED=true`,
+`DEMO_MODE=false`, dummy `AUTH_OIDC_*`) against a real test database.
+
+- The DB name must end with `_e2e_auth`; setup refuses to drop any other database, clears the auth
+  collections before the run, and drops the test DB at teardown.
+- Users/workspaces/memberships are seeded directly in MongoDB with real 24-hex ObjectIds; sessions
+  are real signed `next-auth.session-token` JWTs (`@auth/core/jwt`).
+- No API mocks: tests exercise the real `src/proxy.ts` guards and route handlers.
+- Diagram/folder fixtures are API-created and soft-deleted afterwards (the diagram file-system backend keeps
+  `data/*.json` with `deletedAt` set, as in the rest of the E2E suite).
+- Suites: `src/test/e2e/auth-routes.spec.ts`, `src/test/e2e/auth-workspace.spec.ts`; the default
+  `npm run test:e2e` excludes `src/test/e2e/**`.
+
 ## Key files
 
 - `src/lib/auth/config.ts` — Auth.js configuration, JWT/session callbacks.
@@ -163,6 +184,15 @@ npm run test -- src/test/auth/
 - `src/app/api/auth/[...nextauth]/route.ts` — Auth.js route handler.
 - `src/app/api/workspace/[id]/members/route.ts` — member list + invite.
 - `src/app/api/workspace/[id]/members/[memberId]/route.ts` — role change + removal.
+
+## Multi-workspace readiness (planned)
+
+The data model already supports several workspaces per user (`memberships` is one row per
+`(userId, workspaceId)` with a unique index; diagrams/folders carry `workspaceId` + `createdBy`).
+Only the session and bootstrap flow assume one workspace. The target staff-portal design, the
+current→future gap matrix, the switching mechanism and the phased plan live in
+[`multi-workspace.md`](./multi-workspace.md) — read that before changing the JWT shape, invites or
+workspace provisioning.
 
 ## Current limitations
 

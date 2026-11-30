@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
@@ -47,9 +47,13 @@ export default function DuplicateDiagramPage() {
   const searchParams = useSearchParams();
   const [error, setError] = useState("");
   const [authChecked, setAuthChecked] = useState(false);
+  // One POST per mount. React StrictMode invokes effects twice in development; without this the
+  // header's Duplicate action created two copies per click.
+  const startedRef = useRef(false);
 
   useEffect(() => {
-    let cancelled = false;
+    if (startedRef.current) return;
+    startedRef.current = true;
 
     const run = async () => {
       const session = await fetchSession();
@@ -95,18 +99,16 @@ export default function DuplicateDiagramPage() {
         if (!createRes.ok) throw new Error("Failed to duplicate diagram");
         const newDiagram = await createRes.json();
         if (storageKey) window.localStorage.removeItem(storageKey);
-        if (!cancelled) router.replace(appUrl(`/editor/${newDiagram.id}`));
+        // Navigate even if StrictMode's first effect was cleaned up — the copy exists and this is
+        // the only run that performed it.
+        router.replace(appUrl(`/editor/${newDiagram.id}`));
       } catch {
         if (storageKey) window.localStorage.removeItem(storageKey);
-        if (!cancelled) setError("Failed to duplicate diagram.");
+        setError("Failed to duplicate diagram.");
       }
     };
 
-    run();
-
-    return () => {
-      cancelled = true;
-    };
+    void run();
   }, [params.id, router, searchParams]);
 
   if (!authChecked) {

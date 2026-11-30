@@ -534,11 +534,25 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   };
 }
 
+// Mermaid emits `xlink:href` for `click` links but does not always declare the namespace on the
+// root <svg>. Parsing that string as XML (below) then fails with "Namespace prefix xlink for href
+// on a is not defined" and the whole diagram is replaced by the parser error. Declare it when
+// missing before any XML parse.
+export function ensureSvgXlinkNamespace(svgString: string): string {
+  if (!svgString.includes("xlink:") || !svgString.includes("<svg")) return svgString;
+  return svgString.replace(/<svg\b([^>]*)>/, (match, attrs: string) =>
+    /xmlns:xlink\s*=/.test(attrs)
+      ? match
+      : `<svg xmlns:xlink="http://www.w3.org/1999/xlink"${attrs}>`,
+  );
+}
+
 export function addInteractionHelpersToSvg(svgString: string): string {
   if (typeof window === "undefined") return svgString;
   try {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(svgString, "image/svg+xml");
+    const doc = parser.parseFromString(ensureSvgXlinkNamespace(svgString), "image/svg+xml");
+    if (doc.querySelector("parsererror")) return svgString;
 
     // Mermaid flowchart labels are often rendered in foreignObject HTML blocks.
     // In some browsers those inner HTML clicks do not bubble reliably to outer SVG

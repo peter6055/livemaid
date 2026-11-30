@@ -19,6 +19,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:auth": "playwright test --config playwright.auth.config.ts",
     "docs:dev": "fuser -k 4545/tcp 2>/dev/null; cd docs && npm run start",
     "docs:build": "cd docs && npm run build",
     "docs:serve": "cd docs && npm run serve",

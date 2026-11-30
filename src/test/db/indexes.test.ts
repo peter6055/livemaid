@@ -2,7 +2,10 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import type { Db } from "mongodb";
 import { ensureIndexes } from "@/lib/db/indexes";
 
-type IndexCall = { keys: Record<string, 1>; options?: { unique?: boolean } };
+type IndexCall = {
+  keys: Record<string, 1>;
+  options?: { unique?: boolean; partialFilterExpression?: Record<string, unknown> };
+};
 
 /** Fake Db that records createIndex calls per collection name. */
 function makeDb(failOn?: string) {
@@ -10,7 +13,10 @@ function makeDb(failOn?: string) {
   const db = {
     collection(name: string) {
       return {
-        async createIndex(keys: Record<string, 1>, options?: { unique?: boolean }) {
+        async createIndex(
+          keys: Record<string, 1>,
+          options?: { unique?: boolean; partialFilterExpression?: Record<string, unknown> },
+        ) {
           const id = `${name}:${Object.keys(keys).join(",")}`;
           if (id === failOn) {
             throw new Error(`boom ${id}`);
@@ -40,9 +46,13 @@ describe("ensureIndexes", () => {
         { keys: { userId: 1, workspaceId: 1, status: 1 }, options: undefined },
         { keys: { invitedEmail: 1, status: 1 }, options: undefined },
         { keys: { workspaceId: 1, status: 1 }, options: undefined },
+        {
+          keys: { userId: 1, workspaceId: 1 },
+          options: { unique: true, partialFilterExpression: { status: "active" } },
+        },
       ]),
     );
-    expect(calls.memberships).toHaveLength(3);
+    expect(calls.memberships).toHaveLength(4);
     expect(calls.accounts).toEqual(
       expect.arrayContaining([
         { keys: { provider: 1, providerAccountId: 1 }, options: undefined },
@@ -59,7 +69,7 @@ describe("ensureIndexes", () => {
     await expect(ensureIndexes(db)).resolves.toBeUndefined();
 
     expect(calls.users).toBeUndefined();
-    expect(calls.memberships).toHaveLength(3);
+    expect(calls.memberships).toHaveLength(4);
     expect(calls.accounts).toHaveLength(2);
     expect(error).toHaveBeenCalledTimes(1);
     expect(String(error.mock.calls[0][0])).toContain("users");

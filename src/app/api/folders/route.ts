@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 import { isAuthEnabled, writeAuditLog } from "@/lib/auth";
 import { isDemoMode } from "@/lib/env";
 import {
+  assertFolderAccess,
   filterVisibleResources,
   getRequiredSession,
   getUserWorkspaceId,
@@ -59,9 +60,6 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    if (authEnabled && typeof body.workspaceId === "string") {
-      workspaceId = body.workspaceId;
-    }
 
     const name = typeof body.name === "string" ? body.name.trim() : "";
     const parentId = typeof body.parentId === "string" ? body.parentId : null;
@@ -70,11 +68,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
     }
 
-    // Guard against a parentId that points to a non-existent folder.
+    // A parent may only be set if it exists and the caller can see it.
     if (parentId) {
       const parent = await getFolder(parentId);
       if (!parent) {
         return NextResponse.json({ error: "Parent folder not found" }, { status: 400 });
+      }
+      if (authEnabled) {
+        const session = await getRequiredSession();
+        const scope = await getVisibilityScope(session, workspaceId!);
+        assertFolderAccess(scope, parent);
       }
     }
 

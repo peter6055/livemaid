@@ -40,10 +40,11 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 | [`storage.md`](./architecture/storage.md)                                         | Local-first storage, adapter seam                       |
 | [`preferences.md`](./architecture/preferences.md)                                 | Per-user preferences (MongoDB), client sync, consent    |
 | [`auth.md`](./architecture/auth.md)                                               | Authentication, workspaces, and legacy transition       |
+| [`multi-workspace.md`](./architecture/multi-workspace.md)                         | Future multi-workspace / staff-portal design + seams    |
 | [`editor-split.md`](./architecture/editor-split.md)                               | Split-screen WYSIWYG model                              |
 | [`plugins.md`](./architecture/plugins.md)                                         | Diagram plugin architecture                             |
 | [`canvas-interaction-boundary.md`](./architecture/canvas-interaction-boundary.md) | Where interaction logic lives (hooks vs canvas modules) |
-| [`mongodb-migration.md`](./architecture/mongodb-migration.md)                     | Deferred diagram MongoDB migration plan                 |
+| [`mongodb-migration.md`](./architecture/mongodb-migration.md)                     | Diagram/folder storage → MongoDB (deferred)             |
 
 ### `standards/` — Conventions & rules
 

@@ -53,6 +53,9 @@ export function getFolder(id: string): Promise<Folder | null> {
 export function saveFolder(folder: Folder): Promise<void> {
   return adapter.saveFolder(folder);
 }
-export function deleteFolderCascade(id: string): Promise<boolean> {
-  return adapter.deleteFolderCascade(id);
+export function deleteFolderCascade(
+  id: string,
+  canAccess?: (record: { createdBy?: string }) => boolean,
+): Promise<boolean> {
+  return adapter.deleteFolderCascade(id, canAccess);
 }
