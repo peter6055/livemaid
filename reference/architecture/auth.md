@@ -36,6 +36,7 @@ Behavior:
 - URLs are workspace-scoped: `/workspace/{id}`, `/workspace/{id}/editor/{id}`, etc.
 - Roles: **admin** (invite/remove/change roles, edit settings) vs. **member** (create/edit/delete diagrams, view workspace settings read-only).
 - Every workspace member can open `/workspace/{id}/settings`: General and Members render read-only for non-admins. A signed-in user who is not a member of that workspace is redirected to `/restricted`. Mutations (invite, role change, remove, deactivate) stay admin-only in the API — the view being open does not widen write access.
+- Admins change a member's role from a select in each Members row (`PATCH {role}`, audited as `membership.role_change`). The row of the signed-in admin and the last remaining admin never show the control; the API enforces the same last-admin rule. There is no workspace switcher or "create workspace" UI — one workspace per session.
 
 Disabling workspace mode is an env change (`WORKSPACES_ENABLED=false` or clearing OIDC/Mongo). There is no Settings UI to flip the mode.
 

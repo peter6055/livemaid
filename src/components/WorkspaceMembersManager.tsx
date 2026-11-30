@@ -85,6 +85,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
   const [inviting, setInviting] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [changingRoleId, setChangingRoleId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [page, setPage] = useState(1);
@@ -201,7 +202,31 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
     }
   };
 
+  const handleChangeRole = async (member: Member, nextRole: "admin" | "member") => {
+    if (!isAdmin || member.role === nextRole) return;
+    setChangingRoleId(member._id);
+    try {
+      const res = await apiFetch(appUrl(`/api/workspace/${workspaceId}/members/${member._id}`), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: nextRole }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null;
+        toast.error(err?.error || "Failed to change role");
+        return;
+      }
+      setMembers((prev) => prev.map((m) => (m._id === member._id ? { ...m, role: nextRole } : m)));
+      toast.success(nextRole === "admin" ? "Promoted to admin" : "Role changed to member");
+    } catch {
+      toast.error("Failed to change role");
+    } finally {
+      setChangingRoleId(null);
+    }
+  };
+
   const pendingCount = members.filter((member) => member.status === "pending").length;
+  const adminCount = members.filter((member) => member.role === "admin").length;
 
   return (
     <section className="space-y-4" aria-label="Workspace members">
@@ -334,6 +359,12 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                 const label = memberLabel(member);
                 const canToggle = isAdmin && !!member.userId && member.role !== "admin";
                 const canRemove = isAdmin && member.role !== "admin";
+                // Role changes skip yourself and the last remaining admin (the API enforces the
+                // same last-admin rule; this keeps the control from offering a dead action).
+                const canChangeRole =
+                  isAdmin &&
+                  member.userId !== currentUserId &&
+                  !(member.role === "admin" && adminCount === 1);
                 return (
                   <div
                     key={member._id}
@@ -400,6 +431,28 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                           />
                         )}
                       </div>
+                    )}
+
+                    {canChangeRole && (
+                      <Select
+                        value={member.role}
+                        onValueChange={(value) =>
+                          handleChangeRole(member, value as "admin" | "member")
+                        }
+                        disabled={changingRoleId === member._id || member.status === "pending"}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label={`Role for ${label}`}
+                          aria-busy={changingRoleId === member._id}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="member">Member</SelectItem>
+                          <SelectItem value="admin">Admin</SelectItem>
+                        </SelectContent>
+                      </Select>
                     )}
 
                     {canRemove && (
