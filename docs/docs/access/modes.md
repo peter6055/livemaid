@@ -28,9 +28,31 @@ LiveMaid runs in one of three modes. The mode decides whether users sign in, whe
 
 The mode is read at runtime — the dashboard and editor opt out of prerendering — so changing environment variables needs a restart, not a rebuild. (The path of `BASE_URL` is the exception: it is baked into Next.js `basePath` at build time.) The OIDC issuer, client id, and client secret are read at startup only.
 
+## Demo mode
+
+Demo mode runs a **public, read-only instance** pre-loaded with sample diagrams. Visitors can freely explore and edit diagrams in-browser, but nothing is ever persisted to disk.
+
+### How it works
+
+- Diagrams are read from the `./demo/` folder instead of `./data/`.
+- Write requests are rejected with `403` (create, save, delete, preferences) or turn into no-ops, and the UI disables the matching actions. Nothing is ever written to disk.
+- A persistent amber banner is displayed on every page informing users they are in demo mode.
+
+### Setup
+
+1. Populate the `./demo/` folder with sample diagram JSON files (same format as `./data/`).
+
+2. Run the demo service defined in the included `docker-compose.yml`:
+
+   ```bash
+   docker-compose up -d livemaid-demo
+   ```
+
+   This starts the demo instance on port `3001` with `DEMO_MODE=true` and mounts `./demo` as read-only. In your own stack, set `DEMO_MODE=true` in `.env` and mount `./demo` as read-only.
+
 :::note
 
-Only one workspace can exist in the current release. The first account to sign in on a fresh deployment creates it and becomes its admin; every later account must be invited. See [Permissions](./permissions#roles).
+Only `DEMO_MODE=true` is required. It is read at **runtime** (the dashboard and editor pages opt out of static prerendering via `connection()`), so it works on platforms like Railway that inject env vars at container start. `DEMO_MODE` controls everything: the server-side storage path, the write guards, and — passed down as a prop to the client — the demo banner, the disabled write buttons, and the read-only labels.
 
 :::
 
@@ -51,10 +73,15 @@ Only one workspace can exist in the current release. The first account to sign i
 2. Change the environment (`WORKSPACES_ENABLED` / `DEMO_MODE` / OIDC + Mongo values).
 3. Start the app again.
 
+:::warning
+
+Switching from workspace to standalone removes access control: every diagram and folder becomes visible and writable to anyone who can reach the instance, including records created by other members.
+
+:::
+
 Nothing needs to be migrated. If you want existing standalone diagrams to be visible to a specific member later, that requires assigning a creator to those records — LiveMaid has no such endpoint today, so they stay admin-only.
 
 ## Related
 
 - [Permissions and visibility](./permissions)
 - [Environment variables](../deployment/environment-variables)
-- [Demo mode](../deployment/demo-mode)

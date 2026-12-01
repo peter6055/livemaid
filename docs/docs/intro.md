@@ -40,8 +40,8 @@ For Docker deployment, use Docker Engine with Docker Compose support. The publis
 ## Getting started
 
 - **Local development:** run `npm install`, then `npm run dev`, and open [http://localhost:3434](http://localhost:3434). See [Contributing](./project/contributing) for the full workflow.
-- **Docker:** run the image `ghcr.io/peter6055/livemaid:latest` and mount `./data` for persistence. See [Docker Compose](./deployment/docker).
-- **Read-only showcase:** set `DEMO_MODE=true` and mount `./demo`. See [Demo mode](./deployment/demo-mode).
+- **Docker:** run the image `ghcr.io/peter6055/livemaid:latest` and mount `./data` for persistence. See [Quick start](./deployment/docker).
+- **Read-only showcase:** set `DEMO_MODE=true` and mount `./demo`. See [Demo mode](./access/modes#demo-mode).
 
 ## Tech Stack
 

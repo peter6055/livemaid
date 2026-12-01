@@ -5,11 +5,8 @@ const sidebars = {
   docsSidebar: [
     "intro",
     "supported-diagrams",
-    {
-      type: "category",
-      label: "Deployment",
-      items: ["deployment/docker", "deployment/demo-mode", "deployment/environment-variables"],
-    },
+    "deployment/docker",
+    "deployment/environment-variables",
     {
       type: "category",
       label: "Access control",

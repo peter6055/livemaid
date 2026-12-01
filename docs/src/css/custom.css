@@ -179,15 +179,18 @@
   font-weight: 500;
 }
 
-/* Clean tables. */
+/* Clean tables with equal-width columns; long tokens wrap instead of stretching a column. */
 table {
   border-collapse: collapse;
   display: table;
+  table-layout: fixed;
+  width: 100%;
 }
 
 table th,
 table td {
   border: 1px solid var(--ifm-toc-border-color);
+  overflow-wrap: break-word;
 }
 
 /* Code blocks use the VS Code dark base. */
