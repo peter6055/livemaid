@@ -1,5 +1,5 @@
 import { expect, test as base, type Page } from "@playwright/test";
-import { PREFERENCE_DEFAULTS, type UserPreferences } from "../src/lib/preferences/core";
+import { PREFERENCE_DEFAULTS, type UserPreferences } from "../../../src/lib/preferences/core";
 
 const test = base.extend<{ folders: { saved: string; selected: string } }>({
   folders: async ({ request }, provide) => {
