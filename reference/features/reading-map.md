@@ -16,9 +16,11 @@ Then read the relevant deep-dive:
 | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Canvas selection, pan/zoom, overlays, hover, inline editing, drag-to-connect | [`editor/overview.md`](./editor/overview.md), [`editor/quick-add.md`](./editor/quick-add.md) |
 | Flowchart edge/node interaction                                              | [`editor/flowchart.md`](./editor/flowchart.md)                                               |
-| Sequence messages, hover, reorder, logic blocks                              | [`editor/sequence.md`](./editor/sequence.md)                                                 |
+| Sequence messages, notes, hover, reorder                                     | [`editor/sequence.md`](./editor/sequence.md)                                                 |
 | Sequence lifeline `+` placement                                              | [`editor/sequence-plus-placement.md`](./editor/sequence-plus-placement.md)                   |
 | Class / ER / state plugin behavior                                           | [`diagrams/overview.md`](./diagrams/overview.md) + type-specific doc                         |
+| Timeline reorder drag / drop targets                                         | [`editor/timeline-drop-target.md`](./editor/timeline-drop-target.md)                         |
+| Canvas → Monaco code highlight                                               | [`editor/canvas-highlighting.md`](./editor/canvas-highlighting.md)                           |
 | Test layout, where a new test goes                                           | [`../standards/testing.md`](../standards/testing.md)                                         |
 | Verification plan writing                                                    | [`plans/verification-plan.md`](../plans/verification-plan.md)                                |
 | Regression plan writing                                                      | [`plans/regression-plan.md`](../plans/regression-plan.md)                                    |

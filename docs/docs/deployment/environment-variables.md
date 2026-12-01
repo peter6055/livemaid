@@ -6,23 +6,24 @@ sidebar_position: 3
 
 LiveMaid is configured through environment variables. For local development, copy `.env.example` to `.env` and edit that one file. Do not use `.env.local`. In production, set the same variables in Docker Compose, your orchestrator, or the host platform (Railway, etc.).
 
-Workspace mode is env-only: set the System + Workspace variables below, then restart. There is no Settings UI.
+Workspace mode is env-only: set the System + Workspace variables below, then restart. There is no Settings UI for these values.
 
 ## Quick reference
 
-| Category  | Variable                  | Required            | Description                                                                                          |
-| --------- | ------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------- |
-| Dev       | `ALLOWED_DEV_ORIGINS`     | No                  | Comma-separated list of extra origins allowed by the Next.js dev server.                             |
-| Dev       | `DEMO_MODE`               | No                  | Set to `true` for a read-only demo instance. See [Demo mode](./demo-mode).                           |
-| System    | `NODE_ENV`                | No                  | `production` disables dev-only behaviour and warnings. Defaults to development.                      |
-| System    | `BASE_URL`                | For sub-path setups | Full public URL of the app, including any reverse-proxy prefix, e.g. `https://example.com/livemaid`. |
-| System    | `MONGODB_URI`             | For workspace mode  | MongoDB connection string for users, workspaces, memberships, and audit logs.                        |
-| Workspace | `WORKSPACES_ENABLED`      | For workspace mode  | Set to `true` / `1` / `yes` (also needs Mongo + OIDC).                                               |
-| Workspace | `AUTH_OIDC_ISSUER`        | For workspace mode  | OIDC issuer URL (must expose `/.well-known/openid-configuration`).                                   |
-| Workspace | `AUTH_OIDC_CLIENT_ID`     | For workspace mode  | OIDC client ID.                                                                                      |
-| Workspace | `AUTH_OIDC_CLIENT_SECRET` | For workspace mode  | OIDC client secret.                                                                                  |
-| System    | `AUTH_SECRET`             | No                  | Session signing secret. Auto-generated and persisted under `data/.livemaid/` when unset.             |
-| System    | `AUDIT_IP_PEPPER`         | No                  | Pepper for audit IP hashes. Auto-generated and persisted under `data/.livemaid/` when unset.         |
+| Category  | Variable                  | Required                           | Description                                                                                                       |
+| --------- | ------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Dev       | `ALLOWED_DEV_ORIGINS`     | No                                 | Comma-separated list of extra origins allowed by the Next.js dev server.                                          |
+| Dev       | `DEMO_MODE`               | No                                 | Set to `true` for a read-only demo instance. See [Demo mode](./demo-mode).                                        |
+| System    | `BASE_URL`                | For sub-path setups                | Full public URL of the app, including any reverse-proxy prefix, e.g. `https://example.com/livemaid`.              |
+| System    | `AUTH_SECRET`             | No                                 | Session signing secret. Auto-generated and persisted under `data/.livemaid/` when unset.                          |
+| System    | `AUDIT_IP_PEPPER`         | No                                 | Pepper for audit IP hashes. Auto-generated and persisted under `data/.livemaid/` when unset.                      |
+| System    | `MONGODB_URI`             | For preferences and workspace mode | MongoDB connection string. Preferences need it in every mode; workspace mode uses it for accounts and audit logs. |
+| Workspace | `WORKSPACES_ENABLED`      | For workspace mode                 | Set to `true` / `1` / `yes` (also needs Mongo + OIDC).                                                            |
+| Workspace | `AUTH_OIDC_ISSUER`        | For workspace mode                 | OIDC issuer URL (must expose `/.well-known/openid-configuration`).                                                |
+| Workspace | `AUTH_OIDC_CLIENT_ID`     | For workspace mode                 | OIDC client ID.                                                                                                   |
+| Workspace | `AUTH_OIDC_CLIENT_SECRET` | For workspace mode                 | OIDC client secret.                                                                                               |
+
+`NODE_ENV` is not a LiveMaid setting: it is the standard Node.js/Next.js variable that must be `production` in deployed containers. The included `Dockerfile` and `docker-compose.yml` already set it.
 
 ## Local setup
 
@@ -81,13 +82,16 @@ Auth.js derives its own `basePath` from the pathname of `AUTH_URL` (for example 
 
 ### `MONGODB_URI`
 
-MongoDB stores users, workspaces, memberships, and audit logs. Required for workspace mode. Without it, LiveMaid runs in no-auth / local mode and stores diagrams on disk only.
+MongoDB stores users, workspaces, memberships, audit logs, and per-user preferences.
 
 ```bash
 MONGODB_URI=mongodb://mongo:27017/livemaid
 ```
 
-You can point this at a MongoDB container in the same Compose stack or at an external database. See the [Docker Compose guide](./docker#self-contained-stack-with-mongodb).
+- **Preferences** require it in every mode, standalone included. Without it the preferences API returns `503` and the settings UI keeps values in browser storage only.
+- **Workspace mode** requires it for accounts, memberships, and audit logs. Without it (or without the OIDC values) LiveMaid stays in no-auth / local mode.
+
+Diagrams and folders are file-system backed in every mode; MongoDB is not a diagram store. You can point `MONGODB_URI` at a MongoDB container in the same Compose stack or at an external database. See the [Docker Compose guide](./docker#self-contained-stack-with-mongodb).
 
 ## Workspace settings
 
@@ -100,7 +104,7 @@ AUTH_OIDC_CLIENT_ID=your-client-id
 AUTH_OIDC_CLIENT_SECRET=your-client-secret
 ```
 
-If any required value is missing or `WORKSPACES_ENABLED` is not truthy, LiveMaid stays in no-auth / local mode. There is no Settings UI.
+If any required value is missing or `WORKSPACES_ENABLED` is not truthy, LiveMaid stays in no-auth / local mode. There is no Settings UI for these values.
 
 See [Modes](../access/modes) for how standalone, workspace, and demo differ, and [Permissions](../access/permissions) for who can see which diagrams.
 
@@ -111,6 +115,8 @@ Truthy values: `true`, `1`, `yes` (case-insensitive). Without this flag, LiveMai
 ### `AUTH_OIDC_ISSUER` / `AUTH_OIDC_CLIENT_ID` / `AUTH_OIDC_CLIENT_SECRET`
 
 OIDC credentials for Auth.js. The issuer must expose `/.well-known/openid-configuration`. Read at startup only.
+
+Register the callback URL with your identity provider: `<public URL>/api/auth/callback/oidc` — for example `https://example.com/livemaid/api/auth/callback/oidc` when serving under a sub-path.
 
 ## Docker Compose example
 

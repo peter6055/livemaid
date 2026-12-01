@@ -30,15 +30,15 @@ By submitting a Pull Request, you confirm that:
 - Your contribution may be distributed under the LSAL-1.0 license governing this repository.
 - You are not required to assign copyright — you retain ownership of your contribution — but you grant the project the right to use it under LSAL-1.0.
 
-### Issue tracking & private notes
+### Public issues
 
-LiveMaid keeps **internal planning and handover notes in a separate private repository** (`livemaid-project`), which is limited to the maintainer, AI agents, and verified contributors. Please do **not** post private specs, handover logs, personal context, credentials, or secrets on public issues, PRs, or comments in this repository. Public issues should only contain sanitized, contributor-facing information.
+Public issues, PRs, and comments should contain sanitized, contributor-facing information only. Do not post credentials, secrets, private diagram content, or personal context there.
 
 ## Getting started
 
 ### Prerequisites
 
-- Node.js 20 or newer
+- Node.js 20.18.1 or newer
 - npm 10 or newer
 
 ### Installation
@@ -57,6 +57,17 @@ npm run dev
 Open [http://localhost:3434](http://localhost:3434) with your browser to see the dashboard.
 
 The application auto-updates as you edit the files in the `src/` directory.
+
+### Working on the documentation
+
+The public docs site is a Docusaurus project in `docs/`:
+
+```bash
+npm run docs:dev   # http://localhost:4545
+npm run docs:build # production build; also validates links
+```
+
+Run `npm run docs:build` before opening a PR that changes anything under `docs/`.
 
 ## Contribution workflow
 
@@ -91,8 +102,7 @@ Examples:
 flowchart TD
     A([PR raised → main]) --> B[ci/pr-checks<br/>typecheck · lint · format · test · build]
     A --> C[ci/pr-title<br/>validate Conventional Commit title]
-    A --> P[Railway bot<br/>ephemeral PR preview environment]
-    P -. on PR close/merge .-> Q[Railway bot<br/>tear down preview environment]
+    A --> P[cd/railway-pr<br/>deploy PR preview environment]
     B --> D{All checks green?}
     C --> D
     D -->|No| A
@@ -129,13 +139,13 @@ Run `npm run prepush` locally before pushing to run all five checks (typecheck, 
 
 ### 3) PR preview environment (Railway)
 
-- Handled by: the **Railway GitHub bot** (Railway's native PR Environments), not a workflow in this repo.
-- Trigger: opening / updating a pull request.
-- Action: Railway automatically spins up an ephemeral preview environment for the PR, redeploys it on each push, and **destroys it when the PR is closed or merged**. The bot posts the preview URL and deployment status directly on the PR.
+- Workflow: `cd/railway-pr` (`.github/workflows/railway-deploy-pr.yml`)
+- Trigger: a non-draft pull request targeting `main` is opened, updated, reopened, or marked ready for review.
+- Action: resolves the Railway environment named `livemaid-pr-<number>` (or `pr-<number>`), points it at an off-peak region, and deploys the PR branch with `railway up`. The workflow log shows the environment it deployed to.
 
 :::info
 
-Because this is managed by Railway's GitHub integration, there is nothing to maintain in `.github/workflows/`. Enable or disable it from the Railway project settings (PR environments).
+The environment must already exist in the Railway project, and the repository needs the `RAILWAY_API_TOKEN` secret plus the `RAILWAY_PROJECT_ID` variable. The workflow does not create or delete environments; tear down old preview environments from the Railway dashboard.
 
 :::
 

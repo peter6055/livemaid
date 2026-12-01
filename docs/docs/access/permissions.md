@@ -8,7 +8,7 @@ In workspace mode every request passes three gates: **signed in**, **member of t
 
 ## Roles
 
-Roles live in the `memberships` collection, one row per user per workspace:
+Roles live in the `memberships` collection, one row per user (or pending invite) per workspace:
 
 | Role       | Granted by                                                           | Can do                                                                            |
 | ---------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -18,7 +18,7 @@ Roles live in the `memberships` collection, one row per user per workspace:
 - Roles are **per workspace**. There is no global admin.
 - The API re-reads the role from MongoDB on every request, so a promotion or demotion applies to API responses immediately.
 - Pages under `/workspace/<id>/settings` are open to active workspace members. Non-admins see read-only settings; mutations require the admin role checked by the API against MongoDB.
-- An admin cannot demote or remove the last remaining admin ("Protected").
+- An admin cannot demote, deactivate, or remove the last remaining active admin (shown as "Protected").
 
 ## The visibility rule
 
@@ -40,23 +40,23 @@ Two consequences worth internalising:
 
 ## Modes and the API
 
-| Mode           | Session  | What the API returns     | Writes                         |
-| -------------- | -------- | ------------------------ | ------------------------------ |
-| **Standalone** | none     | every diagram and folder | allowed, persisted             |
-| **Workspace**  | required | the ownership rule above | allowed for accessible records |
-| **Demo**       | none     | everything in `./demo`   | `403`, never persisted         |
+| Mode           | Session  | What the API returns     | Writes                          |
+| -------------- | -------- | ------------------------ | ------------------------------- |
+| **Standalone** | none     | every diagram and folder | allowed, persisted              |
+| **Workspace**  | required | the ownership rule above | allowed for accessible records  |
+| **Demo**       | none     | everything in `./demo`   | `403` or no-op; never persisted |
 
 Standalone mode never filters and stamps neither `createdBy` nor `workspaceId`, which is why those records become admin-only if the deployment later switches to workspace mode. See [Modes](./modes).
 
 ## Status codes
 
-| Situation                                              | Response                                                                      |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| No session                                             | `401 Unauthorized`                                                            |
-| Signed in, but not a member of the addressed workspace | `403 Workspace membership required`                                           |
-| Admin-only endpoint, member caller                     | `403 Admin access required`                                                   |
-| Record does not exist **or** is not yours              | `404 Diagram not found` / `404 Folder not found` (existence is not disclosed) |
-| Write in demo mode                                     | `403` with a demo-mode message                                                |
+| Situation                                              | Response                                                                                  |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| No session                                             | `401 Unauthorized`                                                                        |
+| Signed in, but not a member of the addressed workspace | `403 Workspace membership required`                                                       |
+| Admin-only endpoint, member caller                     | `403 Admin access required`                                                               |
+| Record does not exist **or** is not yours              | `404 Diagram not found` / `404 Folder not found` (existence is not disclosed)             |
+| Write in demo mode                                     | Create/save/delete endpoints return `403`; all writes are no-ops, so nothing is persisted |
 
 ## Endpoints
 
@@ -103,7 +103,7 @@ Because ownership is immutable and visibility is derived at request time, promot
 
 ## Pages
 
-- `/`, `/workspace/:id`, `/workspace/:id/editor/:diagramId` — require a session; the page shell renders and the data comes from the API, so a diagram you cannot access shows as not found rather than leaking its name.
+- `/`, `/workspace/:id`, `/workspace/:id/editor/:diagramId`, `/editor/:id` — require a session; the page shell renders and the data comes from the API, so a diagram you cannot access shows as not found rather than leaking its name.
 - `/workspace/:id/settings` and `/workspace/:id/settings/members` — open to active workspace members, read-only for non-admins. Non-members are redirected to `/restricted`; mutations remain admin-only in the API.
 - Deactivating a user or removing their workspace membership revokes an existing session on the next request.
 

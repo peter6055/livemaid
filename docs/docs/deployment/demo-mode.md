@@ -11,7 +11,7 @@ Demo is one of three modes; see [Modes](../access/modes) for the comparison with
 ## How it works
 
 - Diagrams are read from the `./demo/` folder instead of `./data/`.
-- All write operations (create, save, delete) are silently disabled on both the server and the client.
+- Write requests are rejected with `403` (create, save, delete, preferences) or turn into no-ops, and the UI disables the matching actions. Nothing is ever written to disk.
 - A persistent amber banner is displayed on every page informing users they are in demo mode.
 
 ## Setup

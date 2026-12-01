@@ -4,9 +4,9 @@ sidebar_position: 4
 
 # Data Collection Notice
 
-**Last updated: June 2026**
+**Last updated: December 2026**
 
-LiveMaid has two independent data collection tiers. You control each in **Settings > Privacy**.
+LiveMaid has two independent data collection tiers. You control each in **Settings → Preferences → Data collection**.
 
 ---
 
@@ -16,10 +16,8 @@ Collected when **Usage Data** is enabled. Disabled by default.
 
 ### What is collected
 
-- App version, browser, OS, and viewport size
-- Current route and diagram type (for example, flowchart, sequenceDiagram)
+- App version and environment, plus the browser and OS details attached to events
 - Feature usage: diagram loaded, auto-saved, exported, undo/redo
-- Non-sensitive metrics: render duration, node/edge counts (bucketed)
 - Anonymous session ID (random, generated locally — not tied to your identity)
 
 ### What is NOT collected
@@ -65,13 +63,13 @@ Regardless of the above tiers, you can manually create a support report from the
 LiveMaidDiagnostics.reportIssue("canvas selection stopped working");
 ```
 
-This sends a single event with current sanitised state and returns a report ID. Share that ID with the LiveMaid team so they can investigate.
+This sends a single event containing the reason you provide and the anonymous session ID, and returns a report ID. Share that ID with the LiveMaid team so they can investigate.
 
 ---
 
 ## How to Control It
 
-Open **Settings > Privacy** in the Dashboard sidebar. You'll find two independent toggles:
+Open **Settings → Preferences → Data collection** from the dashboard. You'll find two independent toggles:
 
 | Toggle     | Default | Contains content?          |
 | ---------- | ------- | -------------------------- |

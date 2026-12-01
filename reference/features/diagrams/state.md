@@ -1,6 +1,6 @@
 # State Diagram Plugin
 
-## 3. State Diagrams
+## State Diagrams
 
 - State diagrams are implemented as a dedicated plugin registered under `stateDiagram`, while
   the emitted Mermaid header remains `stateDiagram-v2`.

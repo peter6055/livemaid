@@ -28,6 +28,7 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 | [`editor/canvas-highlighting.md`](./features/editor/canvas-highlighting.md)         | Canvas-to-Monaco highlight              |
 | [`editor/demo-chrome.md`](./features/editor/demo-chrome.md)                         | Demo mode, header chrome                |
 | [`diagrams/overview.md`](./features/diagrams/overview.md)                           | All diagram plugins                     |
+| [`diagrams/shared-rules.md`](./features/diagrams/shared-rules.md)                   | Shared plugin rules                     |
 | [`diagrams/class.md`](./features/diagrams/class.md)                                 | Class diagram                           |
 | [`diagrams/er.md`](./features/diagrams/er.md)                                       | ER diagram                              |
 | [`diagrams/state.md`](./features/diagrams/state.md)                                 | State diagram                           |
@@ -52,6 +53,7 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 | ---------------------------------------------------- | ---------------------------------------- |
 | [`design.md`](./standards/design.md)                 | Design specification                     |
 | [`testing.md`](./standards/testing.md)               | Tests, browser verification, dev servers |
+| [`browser-mcp.md`](./standards/browser-mcp.md)       | In-app browser tooling, fallbacks        |
 | [`mermaid.md`](./standards/mermaid.md)               | Mermaid syntax rules                     |
 | [`nextjs.md`](./standards/nextjs.md)                 | Next.js version caveats                  |
 | [`command-output.md`](./standards/command-output.md) | Shell output byte caps                   |
@@ -74,4 +76,6 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 
 | Doc                                                                   | Topic                             |
 | --------------------------------------------------------------------- | --------------------------------- |
+| [`orchestration.md`](./skills/orchestration.md)                       | Main-agent/subagent decomposition |
+| [`opencode-workflow.md`](./skills/opencode-workflow.md)               | OpenCode operating policy         |
 | [`reporting-bugs-and-epics.md`](./skills/reporting-bugs-and-epics.md) | Bug/epic reporting & repo routing |

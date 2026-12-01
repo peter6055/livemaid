@@ -34,8 +34,8 @@ The Mongo plumbing for the rest of the app already exists and is reused by the d
 second connection stack:
 
 - `src/lib/db/client.ts` — cached `MongoClient` (HMR/serverless-safe).
-- `src/lib/db/collections.ts` — typed accessors for `users`, `workspaces`, `memberships`,
-  `auditLogs`; `src/lib/preferences/store.ts` for `userPreferences`.
+- `src/lib/db/collections.ts` — typed accessors for `users`, `workspaces`, `memberships` (audit rows
+  go through `src/lib/auth/audit.ts`); `src/lib/preferences/store.ts` for `userPreferences`.
 - `src/lib/db/indexes.ts` — idempotent index creation (`ensureIndexes`).
 
 Diagram/folder persistence is backend-agnostic:

@@ -22,6 +22,6 @@ These diagram types support full two-way interaction — you can click and manip
 
 ## Code Only (render + preview)
 
-All Mermaid diagram types can be created, edited, rendered, searched, starred, organized, saved, and opened in LiveMaid as code-only diagrams, but diagram types without a two-way plugin do not yet expose visual canvas editing controls.
+The New Diagram flow offers code-only starters for **Gantt Chart**, **Pie Chart**, **User Journey**, **Git Graph**, **Requirement Diagram**, and **C4 Context**. For any other Mermaid diagram type, start from **Blank** and type or paste the syntax — the editor renders whatever Mermaid accepts.
 
-Any Mermaid diagram syntax can be typed or pasted into the editor as code. If LiveMaid does not have a two-way plugin for that diagram type, it is treated as code-only render/preview.
+Code-only diagrams can still be created, edited, rendered, searched, starred, organized, and saved, but they do not expose visual canvas editing controls.

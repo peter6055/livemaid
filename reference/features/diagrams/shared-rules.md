@@ -1,6 +1,6 @@
 # Shared Plugin Rules
 
-## 4. Shared Plugin Rules
+## Shared Plugin Rules
 
 - New diagram support should land as a plugin plus targeted shared-editor wiring, not as a
   growing pile of type checks spread throughout unrelated modules.

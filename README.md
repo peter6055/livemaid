@@ -21,12 +21,18 @@ LiveMaid is a modern, local web application designed to make creating, editing, 
 
 ## Quick start
 
+Requires Node.js >= 20.18.1.
+
 ```bash
 npm install
 npm run dev
 ```
 
 Open [http://localhost:3434](http://localhost:3434) to see the dashboard.
+
+## Configuration
+
+LiveMaid runs standalone with file-based diagram storage and no configuration. To persist per-user preferences, copy `.env.example` to `.env` and set `MONGODB_URI` (preferences require MongoDB in every mode). Workspace mode additionally needs `WORKSPACES_ENABLED=true` and the `AUTH_OIDC_*` variables. See the [environment variables](https://peter6055.github.io/livemaid/deployment/environment-variables) docs.
 
 ## Contributing
 

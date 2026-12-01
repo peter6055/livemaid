@@ -39,7 +39,7 @@
 
 | Collection        | Key fields                                                                                | Multi-workspace status                                            |
 | ----------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `users`           | `_id`, `email` (unique by convention), `active`, timestamps                               | unchanged                                                         |
+| `users`           | `_id`, `email` (unique index), `active`, timestamps                                       | unchanged                                                         |
 | `workspaces`      | `_id`, `name`, `createdBy`                                                                | unchanged                                                         |
 | `memberships`     | `userId`, `workspaceId`, `role: admin\|member`, `status: active\|pending`, `invitedEmail` | **already N per user**; unique index `{userId, workspaceId}`      |
 | `auditLogs`       | `actorId`, `workspaceId`, `action`, `targetId`, `metadata`, `ipHash`                      | per workspace already                                             |

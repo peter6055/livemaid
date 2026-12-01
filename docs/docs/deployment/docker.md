@@ -33,9 +33,11 @@ LiveMaid is containerized and available on the GitHub Container Registry. Since 
 
 Your diagrams will be saved permanently in the `./data` folder on your server!
 
+The container runs as the unprivileged `nextjs` user (UID 1001), so the mounted folder must be writable by that UID — for example `sudo chown -R 1001:1001 ./data` before the first start.
+
 ## Self-contained stack with MongoDB
 
-To enable workspace mode (OIDC sign-in, workspaces, members, audit logs), add a MongoDB service and set all five workspace environment variables. Restart after changing them. There is no Settings UI.
+To enable workspace mode (OIDC sign-in, workspaces, members, audit logs), add a MongoDB service and set `MONGODB_URI` plus the workspace variables (`WORKSPACES_ENABLED` and the three `AUTH_OIDC_*` values). Restart after changing them. There is no Settings UI for these values.
 
 ```yaml
 services:
@@ -66,6 +68,16 @@ services:
 ```
 
 If you prefer an external MongoDB, replace `MONGODB_URI` with your connection string and remove the `mongo` service.
+
+## Sub-path deployments
+
+The pathname of `BASE_URL` is baked into Next.js `basePath` at **build time**, so the published GHCR image (built without a prefix) only works when served from the root of a domain. To serve LiveMaid under a prefix such as `https://example.com/livemaid`, build the image yourself with the prefix and also pass the same value at runtime:
+
+```bash
+docker build --build-arg BASE_URL=https://example.com/livemaid -t livemaid:latest .
+```
+
+Then use `image: livemaid:latest` and add `BASE_URL=https://example.com/livemaid` to the service's `environment`. If you cloned the repository, `BASE_URL=https://example.com/livemaid docker compose up -d --build` does both, because the included `docker-compose.yml` passes `BASE_URL` as a build argument and a runtime variable. See the [environment variables reference](./environment-variables#base_url) for details.
 
 ## Environment variables
 
