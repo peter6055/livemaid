@@ -19,6 +19,7 @@ Then read the relevant deep-dive:
 | Sequence messages, hover, reorder, logic blocks                              | [`editor/sequence.md`](./editor/sequence.md)                                                 |
 | Sequence lifeline `+` placement                                              | [`editor/sequence-plus-placement.md`](./editor/sequence-plus-placement.md)                   |
 | Class / ER / state plugin behavior                                           | [`diagrams/overview.md`](./diagrams/overview.md) + type-specific doc                         |
+| Test layout, where a new test goes                                           | [`../standards/testing.md`](../standards/testing.md)                                         |
 | Verification plan writing                                                    | [`plans/verification-plan.md`](../plans/verification-plan.md)                                |
 | Regression plan writing                                                      | [`plans/regression-plan.md`](../plans/regression-plan.md)                                    |
 
@@ -55,10 +56,15 @@ Then read the relevant deep-dive:
 
 ## Testing Conventions
 
-- Unit tests in TypeScript under `test/` (Vitest); Playwright specs under `e2e/`.
-- Unit tests: Vitest, `*.test.ts`, run `npm run test`.
-- E2E: Playwright, `*.spec.ts`, run `npm run test:e2e`.
-- Do not co-locate tests or add `__tests__/` directories.
+- Everything lives under `tests/`: `tests/unit/<domain>/` (Vitest), `tests/e2e/<domain>/`
+  (Playwright), `tests/setup/` (server + global setup scripts). Full layout:
+  [`standards/testing.md`](../standards/testing.md).
+- Unit tests: Vitest, `*.test.ts(x)`, run `npm run test`.
+- E2E: Playwright, `*.spec.ts`, run `npm run test:e2e` (auth mode: `npm run test:e2e:auth`).
+- Do not co-locate tests, add `__tests__/` directories, or drop files at the root of `tests/unit`
+  or `tests/e2e` — always use the domain folder.
+- Do not commit bug-specific tests. A test written to reproduce one reported bug is deleted after
+  the fix is verified; only general behavioural tests are committed.
 - After UI changes, run interactive browser verification (see [`standards/testing.md`](../standards/testing.md)).
 
 ## Documentation Maintenance

@@ -36,8 +36,8 @@ Behavior:
 - Diagrams stay on disk but are scoped by `workspaceId`.
 - Comments are attributed to the signed-in user via the session.
 - URLs are workspace-scoped: `/workspace/{id}`, `/workspace/{id}/editor/{id}`, etc.
-- Roles: **admin** (invite/remove/change roles, edit settings) vs. **member** (create/edit/delete diagrams, view workspace settings read-only).
-- Every workspace member can open `/workspace/{id}/settings`: General and Members render read-only for non-admins. A signed-in user who is not a member of that workspace is redirected to `/restricted`. Mutations (invite, role change, remove, deactivate) stay admin-only in the API — the view being open does not widen write access.
+- Roles: **admin** (invite/remove/change roles) vs. **member** (create/edit/delete diagrams, view workspace settings read-only).
+- Every workspace member can open `/workspace/{id}/settings`: General renders read-only for everyone; Members is read-only for non-admins. A signed-in user who is not a member of that workspace is redirected to `/restricted`. Mutations (invite, role change, remove, deactivate) stay admin-only in the API — the view being open does not widen write access.
 - Admins change a member's role from a select in each Members row (`PATCH {role}`, audited as `membership.role_change`). The row of the signed-in admin and the last remaining admin never show the control; the API enforces the same last-admin rule. There is no workspace switcher or "create workspace" UI — one workspace per session.
 
 Disabling workspace mode is an env change (`WORKSPACES_ENABLED=false` or clearing OIDC/Mongo). There is no Settings UI to flip the mode.
@@ -107,7 +107,7 @@ Invitation creation first ensures a partial unique index on `(workspaceId, invit
 
 MongoDB collections:
 
-- `users` — `{ email, name, image, createdAt, updatedAt }`
+- `users` — `{ email, name, image, active, createdAt, updatedAt }`
 - `accounts` — OIDC provider/account links managed by the Auth.js MongoDB adapter.
 - `workspaces` — `{ name, createdBy, createdAt, updatedAt }`
 - `memberships` — `{ userId, workspaceId, role, invitedEmail, status, createdAt, updatedAt }`
@@ -149,7 +149,7 @@ Promoting a member to admin widens what they see to include standalone-era data;
 ### Unit / integration
 
 ```bash
-npm run test -- test/auth/
+npm run test -- tests/unit/auth/
 ```
 
 ### Manual end-to-end
@@ -177,10 +177,10 @@ Requires MongoDB (default `mongodb://localhost:27017/livemaid_e2e_auth`, overrid
 - No API mocks: tests exercise the real `src/proxy.ts` guards and route handlers.
 - Diagram/folder fixtures are API-created and soft-deleted afterwards in an isolated temporary
   file-system data directory, which teardown removes.
-- Suites: `e2e/auth/auth-routes.spec.ts`, `e2e/auth/auth-workspace.spec.ts`,
-  `e2e/auth/member-settings.spec.ts`, `e2e/auth/session-revocation.spec.ts`,
-  `e2e/auth/invite-cancellation.spec.ts`, and `e2e/auth/invite-concurrency.spec.ts`; the default
-  `npm run test:e2e` excludes `e2e/auth/**`; `npm run test:e2e:auth` runs them.
+- Suites: `tests/e2e/auth/auth-routes.spec.ts`, `tests/e2e/auth/auth-workspace.spec.ts`,
+  `tests/e2e/auth/member-settings.spec.ts`, `tests/e2e/auth/session-revocation.spec.ts`,
+  `tests/e2e/auth/invite-cancellation.spec.ts`, and `tests/e2e/auth/invite-concurrency.spec.ts`; the default
+  `npm run test:e2e` excludes `tests/e2e/auth/**`; `npm run test:e2e:auth` runs them.
 
 ## Key files
 

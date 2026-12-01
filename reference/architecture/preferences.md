@@ -74,4 +74,4 @@ and re-applies the flags when the stored value arrives.
 1. Add the field to `UserPreferences`, `PREFERENCE_DEFAULTS`, and `VALIDATORS` in `core.ts`.
 2. Consume/update it through `usePreferences()` — never read or write a new localStorage key.
 3. Add the control to the relevant UI (dashboard or `SettingsDialog`).
-4. Extend `test/preferences-core.test.ts` with one valid and one invalid value.
+4. Extend `tests/unit/preferences-core.test.ts` with one valid and one invalid value.

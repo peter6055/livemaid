@@ -65,6 +65,8 @@ Before planning or implementing any Mermaid diagram logic (parsers, rendering, f
 
 When implementing UI features, rendering logic, or complex client-side changes, you MUST follow this robust operational loop:
 
+0. **Know the layout**: unit specs live in `tests/unit/<domain>/`, E2E specs in `tests/e2e/<domain>/`, and test infrastructure in `tests/setup/`. Put new specs in the domain folder that matches the subsystem — see [`reference/standards/testing.md`](reference/standards/testing.md). Never commit a bug-specific test (issue number, `*-fix`, "regression" in the name): write it, prove the fix with it, delete it, and commit only the general behavioural version.
+
 1. **Implement**: Write the code and implement the changes.
 2. **Execute Interactive Testing (Browser)**: Use the best available browser automation tooling in the current runtime to perform the exact user flow for the feature. Prefer project Playwright (`npx playwright test` or a standalone script against `npm run test:dev`); use the in-app Browser tooling only for quick recon. If the in-app Browser MCP hangs or times out, switch to Playwright immediately — see [`reference/standards/browser-mcp.md`](reference/standards/browser-mcp.md).
 3. **Capture Comprehensive Visuals**: Capture screenshots at each meaningful verification checkpoint so the interaction flow has a visual record.
@@ -156,7 +158,7 @@ if ! curl -s -o /dev/null --max-time 2 "http://localhost:${PORT}" 2>/dev/null; t
 fi
 ```
 
-- When running Playwright, use the `playwright-global-setup.mjs` script which automatically picks a random 20000–30000 port, starts the dev server with a unique `distDir`, and sets `PLAYWRIGHT_BASE_URL`.
+- When running Playwright, use the `tests/setup/playwright-global-setup.mjs` script which automatically picks a random 20000–30000 port, starts the dev server with a unique `distDir`, and sets `PLAYWRIGHT_BASE_URL`.
 - Multiple agents can therefore run `npm run test:dev` / Playwright concurrently without port or Next.js project-lock conflicts.
 - When done testing, kill ONLY the agent's server: `tmux kill-session -t livemaid-test`.
 - Never run `pkill -f "next dev"` — it would kill the user's server too.
