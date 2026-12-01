@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth, isAuthEnabled, AuthorizationError, requireMemberRole } from "@/lib/auth";
+import { isAuthConfigurationComplete } from "@/lib/auth/appConfig";
 import type { Session } from "@/lib/auth";
 
 export class RouteAuthError extends Error {
@@ -14,6 +15,11 @@ export class RouteAuthError extends Error {
 
 export async function getSessionOrNull(): Promise<Session | null> {
   if (!(await isAuthEnabled())) return null;
+  // Auth mode is on but the workspace config is partial: refuse instead of
+  // falling through to an anonymous read of the on-disk data.
+  if (!isAuthConfigurationComplete()) {
+    throw new RouteAuthError("Workspace configuration is incomplete", 503);
+  }
   try {
     return await auth();
   } catch {

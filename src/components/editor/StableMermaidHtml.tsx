@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
+import { ensureSvgXlinkNamespace } from "@/hooks/useEditorState";
 
 /**
  * Renders Mermaid SVG HTML without React re-applying innerHTML on unrelated parent
@@ -30,21 +31,6 @@ const HIT_TARGET_ATTR = "data-title-hit-target";
  * (meant for the text glyphs), and SVG presentation attributes would lose to
  * those rules — painting the pad solid black.
  */
-/**
- * Mermaid emits `xlink:href` for `click` links. Assigning the string through `innerHTML` parses
- * it as HTML, which rejects the `xlink:` prefix unless the root `<svg>` declares the namespace —
- * without it the whole diagram fails with "Namespace prefix xlink for href on a is not defined".
- * Add the declaration when Mermaid omitted it.
- */
-function ensureSvgXlinkNamespace(html: string): string {
-  if (!html.includes("xlink:") || !html.includes("<svg")) return html;
-  return html.replace(/<svg\b([^>]*)>/, (match, attrs: string) =>
-    /xmlns:xlink\s*=/.test(attrs)
-      ? match
-      : `<svg xmlns:xlink="http://www.w3.org/1999/xlink"${attrs}>`,
-  );
-}
-
 function addTitleHitTargets(root: HTMLElement) {
   root.querySelectorAll(TITLE_TEXT_CLASSES.map((c) => `text.${c}`).join(", ")).forEach((text) => {
     const parent = text.parentNode;

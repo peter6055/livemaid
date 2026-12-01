@@ -17,12 +17,7 @@ import {
 import { cachedDiscoveryFetch } from "./oidcDiscovery";
 import { acceptInviteByEmail } from "./invites";
 import { ensureAuthSecret } from "./secrets";
-import { areOidcCredentialsConfigured } from "./appConfig";
-
-// Ensure a signing secret is available. If the operator did not set one via the
-// environment, we generate one and persist it under data/.livemaid/ so sessions
-// survive container restarts.
-ensureAuthSecret();
+import { areOidcCredentialsConfigured, workspacesRequested } from "./appConfig";
 
 declare module "next-auth" {
   interface User {
@@ -146,7 +141,12 @@ export async function createAuthConfig(): Promise<NextAuthConfig> {
       error: appPagePath("/login"),
     },
     trustHost: true,
-    secret: ensureAuthSecret(),
+    // Only workspace mode needs a real signing secret (generated and persisted
+    // under data/.livemaid/ when AUTH_SECRET is unset). Standalone keeps the
+    // unused /api/auth handlers constructible without touching the data dir.
+    secret: workspacesRequested()
+      ? ensureAuthSecret()
+      : process.env.AUTH_SECRET || "standalone-unused-secret",
     callbacks: {
       async authorized({ request, auth }) {
         const pathname = request.nextUrl.pathname;

@@ -6,7 +6,6 @@ import {
   getRequiredSession,
   getUserWorkspaceId,
   assertFolderAccess,
-  canAccessResource,
   handleRouteError,
   getVisibilityScope,
 } from "@/lib/auth/routeAuth";
@@ -239,7 +238,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     }
     assertFolderAccess(scope, existing);
 
-    const success = await deleteFolderCascade(id, (record) => canAccessResource(scope, record));
+    const success = await deleteFolderCascade(id);
     if (!success) {
       return NextResponse.json({ error: "Folder not found" }, { status: 404 });
     }

@@ -4,17 +4,8 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { appUrl } from "@/lib/api/url";
 
-export default async function WorkspaceLayout({
-  children,
-  params,
-}: {
-  children: React.ReactNode;
-  params: Promise<{ id: string }>;
-}) {
+export default async function WorkspaceLayout({ children }: { children: React.ReactNode }) {
   await connection();
-  const { id: workspaceId } = await params;
-  // workspaceId will be used by the workspace shell in Task #51.
-  void workspaceId;
   const isDemo = isDemoMode();
   const authEnabled = await isAuthEnabled();
 

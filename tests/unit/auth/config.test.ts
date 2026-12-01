@@ -16,6 +16,9 @@ vi.mock("@/lib/auth/workspace", () => ({
   getActiveWorkspace: vi.fn(),
 }));
 vi.mock("@/lib/auth/invites", () => ({ acceptInviteByEmail: vi.fn() }));
+vi.mock("@/lib/auth/secrets", () => ({ ensureAuthSecret: vi.fn(() => "test-generated-secret") }));
+
+import { ensureAuthSecret } from "@/lib/auth/secrets";
 
 function resolveProvider(provider: Provider): OIDCConfig<Profile> {
   return (typeof provider === "function" ? provider() : provider) as OIDCConfig<Profile>;
@@ -30,6 +33,9 @@ describe("auth config", () => {
     delete process.env.AUTH_URL;
     delete process.env.BASE_URL;
     delete process.env.MONGODB_URI;
+    delete process.env.WORKSPACES_ENABLED;
+    delete process.env.DEMO_MODE;
+    vi.mocked(ensureAuthSecret).mockClear();
   });
 
   it("exports only the auth configuration factory at runtime", () => {
@@ -40,6 +46,23 @@ describe("auth config", () => {
     const config = await createAuthConfig();
     expect(config).toBeDefined();
     expect(config.providers).toHaveLength(1);
+  });
+
+  it("never touches the auth secret in standalone mode", async () => {
+    const config = await createAuthConfig();
+    expect(ensureAuthSecret).not.toHaveBeenCalled();
+    expect(config.secret).toBe("standalone-unused-secret");
+
+    process.env.AUTH_SECRET = "env-secret";
+    expect((await createAuthConfig()).secret).toBe("env-secret");
+    expect(ensureAuthSecret).not.toHaveBeenCalled();
+  });
+
+  it("ensures the persisted auth secret in workspace mode", async () => {
+    process.env.WORKSPACES_ENABLED = "true";
+    const config = await createAuthConfig();
+    expect(ensureAuthSecret).toHaveBeenCalled();
+    expect(config.secret).toBe("test-generated-secret");
   });
 
   it("configures a generic OIDC provider", async () => {

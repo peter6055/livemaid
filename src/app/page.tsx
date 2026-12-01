@@ -3,19 +3,7 @@ import Dashboard from "@/components/Dashboard";
 import { connection } from "next/server";
 import { isDemoMode, getDisplayVersion, getRawVersion } from "@/lib/env";
 import { redirect } from "next/navigation";
-import { appUrl } from "@/lib/api/url";
-import type { Session } from "@/lib/auth";
-
-function getHomeRedirect(
-  session: Session | null,
-  isDemo: boolean,
-  authEnabled: boolean,
-): string | null {
-  if (isDemo || !authEnabled) return null;
-  if (!session?.user?.id) return appUrl("/login");
-  if (session.user.workspaceId) return appUrl(`/workspace/${session.user.workspaceId}`);
-  return null;
-}
+import { getHomeRedirect } from "@/lib/auth/redirects";
 
 export default async function Home() {
   // Opt out of build-time prerendering so DEMO_MODE is read from the live

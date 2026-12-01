@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useEffect } from "react";
+import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PreferencesProvider, usePreferences } from "@/lib/preferences/provider";
@@ -30,12 +30,16 @@ function Consumer() {
   return null;
 }
 
-async function mount() {
+async function mount(ownerId: string | null = "local") {
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root.render(createElement(PreferencesProvider, null, createElement(Consumer)));
+    root.render(
+      <PreferencesProvider ownerId={ownerId}>
+        <Consumer />
+      </PreferencesProvider>,
+    );
   });
 }
 
@@ -133,14 +137,17 @@ describe("preference synchronization", () => {
 
   it("seeds a new account with this session's consent only, then saves an in-flight revocation", async () => {
     localStorage.setItem(
-      "livemaid:preferences",
+      "livemaid:preferences:local",
       JSON.stringify({
         ...PREFERENCE_DEFAULTS,
         theme: "dark",
         debugReporting: true,
       }),
     );
-    localStorage.setItem("livemaid:preferences:pending", JSON.stringify({ debugReporting: true }));
+    localStorage.setItem(
+      "livemaid:preferences:pending:local",
+      JSON.stringify({ debugReporting: true }),
+    );
     await mount();
     await act(async () => preferences.update("usageAnalytics", true));
     await tick();
@@ -195,5 +202,55 @@ describe("preference synchronization", () => {
     expect(patches[0].body).toEqual({ viewMode: "list" });
     await acknowledge(0);
     expect(preferences.prefs.viewMode).toBe("list");
+  });
+
+  it("never carries one account's cache, consent, or outbox into the next account", async () => {
+    localStorage.setItem(
+      "livemaid:preferences:user-a",
+      JSON.stringify({ ...PREFERENCE_DEFAULTS, debugReporting: true }),
+    );
+    localStorage.setItem(
+      "livemaid:preferences:pending:user-a",
+      JSON.stringify({ debugReporting: true }),
+    );
+
+    await mount("user-a");
+    await hydrate(true);
+    await tick();
+    expect(patches[0].body).toEqual({ debugReporting: true });
+    await acknowledge(0, 503);
+    await act(async () => root.unmount());
+
+    get = deferred<Response>();
+    await mount("user-b");
+    expect(preferences.prefs.debugReporting).toBe(false);
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, debugReporting: false });
+    await tick();
+
+    expect(preferences.prefs.debugReporting).toBe(false);
+    // user-a's failed consent patch is never replayed onto user-b.
+    expect(patches).toHaveLength(1);
+    expect(
+      JSON.parse(localStorage.getItem("livemaid:preferences:pending:user-a") ?? "null"),
+    ).toEqual({ debugReporting: true });
+    expect(localStorage.getItem("livemaid:preferences:pending:user-b")).toBeNull();
+    expect(localStorage.getItem("livemaid:preferences:pending")).toBeNull();
+  });
+
+  it("reads no preference key and issues no request without an owner", async () => {
+    const consented = JSON.stringify({
+      ...PREFERENCE_DEFAULTS,
+      usageAnalytics: true,
+      debugReporting: true,
+    });
+    localStorage.setItem("livemaid:preferences", consented);
+    localStorage.setItem("livemaid:preferences:local", consented);
+
+    await mount(null);
+
+    expect(preferences.hydrated).toBe(true);
+    expect(preferences.prefs).toEqual(PREFERENCE_DEFAULTS);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(localStorage.getItem("livemaid:preferences:pending:null")).toBeNull();
   });
 });

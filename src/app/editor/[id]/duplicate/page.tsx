@@ -4,31 +4,18 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
+import {
+  clearDuplicateSnapshot,
+  readDuplicateSnapshot,
+  type DuplicatePayload,
+} from "@/lib/api/duplicateSnapshot";
 import { Loader2, FileQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
-
-interface DuplicatePayload {
-  name: string;
-  code: string;
-  type: string;
-  folderId: string | null;
-}
 
 interface AuthSession {
   user?: {
     workspaceId?: string;
   };
-}
-
-function isDuplicatePayload(value: unknown): value is DuplicatePayload {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<DuplicatePayload>;
-  return (
-    typeof candidate.name === "string" &&
-    typeof candidate.code === "string" &&
-    typeof candidate.type === "string" &&
-    (typeof candidate.folderId === "string" || candidate.folderId === null)
-  );
 }
 
 async function fetchSession(): Promise<AuthSession | null> {
@@ -66,18 +53,9 @@ export default function DuplicateDiagramPage() {
       setAuthChecked(true);
 
       const token = searchParams.get("token");
-      const storageKey = token ? `livemaid:duplicate:${token}` : "";
-      let payload: DuplicatePayload | null = null;
+      let payload: DuplicatePayload | null = readDuplicateSnapshot(token);
 
       try {
-        if (storageKey) {
-          const raw = window.localStorage.getItem(storageKey);
-          if (raw) {
-            const parsed: unknown = JSON.parse(raw);
-            if (isDuplicatePayload(parsed)) payload = parsed;
-          }
-        }
-
         if (!payload) {
           const sourceRes = await apiFetch(appUrl(`/api/diagrams/${params.id}`));
           if (!sourceRes.ok) throw new Error("Source diagram not found");
@@ -98,12 +76,12 @@ export default function DuplicateDiagramPage() {
 
         if (!createRes.ok) throw new Error("Failed to duplicate diagram");
         const newDiagram = await createRes.json();
-        if (storageKey) window.localStorage.removeItem(storageKey);
+        clearDuplicateSnapshot(token);
         // Navigate even if StrictMode's first effect was cleaned up — the copy exists and this is
         // the only run that performed it.
         router.replace(appUrl(`/editor/${newDiagram.id}`));
       } catch {
-        if (storageKey) window.localStorage.removeItem(storageKey);
+        clearDuplicateSnapshot(token);
         setError("Failed to duplicate diagram.");
       }
     };

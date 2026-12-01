@@ -306,8 +306,5 @@ export interface StorageAdapter {
   getFolders(): Promise<Folder[]>;
   getFolder(id: string): Promise<Folder | null>;
   saveFolder(folder: Folder): Promise<void>;
-  deleteFolderCascade(
-    id: string,
-    canAccess?: (record: { createdBy?: string }) => boolean,
-  ): Promise<boolean>;
+  deleteFolderCascade(id: string): Promise<boolean>;
 }

@@ -1,26 +1,27 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
+import {
+  clearDuplicateSnapshot,
+  readDuplicateSnapshot,
+  type DuplicatePayload,
+} from "@/lib/api/duplicateSnapshot";
 import { Loader2, FileQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-interface DuplicatePayload {
-  name: string;
-  code: string;
-  type: string;
-  folderId: string | null;
-}
-
-// Workspace-mode duplicate (ED-13). Same flow as the standalone page: read the source through the
-// workspace-scoped API and POST a copy. The API pins workspace ownership from the session, so the
-// copy lands in the same workspace. One POST per mount (StrictMode invokes effects twice).
+// Workspace-mode duplicate (ED-13). Same flow as the standalone page: prefer the editor's stashed
+// snapshot (unsaved canvas code) and only fall back to reading the source through the API. The API
+// pins workspace ownership from the session, so the copy lands in the same workspace. One POST per
+// mount (StrictMode invokes effects twice).
 export default function WorkspaceDuplicateDiagramPage() {
   const router = useRouter();
   const params = useParams<{ id: string; diagramId: string }>();
   const { id: workspaceId, diagramId } = params;
+  const searchParams = useSearchParams();
+  const token = searchParams.get("token");
   const [error, setError] = useState("");
   const startedRef = useRef(false);
 
@@ -30,20 +31,23 @@ export default function WorkspaceDuplicateDiagramPage() {
 
     const run = async () => {
       try {
-        const sourceRes = await apiFetch(appUrl(`/api/diagrams/${diagramId}`));
-        if (!sourceRes.ok) throw new Error("Source diagram not found");
-        const source = (await sourceRes.json()) as {
-          name: string;
-          code: string;
-          type: string;
-          folderId?: string | null;
-        };
-        const payload: DuplicatePayload = {
-          name: `${source.name} (Copy)`,
-          code: source.code,
-          type: source.type,
-          folderId: source.folderId ?? null,
-        };
+        let payload: DuplicatePayload | null = readDuplicateSnapshot(token);
+        if (!payload) {
+          const sourceRes = await apiFetch(appUrl(`/api/diagrams/${diagramId}`));
+          if (!sourceRes.ok) throw new Error("Source diagram not found");
+          const source = (await sourceRes.json()) as {
+            name: string;
+            code: string;
+            type: string;
+            folderId?: string | null;
+          };
+          payload = {
+            name: `${source.name} (Copy)`,
+            code: source.code,
+            type: source.type,
+            folderId: source.folderId ?? null,
+          };
+        }
 
         const createRes = await apiFetch(appUrl("/api/diagrams"), {
           method: "POST",
@@ -52,14 +56,16 @@ export default function WorkspaceDuplicateDiagramPage() {
         });
         if (!createRes.ok) throw new Error("Failed to duplicate diagram");
         const created = (await createRes.json()) as { id: string };
+        clearDuplicateSnapshot(token);
         router.replace(appUrl(`/workspace/${workspaceId}/editor/${created.id}`));
       } catch {
+        clearDuplicateSnapshot(token);
         setError("Failed to duplicate diagram.");
       }
     };
 
     void run();
-  }, [diagramId, router, workspaceId]);
+  }, [diagramId, router, searchParams, token, workspaceId]);
 
   if (error) {
     return (

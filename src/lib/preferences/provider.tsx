@@ -27,53 +27,54 @@ import {
   type UserPreferences,
 } from "./core";
 
-const CACHE_KEY = "livemaid:preferences";
+const CACHE_KEY_PREFIX = "livemaid:preferences:";
 // Every change is queued here before the debounced PATCH, so a write lost to offline/database-down
 // is replayed on the next load instead of being overwritten by the stored value.
-// shortcut: the outbox is per browser, not per account; a shared browser with a failed write could
-// replay it onto the next signed-in user. Upgrade when shared-browser accounts matter.
-const PENDING_KEY = "livemaid:preferences:pending";
+const PENDING_KEY_PREFIX = "livemaid:preferences:pending:";
 const FLUSH_DELAY_MS = 500;
 
-function readCache(): UserPreferences {
+function readCache(key: string): UserPreferences {
   try {
-    return normalizePreferences(JSON.parse(window.localStorage.getItem(CACHE_KEY) ?? "null"));
+    return normalizePreferences(JSON.parse(window.localStorage.getItem(key) ?? "null"));
   } catch {
     return { ...PREFERENCE_DEFAULTS };
   }
 }
 
-function writeCache(prefs: UserPreferences): void {
+function writeCache(key: string, prefs: UserPreferences): void {
   try {
-    window.localStorage.setItem(CACHE_KEY, JSON.stringify(prefs));
+    window.localStorage.setItem(key, JSON.stringify(prefs));
   } catch {
     // Storage full or disabled: the in-memory state still works for this session.
   }
 }
 
-function readPending(): Partial<UserPreferences> {
+function readPending(key: string): Partial<UserPreferences> {
   try {
-    return sanitizePreferences(JSON.parse(window.localStorage.getItem(PENDING_KEY) ?? "null"));
+    return sanitizePreferences(JSON.parse(window.localStorage.getItem(key) ?? "null"));
   } catch {
     return {};
   }
 }
 
-function writePending(patch: Partial<UserPreferences>): void {
+function writePending(key: string, patch: Partial<UserPreferences>): void {
   try {
-    if (Object.keys(patch).length === 0) window.localStorage.removeItem(PENDING_KEY);
-    else window.localStorage.setItem(PENDING_KEY, JSON.stringify(patch));
+    if (Object.keys(patch).length === 0) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(patch));
   } catch {
     // Ignore, same as the cache.
   }
 }
 
-function acknowledgePending(patch: Partial<UserPreferences>): Partial<UserPreferences> {
-  const pending = readPending();
-  for (const key of Object.keys(patch) as (keyof UserPreferences)[]) {
-    if (pending[key] === patch[key]) delete pending[key];
+function acknowledgePending(
+  key: string,
+  patch: Partial<UserPreferences>,
+): Partial<UserPreferences> {
+  const pending = readPending(key);
+  for (const field of Object.keys(patch) as (keyof UserPreferences)[]) {
+    if (pending[field] === patch[field]) delete pending[field];
   }
-  writePending(pending);
+  writePending(key, pending);
   return pending;
 }
 
@@ -120,9 +121,19 @@ export function usePreferences(): PreferencesContextValue {
   return useContext(PreferencesContext);
 }
 
-export function PreferencesProvider({ children }: { children: ReactNode }) {
+export function PreferencesProvider({
+  children,
+  ownerId,
+}: {
+  children: ReactNode;
+  /**
+   * Account that owns the cached preferences and queued writes. `null` (workspace mode, no session)
+   * means nothing is read, written or fetched, so one browser user's data never reaches another.
+   */
+  ownerId: string | null;
+}) {
   const [prefs, setPrefs] = useState<UserPreferences>(PREFERENCE_DEFAULTS);
-  const [hydrated, setHydrated] = useState(false);
+  const [hydrated, setHydrated] = useState(ownerId === null);
   const { theme, setTheme } = useTheme();
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const serverLoadedRef = useRef(false);
@@ -132,41 +143,47 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   // Keys the user changed in this session. A slower in-flight GET must not roll them back.
   const touchedKeysRef = useRef(new Set<keyof UserPreferences>());
 
+  // Cache and outbox are owner-scoped, so a shared browser never leaks preferences across accounts.
+  const cacheKey = ownerId === null ? null : `${CACHE_KEY_PREFIX}${ownerId}`;
+  const pendingKey = ownerId === null ? null : `${PENDING_KEY_PREFIX}${ownerId}`;
+
   const scheduleFlush = useCallback(async () => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    if (!readyToFlushRef.current || sendingRef.current) return;
+    if (pendingKey === null || !readyToFlushRef.current || sendingRef.current) return;
     sendingRef.current = true;
     try {
-      let patch = readPending();
+      let patch = readPending(pendingKey);
       while (Object.keys(patch).length > 0) {
         if (!(await sendPreferences(patch))) break;
-        patch = acknowledgePending(patch);
+        patch = acknowledgePending(pendingKey, patch);
       }
     } finally {
       sendingRef.current = false;
     }
-  }, []);
+  }, [pendingKey]);
 
   // Cache first: renders saved values immediately and keeps working without a database.
   useEffect(() => {
-    setPrefs(readCache());
+    if (cacheKey === null) return;
+    setPrefs(readCache(cacheKey));
     setHydrated(true);
     return () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       timerRef.current = null;
     };
-  }, []);
+  }, [cacheKey]);
 
   // Mirror every change into the cache (after paint; the request is the durable copy).
   useEffect(() => {
-    if (hydrated) writeCache(prefs);
-  }, [prefs, hydrated]);
+    if (hydrated && cacheKey !== null) writeCache(cacheKey, prefs);
+  }, [prefs, hydrated, cacheKey]);
 
   // Then the stored document, which wins over the cache except for this session's own changes.
   useEffect(() => {
+    if (cacheKey === null || pendingKey === null) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -177,11 +194,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
 
         const server = normalizePreferences(data.preferences);
-        const pending = readPending();
+        const pending = readPending(pendingKey);
         // A fresh account adopts this browser's presentation values (including the theme, which
         // next-themes already persisted under its own key before this feature existed). Consent is
         // never inherited from a previous browser user; only this session's consent edits are seeded.
-        const cached = mergePreferences(readCache(), pending);
+        const cached = mergePreferences(readCache(cacheKey), pending);
         const seed: Partial<UserPreferences> = data.stored
           ? pending
           : {
@@ -196,7 +213,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
                 debugReporting: pending.debugReporting,
               }),
             };
-        writePending(seed);
+        writePending(pendingKey, seed);
 
         // Only a stored account preference may override this device's theme.
         serverLoadedRef.current = data.stored;
@@ -217,7 +234,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [scheduleFlush]);
+  }, [scheduleFlush, cacheKey, pendingKey]);
 
   // Restore the account theme on a device that has none. One frame may flash (accepted trade-off);
   // a write the user just made is never overridden while its request is still queued.
@@ -231,12 +248,13 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     function update<K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) {
       touchedKeysRef.current.add(key);
       setPrefs((previous) => ({ ...previous, [key]: value }));
-      writePending({ ...readPending(), [key]: value });
+      if (pendingKey === null) return;
+      writePending(pendingKey, { ...readPending(pendingKey), [key]: value });
       if (timerRef.current === null) {
         timerRef.current = setTimeout(() => void scheduleFlush(), FLUSH_DELAY_MS);
       }
     },
-    [scheduleFlush],
+    [scheduleFlush, pendingKey],
   );
 
   const reset = useCallback(() => {
@@ -244,11 +262,12 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       touchedKeysRef.current.add(key);
     }
     setPrefs(PREFERENCE_DEFAULTS);
-    writePending(PREFERENCE_DEFAULTS);
+    if (pendingKey === null) return;
+    writePending(pendingKey, PREFERENCE_DEFAULTS);
     if (timerRef.current === null) {
       timerRef.current = setTimeout(() => void scheduleFlush(), FLUSH_DELAY_MS);
     }
-  }, [scheduleFlush]);
+  }, [scheduleFlush, pendingKey]);
 
   return (
     <PreferencesContext.Provider value={{ prefs, hydrated, update, reset }}>

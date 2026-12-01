@@ -12,14 +12,7 @@ vi.mock("@/lib/auth", () => ({
         ? Promise.resolve(handler(req))
         : Promise.resolve(NextResponse.redirect(new URL("http://localhost/login"))),
   ),
-  isAuthEnabled: vi.fn(() =>
-    Promise.resolve(
-      !!process.env.AUTH_SECRET &&
-        !!process.env.AUTH_OIDC_ISSUER &&
-        !!process.env.AUTH_OIDC_CLIENT_ID &&
-        !!process.env.AUTH_OIDC_CLIENT_SECRET,
-    ),
-  ),
+  isAuthEnabled: vi.fn(),
   isMember: vi.fn(() => Promise.resolve(true)),
   isAdmin: vi.fn(() => Promise.resolve(true)),
   isUserActive: vi.fn(() => Promise.resolve(true)),
@@ -27,6 +20,15 @@ vi.mock("@/lib/auth", () => ({
 
 import middleware from "@/proxy";
 import { isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
+
+function authEnabledFromEnv(): boolean {
+  return (
+    !!process.env.AUTH_SECRET &&
+    !!process.env.AUTH_OIDC_ISSUER &&
+    !!process.env.AUTH_OIDC_CLIENT_ID &&
+    !!process.env.AUTH_OIDC_CLIENT_SECRET
+  );
+}
 
 function makeRequest(pathname: string, auth?: Record<string, unknown>): NextRequest {
   const request = new NextRequest(`http://localhost:3434${pathname}`, {
@@ -46,6 +48,10 @@ function enableAuth(): void {
   process.env.AUTH_OIDC_ISSUER = "https://idp.example.com";
   process.env.AUTH_OIDC_CLIENT_ID = "test-client-id";
   process.env.AUTH_OIDC_CLIENT_SECRET = "test-client-secret";
+  // The proxy reads the real appConfig for completeness, so workspace mode must
+  // look fully configured or every request would fail closed with a 503.
+  process.env.WORKSPACES_ENABLED = "true";
+  process.env.MONGODB_URI = "mongodb://localhost/livemaid";
 }
 
 function clearAuthEnv(): void {
@@ -54,11 +60,15 @@ function clearAuthEnv(): void {
   delete process.env.AUTH_OIDC_ISSUER;
   delete process.env.AUTH_OIDC_CLIENT_ID;
   delete process.env.AUTH_OIDC_CLIENT_SECRET;
+  delete process.env.WORKSPACES_ENABLED;
+  delete process.env.MONGODB_URI;
 }
 
 describe("middleware", () => {
   beforeEach(() => {
     clearAuthEnv();
+    vi.mocked(isAuthEnabled).mockReset();
+    vi.mocked(isAuthEnabled).mockImplementation(() => authEnabledFromEnv());
     vi.mocked(isMember).mockResolvedValue(true);
     vi.mocked(isUserActive).mockResolvedValue(true);
   });
@@ -197,10 +207,31 @@ describe("middleware", () => {
     expect(response.headers.get("location")).toBeNull();
   });
 
-  it("bypasses auth when OIDC environment variables are missing", async () => {
+  it("bypasses auth when workspaces are not requested (standalone)", async () => {
     const response = (await middleware(makeRequest("/editor/abc"), {} as never)) as Response;
     expect(response.status).toBe(200);
     expect(response.headers.get("location")).toBeNull();
+  });
+
+  it("fails closed when workspaces are enabled but the configuration is incomplete", async () => {
+    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MONGODB_URI = "mongodb://localhost/livemaid";
+    vi.mocked(isAuthEnabled).mockResolvedValue(true);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const page = (await middleware(makeRequest("/editor/abc"), {} as never)) as Response;
+    expect(page.status).toBe(503);
+    expect(await page.text()).toContain("Database unavailable");
+
+    const api = (await middleware(makeRequest("/api/diagrams"), {} as never)) as Response;
+    expect(api.status).toBe(503);
+
+    // Container probes must still be answerable while the config is broken.
+    const health = (await middleware(makeRequest("/health"), {} as never)) as Response;
+    expect(health.status).toBe(200);
+
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
   });
 
   it("shows an error screen instead of bypassing auth when the auth state cannot be determined", async () => {

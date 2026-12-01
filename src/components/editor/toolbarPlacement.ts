@@ -53,7 +53,7 @@ export function useFlipToolbarBelow(ref: RefObject<HTMLElement | null>) {
   return below;
 }
 
-/** Tailwind placement for a anchored popover: opens away from the node, matching the toolbar side. */
+/** Tailwind placement for an anchored popover: opens away from the node, matching the toolbar side. */
 export function popoverSideClasses(below: boolean) {
   return below ? "top-full mt-2" : "bottom-full mb-2";
 }

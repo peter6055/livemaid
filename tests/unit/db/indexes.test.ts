@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { Db } from "mongodb";
-import { ensureIndexes } from "@/lib/db/indexes";
+import { ensureIndexes, IndexInitializationError } from "@/lib/db/indexes";
 
 type IndexCall = {
   keys: Record<string, 1>;
@@ -30,15 +30,20 @@ function makeDb(failOn?: string) {
   return { db, calls };
 }
 
+const ACTIVE_MEMBERSHIP = {
+  keys: { userId: 1, workspaceId: 1 },
+  options: { unique: true, partialFilterExpression: { status: "active" } },
+};
+
 describe("ensureIndexes", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("creates every index the workspace member queries rely on", async () => {
+  it("creates every index the workspace member queries rely on and resolves true", async () => {
     const { db, calls } = makeDb();
 
-    await ensureIndexes(db);
+    await expect(ensureIndexes(db)).resolves.toBe(true);
 
     expect(calls.users).toEqual([{ keys: { email: 1 }, options: { unique: true } }]);
     expect(calls.memberships).toEqual(
@@ -46,10 +51,7 @@ describe("ensureIndexes", () => {
         { keys: { userId: 1, workspaceId: 1, status: 1 }, options: undefined },
         { keys: { invitedEmail: 1, status: 1 }, options: undefined },
         { keys: { workspaceId: 1, status: 1 }, options: undefined },
-        {
-          keys: { userId: 1, workspaceId: 1 },
-          options: { unique: true, partialFilterExpression: { status: "active" } },
-        },
+        ACTIVE_MEMBERSHIP,
       ]),
     );
     expect(calls.memberships).toHaveLength(4);
@@ -62,22 +64,46 @@ describe("ensureIndexes", () => {
     expect(calls.accounts).toHaveLength(2);
   });
 
-  it("keeps creating the other indexes when one createIndex fails", async () => {
+  it("rejects with IndexInitializationError when the unique email index fails", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { db, calls } = makeDb("users:email");
 
-    await expect(ensureIndexes(db)).resolves.toBeUndefined();
+    const failure = await ensureIndexes(db).catch((reason: unknown) => reason);
+
+    expect(failure).toBeInstanceOf(IndexInitializationError);
+    expect((failure as Error).message).toMatch(/users.*email/);
 
     expect(calls.users).toBeUndefined();
     expect(calls.memberships).toHaveLength(4);
+    expect(calls.memberships).toContainEqual(ACTIVE_MEMBERSHIP);
     expect(calls.accounts).toHaveLength(2);
-    expect(error).toHaveBeenCalledTimes(1);
-    expect(String(error.mock.calls[0][0])).toContain("users");
+    expect(error).toHaveBeenCalled();
   });
 
-  it("does not gate shared database access on pending-invite uniqueness", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { db } = makeDb("memberships:workspaceId,invitedEmail");
-    await expect(ensureIndexes(db)).resolves.toBeUndefined();
+  it("rejects with IndexInitializationError when the unique active membership index fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db, calls } = makeDb("memberships:userId,workspaceId");
+
+    await expect(ensureIndexes(db)).rejects.toThrow(/memberships/);
+
+    expect(calls.users).toEqual([{ keys: { email: 1 }, options: { unique: true } }]);
+    expect(calls.memberships).toHaveLength(3);
+    expect(calls.memberships).not.toContainEqual(ACTIVE_MEMBERSHIP);
+    expect(calls.accounts).toHaveLength(2);
+    expect(error).toHaveBeenCalled();
+  });
+
+  it("resolves false and logs when only an optional index fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db, calls } = makeDb("memberships:invitedEmail,status");
+
+    await expect(ensureIndexes(db)).resolves.toBe(false);
+
+    expect(calls.users).toEqual([{ keys: { email: 1 }, options: { unique: true } }]);
+    expect(calls.memberships).toHaveLength(3);
+    expect(calls.memberships).toContainEqual(ACTIVE_MEMBERSHIP);
+    expect(calls.accounts).toHaveLength(2);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(String(error.mock.calls[0][0])).toContain("memberships");
   });
 });

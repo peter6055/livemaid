@@ -233,6 +233,23 @@ describe("moveFlowchartSubgraph", () => {
     expect(moveFlowchartSubgraph(top, "src", null)).toBe(top);
   });
 
+  it("returns unchanged code when linkStyle indices cannot be remapped onto the moved edges", () => {
+    // Moving src before dest reorders the edges, and `linkStyle 3` addresses an edge the
+    // extractor cannot index, so the remap would drop it: the move is rejected outright.
+    const code = `flowchart TD
+    subgraph src
+        A --> B
+    end
+    subgraph dest
+        C --> D
+    end
+    X --> Y & Z
+    linkStyle 0 stroke:#0f0
+    linkStyle 3 stroke:#00f`;
+
+    expect(moveFlowchartSubgraph(code, "src", "dest")).toBe(code);
+  });
+
   it("returns unchanged code for empty ids", () => {
     const code = `flowchart TD
     subgraph src

@@ -50,10 +50,12 @@ content, so it is validated against the loaded folder tree on hydrate and falls 
 
 ## Client synchronization
 
-1. localStorage (`livemaid:preferences`) is read first so the UI paints saved values immediately and
-   keeps working offline or without a database.
+1. localStorage (`livemaid:preferences:<ownerId>`, where the owner is the session user id or `local`
+   in standalone mode) is read first so the UI paints saved values only for the current account and
+   keeps working offline or without a database. With no session in workspace mode there is no owner,
+   so nothing is read or written.
 2. `GET /api/preferences` then overrides the cache, except for writes still queued in the outbox.
-3. A change writes the cache, queues itself in `livemaid:preferences:pending`, and debounces a
+3. A change writes the cache, queues itself in `livemaid:preferences:pending:<ownerId>`, and debounces a
    `PATCH` (500 ms). Initial seeding and later writes share one serialized sender after the initial
    GET settles. Acknowledgements remove only sent values that still match the outbox; newer edits
    remain queued. A failed request stays queued and is replayed on the next load.

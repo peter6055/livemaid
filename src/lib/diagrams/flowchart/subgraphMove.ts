@@ -71,15 +71,13 @@ export function moveFlowchartSubgraph(
   const eol = code.includes("\r\n") ? "\r\n" : "\n";
   const lines = code.split(eol);
 
-  // Rebuild remaps positional linkStyle indices onto the moved edges, but it deletes any
-  // directive its edge extractor cannot index (zero-edge docs, `A --> B & C` counts one edge).
-  // shortcut: fall back to the raw move when a directive would drop; those docs keep stale
-  // indices — upgrade by fixing edge extraction in utils.ts.
+  // Rebuild remaps positional linkStyle indices onto the moved edges; if it drops any directive
+  // its edge extractor cannot index, the move is rejected rather than left with stale indices.
   const done = (moved: string): string => {
     if (moved === code) return moved;
     const rebuilt = rebuildLinkStyles(code, moved);
     const styles = (s: string) => (s.match(/linkStyle/g) ?? []).length;
-    return styles(rebuilt) < styles(moved) ? moved : rebuilt;
+    return styles(rebuilt) < styles(moved) ? code : rebuilt;
   };
 
   const dragStart = findFlowchartSubgraphLine(code, draggedId);

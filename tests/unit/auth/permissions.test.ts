@@ -115,6 +115,13 @@ describe("permissions", () => {
     expect(result).toBeNull();
   });
 
+  it("returns null for malformed ids instead of throwing", async () => {
+    const validId = new ObjectId().toString();
+    await expect(getMembership("not-an-id", validId)).resolves.toBeNull();
+    await expect(getMembership(validId, "short")).resolves.toBeNull();
+    await expect(getMembership("", validId)).resolves.toBeNull();
+  });
+
   it("isAdmin returns true for admins and false for members", async () => {
     const admin = await seedMembership("admin", "active");
     const member = await seedMembership("member", "active");
@@ -157,6 +164,10 @@ describe("permissions", () => {
     expect(await isUserActive(active.toString())).toBe(true);
     expect(await isUserActive(disabled.toString())).toBe(false);
     expect(await isUserActive(new ObjectId().toString())).toBe(false);
+  });
+
+  it("isUserActive returns false for a malformed id instead of throwing", async () => {
+    await expect(isUserActive("nope")).resolves.toBe(false);
   });
 
   it("requireAdmin throws AuthorizationError for non-admins", async () => {

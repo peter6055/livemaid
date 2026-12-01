@@ -27,9 +27,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const session = await getRequiredSession();
     await requireAdmin(session.user.id, workspaceId);
 
-    const body = await request.json();
-    const email = typeof body.email === "string" ? body.email.trim() : "";
-    const role = body.role === "admin" ? "admin" : "member";
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
+
+    const payload = body as Record<string, unknown>;
+    const email = typeof payload.email === "string" ? payload.email.trim() : "";
+    const role = payload.role === "admin" ? "admin" : "member";
 
     if (!email) {
       return NextResponse.json({ error: "Email is required" }, { status: 400 });

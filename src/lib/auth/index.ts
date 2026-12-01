@@ -7,7 +7,7 @@ import { createAuthConfig } from "./config";
 export const { handlers, auth, signOut } = NextAuth(() => createAuthConfig());
 
 export { type Session } from "./config";
-export { isAuthEnabled } from "./appConfig";
+export { isAuthConfigurationComplete, isAuthEnabled, workspacesRequested } from "./appConfig";
 export {
   AuthorizationError,
   isMember,

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextFetchEvent, NextRequest } from "next/server";
 import type { NextAuthRequest } from "next-auth";
 import { auth, isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
+import { isAuthConfigurationComplete } from "@/lib/auth/appConfig";
 import { isDemoMode } from "@/lib/env";
 import { appUrl } from "@/lib/api/url";
 
@@ -144,6 +145,18 @@ export default async function proxy(
 
   if (!authEnabled) {
     return NextResponse.next();
+  }
+
+  // Workspaces were requested but Mongo/OIDC are missing. Serve nothing except the
+  // health probe, so container liveness checks still work.
+  if (!isAuthConfigurationComplete()) {
+    if (pathname === "/health" || pathname.startsWith("/health/")) {
+      return NextResponse.next();
+    }
+    console.error(
+      "Workspace configuration is incomplete (MONGODB_URI and AUTH_OIDC_* are required); refusing to serve requests.",
+    );
+    return authStateUnavailableResponse();
   }
 
   if (isPublicPath(pathname)) {

@@ -21,11 +21,23 @@ export async function getMongoClient(): Promise<MongoClient> {
     serverSelectionTimeoutMS: 5000,
   });
 
-  // Attempted once per process so the first query already hits indexed collections.
-  globalForMongo.__livemaidMongoIndexes ??= ensureIndexes(
-    globalForMongo.__livemaidMongoClient.db(),
-  );
-  await globalForMongo.__livemaidMongoIndexes;
+  // Only a fully successful initialization is cached: an incomplete attempt (optional
+  // index failed) or a Mongo outage is retried on the next call, and a failed attempt
+  // fails the current request rather than serving it without its integrity constraints.
+  let attempt = globalForMongo.__livemaidMongoIndexes;
+  if (!attempt) {
+    attempt = ensureIndexes(globalForMongo.__livemaidMongoClient.db()).then(
+      (complete) => {
+        if (!complete) globalForMongo.__livemaidMongoIndexes = undefined;
+      },
+      (error: unknown) => {
+        globalForMongo.__livemaidMongoIndexes = undefined;
+        throw error;
+      },
+    );
+    globalForMongo.__livemaidMongoIndexes = attempt;
+  }
+  await attempt;
 
   return globalForMongo.__livemaidMongoClient;
 }

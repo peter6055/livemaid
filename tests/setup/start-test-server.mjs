@@ -26,8 +26,9 @@ async function main() {
         AUTH_OIDC_ISSUER: "",
         AUTH_OIDC_CLIENT_ID: "",
         AUTH_OIDC_CLIENT_SECRET: "",
-        // Never let a local `.env` point the test server at the real database.
-        MONGODB_URI: process.env.MONGODB_URI || "mongodb://localhost:27017/livemaid_test",
+        // Force the test database: a shell configured for the real one must never
+        // receive preference writes from tests.
+        MONGODB_URI: "mongodb://localhost:27017/livemaid_test",
         NEXT_TEST_DIST_DIR: distDir,
         LIVEMAID_DATA_DIR: dataDir,
       },

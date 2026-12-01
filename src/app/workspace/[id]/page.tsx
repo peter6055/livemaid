@@ -18,11 +18,6 @@ export default async function WorkspaceDashboardPage({
 
   const authEnabled = await isAuthEnabled();
   const session = authEnabled ? await auth() : null;
-  const userWorkspaceId = session?.user?.workspaceId;
-
-  // Workspace-membership enforcement will be added in Task #51. For now, render for the
-  // requested workspace id even if it does not match the user's own workspace.
-  void userWorkspaceId;
 
   return (
     <Dashboard

@@ -1,8 +1,10 @@
 import { isAuthEnabled } from "@/lib/auth";
+import { appUrl } from "@/lib/api/url";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AlertCircle } from "lucide-react";
 import { SignInButton } from "./SignInButton";
 import { connection } from "next/server";
+import { redirect } from "next/navigation";
 
 export default async function LoginPage({
   searchParams,
@@ -10,7 +12,8 @@ export default async function LoginPage({
   searchParams: Promise<{ error?: string | string[]; reason?: string | string[] }>;
 }) {
   await connection();
-  const authEnabled = await isAuthEnabled();
+  // Standalone and demo modes have no sign-in; /login only exists for workspace mode.
+  if (!(await isAuthEnabled())) redirect(appUrl("/"));
   const { error, reason } = await searchParams;
   const accessDenied = error === "AccessDenied";
   const sessionExpired = reason === "expired";
@@ -103,17 +106,7 @@ export default async function LoginPage({
               </div>
             )}
 
-            {authEnabled ? (
-              <SignInButton />
-            ) : (
-              <div className="flex items-start gap-3 rounded-xl border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <p>
-                  SSO is not configured. Set WORKSPACES_ENABLED, MONGODB_URI, and AUTH_OIDC_* in the
-                  environment.
-                </p>
-              </div>
-            )}
+            <SignInButton />
           </div>
         </section>
       </main>

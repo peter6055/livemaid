@@ -52,7 +52,7 @@ test.describe("dashboard preference synchronization", () => {
         await page.addInitScript(
           (folder) => {
             localStorage.setItem(
-              "livemaid:preferences",
+              "livemaid:preferences:local",
               JSON.stringify({ currentFolderId: folder }),
             );
           },

@@ -16,7 +16,7 @@ Active when `WORKSPACES_ENABLED` is unset/false, `MONGODB_URI` is missing, or an
 
 Behavior:
 
-- No login required.
+- No login required; visiting `/login` redirects to the dashboard.
 - All diagrams/folders in `data/` are globally visible and editable.
 - Per-user preferences are stored in MongoDB under the fixed `local` owner; `MONGODB_URI` is required for them (see [`preferences.md`](./preferences.md)).
 - New diagrams and folders are created without a `workspaceId`.

@@ -33,7 +33,7 @@ LiveMaid is containerized and available on the GitHub Container Registry. Since 
 
 Your diagrams will be saved permanently in the `./data` folder on your server!
 
-The container runs as the unprivileged `nextjs` user (UID 1001), so the mounted folder must be writable by that UID — for example `sudo chown -R 1001:1001 ./data` before the first start.
+The container runs as the unprivileged `nextjs` user (UID 1001), so the mounted folder must be writable by that UID — for example `sudo chown -R 1001:1001 ./data` before the first start. Workspace mode writes the generated auth secret into `data/.livemaid/`, so that mount must stay writable; standalone mode never writes secrets there.
 
 ## Self-contained stack with MongoDB
 

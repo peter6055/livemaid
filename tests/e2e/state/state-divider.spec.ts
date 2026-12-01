@@ -47,7 +47,7 @@ test("composite toolbar adds a concurrency divider", async ({ page, request }) =
       .poll(async () => (await (await request.get(`/api/diagrams/${id}`)).json()).code, {
         timeout: 10000,
       })
-      .toContain("--");
+      .toMatch(/^\s*--\s*$/m);
   } finally {
     await request.delete(`/api/diagrams/${id}`);
   }

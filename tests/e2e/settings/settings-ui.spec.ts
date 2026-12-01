@@ -167,7 +167,12 @@ test("changes theme segments and persists telemetry switches", async ({ page }) 
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const raw = JSON.parse(localStorage.getItem("livemaid:preferences") || "{}");
+        const key = Object.keys(localStorage).find(
+          (name) =>
+            name.startsWith("livemaid:preferences:") &&
+            !name.startsWith("livemaid:preferences:pending:"),
+        );
+        const raw = JSON.parse((key && localStorage.getItem(key)) || "{}");
         return { usageAnalytics: raw.usageAnalytics, debugReporting: raw.debugReporting };
       }),
     )

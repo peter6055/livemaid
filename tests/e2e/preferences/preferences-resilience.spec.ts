@@ -53,7 +53,7 @@ test.describe("preferences resilience", () => {
       await page.getByText("Dark", { exact: true }).click();
       await expect(page.locator("html")).toHaveClass(/dark/);
       const cached = await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("livemaid:preferences") || "{}"),
+        JSON.parse(localStorage.getItem("livemaid:preferences:local") || "{}"),
       );
       expect(cached.theme).toBe("dark");
       await page.screenshot({ path: info.outputPath("offline-preferences.png") });

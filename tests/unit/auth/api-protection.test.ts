@@ -6,6 +6,12 @@ vi.mock("@/lib/env", () => ({
   isDemoMode: vi.fn(() => false),
 }));
 
+// The routes fail closed with a 503 when a real auth config is absent; these specs exercise the
+// authorized paths with a mocked session, so report the configuration as complete.
+vi.mock("@/lib/auth/appConfig", () => ({
+  isAuthConfigurationComplete: vi.fn(() => true),
+}));
+
 vi.mock("@/lib/auth", () => ({
   auth: vi.fn(),
   isAuthEnabled: vi.fn(() => Promise.resolve(true)),
@@ -645,6 +651,38 @@ describe("API route protection and workspace scoping", () => {
       expect(mockedAuth.writeAuditLog).toHaveBeenCalledWith(
         expect.objectContaining({ action: "membership.invite", workspaceId: "ws-1" }),
       );
+    });
+
+    it("rejects malformed JSON with a 400 instead of a 500", async () => {
+      mockedAuth.auth.mockResolvedValue(makeSession("ws-1"));
+      mockedAuth.requireAdmin.mockResolvedValue(undefined);
+
+      const res = await inviteMemberRoute(
+        new Request("http://localhost/api/workspace/ws-1/members", {
+          method: "POST",
+          body: "{not json",
+        }),
+        { params: Promise.resolve({ id: "ws-1" }) },
+      );
+
+      expect(res.status).toBe(400);
+      expect(mockedAuth.inviteMember).not.toHaveBeenCalled();
+    });
+
+    it("rejects a JSON null body with a 400 instead of a 500", async () => {
+      mockedAuth.auth.mockResolvedValue(makeSession("ws-1"));
+      mockedAuth.requireAdmin.mockResolvedValue(undefined);
+
+      const res = await inviteMemberRoute(
+        new Request("http://localhost/api/workspace/ws-1/members", {
+          method: "POST",
+          body: "null",
+        }),
+        { params: Promise.resolve({ id: "ws-1" }) },
+      );
+
+      expect(res.status).toBe(400);
+      expect(mockedAuth.inviteMember).not.toHaveBeenCalled();
     });
 
     it("allows admins to change roles and writes an audit log", async () => {

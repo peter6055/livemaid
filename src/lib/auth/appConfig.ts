@@ -18,12 +18,18 @@ export function areOidcCredentialsConfigured(): boolean {
   );
 }
 
+// Demo mode is read-only and never uses the user layer.
+export function workspacesRequested(): boolean {
+  return !isDemoMode() && envTruthy(process.env.WORKSPACES_ENABLED);
+}
+
+export function isAuthConfigurationComplete(): boolean {
+  return mongoUriConfigured() && areOidcCredentialsConfigured();
+}
+
+// Enabling workspaces opts into auth even when Mongo/OIDC are missing: every
+// caller then requires a session, so a partial config fails closed instead of
+// serving the on-disk data anonymously.
 export function isAuthEnabled(): boolean {
-  // Demo mode is read-only and never uses the user layer.
-  if (isDemoMode()) return false;
-  return (
-    envTruthy(process.env.WORKSPACES_ENABLED) &&
-    mongoUriConfigured() &&
-    areOidcCredentialsConfigured()
-  );
+  return workspacesRequested();
 }

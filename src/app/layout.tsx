@@ -15,8 +15,10 @@ const geistMono = Geist_Mono({
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { PreferencesProvider } from "@/lib/preferences/provider";
+import { LOCAL_PREFERENCE_OWNER } from "@/lib/preferences/store";
 import { TelemetryProvider } from "@/lib/telemetry/telemetryProvider";
 import { getTelemetryConfig } from "@/lib/telemetry/config";
+import { auth, isAuthEnabled } from "@/lib/auth";
 import { connection } from "next/server";
 
 export const metadata: Metadata = {
@@ -35,6 +37,16 @@ export default async function RootLayout({
   await connection();
   const appBase = (process.env.BASE_URL ?? "").replace(/\/$/, "");
   const appBaseScript = `window.__APP_BASE__=${JSON.stringify(appBase).replace(/</g, "\\u003c")}`;
+  // The preference cache and outbox are keyed by owner: the signed-in user, or the single implicit
+  // standalone user. No session in workspace mode means no owner, so nothing is read or written.
+  const authEnabled = isAuthEnabled();
+  let ownerId: string | null;
+  if (authEnabled) {
+    const session = await auth().catch(() => null);
+    ownerId = session?.user?.id ?? null;
+  } else {
+    ownerId = LOCAL_PREFERENCE_OWNER;
+  }
 
   return (
     <html
@@ -51,7 +63,7 @@ export default async function RootLayout({
           disableTransitionOnChange
         >
           {/* Preferences load before telemetry: consent flags gate every telemetry call. */}
-          <PreferencesProvider>
+          <PreferencesProvider key={ownerId ?? "anonymous"} ownerId={ownerId}>
             <TelemetryProvider config={getTelemetryConfig()}>
               {children}
               <Toaster />

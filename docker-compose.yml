@@ -23,7 +23,13 @@ services:
       - AUTH_SECRET=${AUTH_SECRET:-}
       - AUDIT_IP_PEPPER=${AUDIT_IP_PEPPER:-}
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      # BASE_URL may carry a reverse-proxy prefix (Next.js basePath), so derive the
+      # health path from it while still talking to the container's own port.
+      test:
+        [
+          "CMD-SHELL",
+          'wget -qO- "http://127.0.0.1:3000$$(printf ''%s'' "$$BASE_URL" | sed -E ''s#^[a-zA-Z]+://[^/]+##'')/health"',
+        ]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -1,31 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { Session } from "@/lib/auth";
-
-// These helpers mirror the redirect decision logic in the workspace-scoped route
-// pages (src/app/page.tsx and src/app/editor/[id]/page.tsx). They are duplicated
-// here so the unit tests can run without importing Next.js server-only modules.
-
-function getHomeRedirect(
-  session: Session | null,
-  isDemo: boolean,
-  authEnabled: boolean,
-): string | null {
-  if (isDemo || !authEnabled) return null;
-  if (session?.user?.workspaceId) return `/workspace/${session.user.workspaceId}`;
-  return null;
-}
-
-function getEditorRedirect(
-  session: Session | null,
-  isDemo: boolean,
-  authEnabled: boolean,
-  diagramId: string,
-): string | null {
-  if (isDemo || !authEnabled) return null;
-  if (session?.user?.workspaceId)
-    return `/workspace/${session.user.workspaceId}/editor/${diagramId}`;
-  return null;
-}
+import { getHomeRedirect, getEditorRedirect } from "@/lib/auth/redirects";
 
 function makeSession(workspaceId?: string): Session {
   return {
@@ -56,8 +31,12 @@ describe("workspace route redirects", () => {
       expect(getHomeRedirect(session, false, false)).toBeNull();
     });
 
-    it("does not redirect when there is no session", () => {
-      expect(getHomeRedirect(null, false, true)).toBeNull();
+    it("redirects to login when there is no session", () => {
+      expect(getHomeRedirect(null, false, true)).toBe("/login");
+    });
+
+    it("redirects to login when the session has no user id", () => {
+      expect(getHomeRedirect({ user: {}, expires: "" } as Session, false, true)).toBe("/login");
     });
 
     it("does not redirect when the session lacks a workspace id", () => {

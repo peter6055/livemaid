@@ -11,10 +11,15 @@ export class AuthorizationError extends Error {
   }
 }
 
+// Ids come from URLs and query strings, so validate before ObjectId: anything
+// that is not plain 24-hex is absent data, not a server error.
+const OBJECT_ID_HEX = /^[0-9a-fA-F]{24}$/;
+
 export async function getMembership(
   userId: string,
   workspaceId: string,
 ): Promise<DbMembership | null> {
+  if (!OBJECT_ID_HEX.test(userId) || !OBJECT_ID_HEX.test(workspaceId)) return null;
   const memberships = await getMembershipsCollection();
   return memberships.findOne({
     userId: new ObjectId(userId),
@@ -24,6 +29,7 @@ export async function getMembership(
 }
 
 export async function isUserActive(userId: string): Promise<boolean> {
+  if (!OBJECT_ID_HEX.test(userId)) return false;
   const users = await getUsersCollection();
   const user = await users.findOne({ _id: new ObjectId(userId) });
   return !!user && user.active !== false;
