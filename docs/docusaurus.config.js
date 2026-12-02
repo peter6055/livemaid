@@ -49,6 +49,20 @@ const config = {
     locales: ["en"],
   },
 
+  themes: [
+    [
+      "@easyops-cn/docusaurus-search-local",
+      {
+        hashed: true,
+        language: ["en"],
+        docsRouteBasePath: "/",
+        indexBlog: false,
+        highlightSearchTermsOnTargetPage: true,
+        explicitSearchResultPath: true,
+      },
+    ],
+  ],
+
   presets: [
     [
       "classic",
@@ -72,25 +86,20 @@ const config = {
     ({
       docs: {
         sidebar: {
-          hideable: true,
+          hideable: false,
         },
       },
       colorMode: {
-        respectPrefersColorScheme: true,
+        respectPrefersColorScheme: false,
       },
       navbar: {
         title: "LiveMaid Docs",
+        hideOnScroll: true,
         logo: {
           alt: "LiveMaid logo",
           src: "img/icon.svg",
         },
         items: [
-          {
-            type: "docSidebar",
-            sidebarId: "docsSidebar",
-            position: "left",
-            label: "Docs",
-          },
           {
             href: "https://github.com/peter6055/livemaid",
             label: "GitHub",
