@@ -1,5 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { getTelemetry } from "@/lib/telemetry";
+import { appUrl } from "@/lib/api/url";
+import { apiFetch } from "@/lib/api/client";
 import { DiagramDocument } from "@/lib/api/storage";
 import { toast } from "sonner";
 import mermaid from "mermaid";
@@ -195,7 +197,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     const fetchDoc = async () => {
       try {
         const startTime = Date.now();
-        const res = await fetch(`/api/diagrams/${documentId}`);
+        const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`));
         if (res.ok) {
           const data = await res.json();
           setDoc(data);
@@ -275,7 +277,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         // server moved on — e.g. the user edited offline and reconnected within the debounce
         // window, or another tab saved — so surface a conflict instead of silently clobbering
         // the concurrent change.
-        const res = await fetch(`/api/diagrams/${documentId}`, {
+        const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ code: newCode, expectedCode: baseCodeRef.current }),
@@ -376,7 +378,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     try {
       // Conditional PUT: the server rejects with 409 + its current doc when the base this
       // edit was built on no longer matches — a single atomic check, no GET→PUT race window.
-      const putRes = await fetch(`/api/diagrams/${documentId}`, {
+      const putRes = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: edit.pendingCode, expectedCode: edit.baseCode }),
@@ -476,7 +478,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         // Conditional on the server version the user just reviewed and chose to override: if
         // yet another save landed in the meantime, re-surface the conflict with the fresher
         // server copy instead of silently overwriting it.
-        const res = await fetch(`/api/diagrams/${documentId}`, {
+        const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ code: conflict.pendingCode, expectedCode: conflict.serverCode }),
@@ -532,11 +534,25 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   };
 }
 
+// Mermaid emits `xlink:href` for `click` links but does not always declare the namespace on the
+// root <svg>. Parsing that string as XML (below) then fails with "Namespace prefix xlink for href
+// on a is not defined" and the whole diagram is replaced by the parser error. Declare it when
+// missing before any XML parse.
+export function ensureSvgXlinkNamespace(svgString: string): string {
+  if (!svgString.includes("xlink:") || !svgString.includes("<svg")) return svgString;
+  return svgString.replace(/<svg\b([^>]*)>/, (match, attrs: string) =>
+    /xmlns:xlink\s*=/.test(attrs)
+      ? match
+      : `<svg xmlns:xlink="http://www.w3.org/1999/xlink"${attrs}>`,
+  );
+}
+
 export function addInteractionHelpersToSvg(svgString: string): string {
   if (typeof window === "undefined") return svgString;
   try {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(svgString, "image/svg+xml");
+    const doc = parser.parseFromString(ensureSvgXlinkNamespace(svgString), "image/svg+xml");
+    if (doc.querySelector("parsererror")) return svgString;
 
     // Mermaid flowchart labels are often rendered in foreignObject HTML blocks.
     // In some browsers those inner HTML clicks do not bubble reliably to outer SVG

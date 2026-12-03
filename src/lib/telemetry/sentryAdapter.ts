@@ -10,6 +10,9 @@ interface SentryAdapterOptions {
 
 let sentryInitialized = false;
 let replay: ReturnType<typeof Sentry.replayIntegration> | null = null;
+// Error capture is a debug-tier consent; the global handlers must honour it too. They exist so an
+// uncaught error outside the Telemetry API is still reported — but only while consent is on.
+let debugReportingEnabled = false;
 
 export function createSentryAdapter(options: SentryAdapterOptions): TelemetryAdapter {
   if (!sentryInitialized) {
@@ -60,12 +63,14 @@ export function createSentryAdapter(options: SentryAdapterOptions): TelemetryAda
     });
 
     window.onerror = (_message, _source, _lineno, _colno, error) => {
+      if (!debugReportingEnabled) return;
       Sentry.captureException(error || new Error(String(_message)), {
         tags: { source: "window.onerror" },
       });
     };
 
     window.onunhandledrejection = (event) => {
+      if (!debugReportingEnabled) return;
       Sentry.captureException(event.reason, {
         tags: { source: "unhandledrejection" },
       });
@@ -115,6 +120,7 @@ export function createSentryAdapter(options: SentryAdapterOptions): TelemetryAda
     },
 
     setDebugReporting(enabled: boolean) {
+      debugReportingEnabled = enabled;
       if (replay) {
         if (enabled) {
           replay.start();

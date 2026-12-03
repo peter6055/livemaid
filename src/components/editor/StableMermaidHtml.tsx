@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
+import { ensureSvgXlinkNamespace } from "@/hooks/useEditorState";
 
 /**
  * Renders Mermaid SVG HTML without React re-applying innerHTML on unrelated parent
@@ -67,7 +68,7 @@ export function StableMermaidHtml({ html, className }: { html: string; className
     if (!el) return;
     if (lastHtmlRef.current === html) return;
     lastHtmlRef.current = html;
-    el.innerHTML = html;
+    el.innerHTML = ensureSvgXlinkNamespace(html);
     addTitleHitTargets(el);
   }, [html]);
 

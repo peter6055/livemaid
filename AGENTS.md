@@ -14,11 +14,11 @@ COMMAND 2>&1 | head -c 4000
 
 Before implementing ANY features or modifying the editor logic, you MUST read the following core documentation files in the `reference/` directory:
 
-1. `reference/FEATURES_AND_TRUTHS.md`: Compact mandatory entrypoint. It tells you which deeper docs are relevant for the subsystem you are touching. Do not proceed until you have followed its reading map. Update it only when global invariants, support boundaries, or the reading rules change.
-2. `reference/ARCHITECTURE.md`: High-level system architecture overview.
-3. `reference/DESIGN.md`: UI/UX design specifications and aesthetic guidelines.
+1. `reference/features/reading-map.md`: Compact mandatory entrypoint. It tells you which deeper docs are relevant for the subsystem you are touching. Do not proceed until you have followed its reading map. Update it only when global invariants, support boundaries, or the reading rules change.
+2. `reference/architecture/overview.md`: High-level system architecture overview.
+3. `reference/standards/design.md`: UI/UX design specifications and aesthetic guidelines.
 
-If your change is subsystem-specific, you MUST also read the relevant deep-dive document linked from `reference/FEATURES_AND_TRUTHS.md` before implementing.
+If your change is subsystem-specific, you MUST also read the relevant deep-dive document linked from `reference/features/reading-map.md` before implementing.
 
 > **RULE:** ALL future reference documentation intended for AI agents or developers MUST be placed inside the `reference/` folder. Do not place documentation at the root level to keep the repository clean.
 
@@ -40,7 +40,7 @@ If your change is subsystem-specific, you MUST also read the relevant deep-dive 
 
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
@@ -65,6 +65,7 @@ Before planning or implementing any Mermaid diagram logic (parsers, rendering, f
 
 When implementing UI features, rendering logic, or complex client-side changes, you MUST follow this robust operational loop:
 
+0. **Know the layout**: unit specs live in `tests/unit/<domain>/`, E2E specs in `tests/e2e/<domain>/`, and test infrastructure in `tests/setup/`. Put new specs in the domain folder that matches the subsystem — see [`reference/standards/testing.md`](reference/standards/testing.md). Never commit a bug-specific test (issue number, `*-fix`, "regression" in the name): write it, prove the fix with it, delete it, and commit only the general behavioural version.
 1. **Implement**: Write the code and implement the changes.
 2. **Execute Interactive Testing (Browser)**: Use the best available browser automation tooling in the current runtime to perform the exact user flow for the feature. Prefer project Playwright (`npx playwright test` or a standalone script against `npm run test:dev`); use the in-app Browser tooling only for quick recon. If the in-app Browser MCP hangs or times out, switch to Playwright immediately — see [`reference/standards/browser-mcp.md`](reference/standards/browser-mcp.md).
 3. **Capture Comprehensive Visuals**: Capture screenshots at each meaningful verification checkpoint so the interaction flow has a visual record.
@@ -83,13 +84,13 @@ When implementing UI features, rendering logic, or complex client-side changes, 
 - **User's server** (port **3434**): runs via `npm run dev`. Never touch this.
 - **Agent's test server** (random free port): runs via `npm run test:dev`. Agent starts/stops ONLY this.
 
-Both `npm run dev` and `npm run test:dev` now automatically kill any existing process on their respective port before starting, so stale servers are cleaned up automatically.
+`npm run dev` kills any existing process on port 3434 before starting. `npm run test:dev` instead picks a random free port, so it never collides with a running server.
 
 **CRITICAL**: Never kill or interact with the user's server (port 3434, tmux session `livemaid`). The agent uses a separate port and tmux session (`livemaid-test`).
 
 ## Random Port Test Server
 
-`npm run test:dev` picks a random port in the **20000–30000** range (`Math.random()`) and starts `next dev` on it. The port is checked for availability first and re-rolled on collision (up to 20 attempts), so multiple agents running their own test server concurrently don't collide. Each test server also uses a unique temporary `distDir` so multiple agents can run their own test server against the same project directory without Next.js detecting a conflict. The port is printed in the console output:
+`npm run test:dev` picks a random port in the **20000–30000** range (`Math.random()`) and starts `next dev` on it. The port is checked for availability first and re-rolled on collision (up to 20 attempts), so multiple agents running their own test server concurrently don't collide. Each test server also uses a unique temporary `distDir` (under `tmp/`) and an isolated `LIVEMAID_DATA_DIR`, so multiple agents can run their own test server against the same project directory without Next.js lock conflicts or writing seeded diagrams into the repo's real `data/`. The port is printed in the console output:
 
 ```
 Starting test dev server on http://localhost:<port>
@@ -156,7 +157,7 @@ if ! curl -s -o /dev/null --max-time 2 "http://localhost:${PORT}" 2>/dev/null; t
 fi
 ```
 
-- When running Playwright, use the `playwright-global-setup.mjs` script which automatically picks a random 20000–30000 port, starts the dev server with a unique `distDir`, and sets `PLAYWRIGHT_BASE_URL`.
+- When running Playwright, use the `tests/setup/playwright-global-setup.mjs` script which automatically picks a random 20000–30000 port, starts the dev server with a unique `distDir` and isolated data dir, and sets `PLAYWRIGHT_BASE_URL`. The auth suite (`npm run test:e2e:auth`) uses `tests/setup/playwright-auth-global-setup.mjs`, which also requires `MONGODB_URI` pointing at a database whose name ends in `_e2e_auth` (it drops those collections first).
 - Multiple agents can therefore run `npm run test:dev` / Playwright concurrently without port or Next.js project-lock conflicts.
 - When done testing, kill ONLY the agent's server: `tmux kill-session -t livemaid-test`.
 - Never run `pkill -f "next dev"` — it would kill the user's server too.
@@ -167,7 +168,7 @@ fi
 
 # How to Write a Verification Plan (Testplan)
 
-When an agent is asked to write a verification plan, they MUST format it properly as described in `reference/HOW_TO_WRITE_VERIFICATION_PLAN.md`.
+When an agent is asked to write a verification plan, they MUST format it properly as described in `reference/plans/verification-plan.md`.
 Do not duplicate the template inline in this file; follow the dedicated reference doc.
 
 <!-- END:verification-planning-rules -->
@@ -176,7 +177,7 @@ Do not duplicate the template inline in this file; follow the dedicated referenc
 
 # How to Write a Regression Plan
 
-When an agent writes a verification plan for a new feature, they MUST also include a Regression Testplan section formatted as described in `reference/HOW_TO_WRITE_REGRESSION_PLAN.md`.
+When an agent writes a verification plan for a new feature, they MUST also include a Regression Testplan section formatted as described in `reference/plans/regression-plan.md`.
 The regression plan identifies which existing features are at risk of breaking due to the new code, and provides BDD scenarios to verify they remain intact.
 
 <!-- END:regression-planning-rules -->

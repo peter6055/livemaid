@@ -757,6 +757,7 @@ export function EditorCanvas({
           el.closest?.(".seq-msg-reorder-handle") ||
           el.closest?.(".timeline-reorder-handle") ||
           el.closest?.("[data-flowchart-shape-picker]") ||
+          el.closest?.("[data-canvas-toolbar]") ||
           el.closest?.('[data-slot^="dropdown-menu"]'),
         );
       });
@@ -1258,7 +1259,6 @@ export function EditorCanvas({
     setClassConnect,
     setClassConnectMenu,
     onLinkNoteToClass,
-    onAddClassRelationship,
   });
 
   return (

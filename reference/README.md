@@ -28,6 +28,7 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 | [`editor/canvas-highlighting.md`](./features/editor/canvas-highlighting.md)         | Canvas-to-Monaco highlight              |
 | [`editor/demo-chrome.md`](./features/editor/demo-chrome.md)                         | Demo mode, header chrome                |
 | [`diagrams/overview.md`](./features/diagrams/overview.md)                           | All diagram plugins                     |
+| [`diagrams/shared-rules.md`](./features/diagrams/shared-rules.md)                   | Shared plugin rules                     |
 | [`diagrams/class.md`](./features/diagrams/class.md)                                 | Class diagram                           |
 | [`diagrams/er.md`](./features/diagrams/er.md)                                       | ER diagram                              |
 | [`diagrams/state.md`](./features/diagrams/state.md)                                 | State diagram                           |
@@ -38,10 +39,13 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 | --------------------------------------------------------------------------------- | ------------------------------------------------------- |
 | [`overview.md`](./architecture/overview.md)                                       | Full architecture reference                             |
 | [`storage.md`](./architecture/storage.md)                                         | Local-first storage, adapter seam                       |
+| [`preferences.md`](./architecture/preferences.md)                                 | Per-user preferences (MongoDB), client sync, consent    |
+| [`auth.md`](./architecture/auth.md)                                               | Authentication, workspaces, and legacy transition       |
+| [`multi-workspace.md`](./architecture/multi-workspace.md)                         | Future multi-workspace / staff-portal design + seams    |
 | [`editor-split.md`](./architecture/editor-split.md)                               | Split-screen WYSIWYG model                              |
 | [`plugins.md`](./architecture/plugins.md)                                         | Diagram plugin architecture                             |
 | [`canvas-interaction-boundary.md`](./architecture/canvas-interaction-boundary.md) | Where interaction logic lives (hooks vs canvas modules) |
-| [`mongodb-migration.md`](./architecture/mongodb-migration.md)                     | Deferred MongoDB plan                                   |
+| [`mongodb-migration.md`](./architecture/mongodb-migration.md)                     | Diagram/folder storage → MongoDB (deferred)             |
 
 ### `standards/` — Conventions & rules
 
@@ -49,6 +53,7 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 | ---------------------------------------------------- | ---------------------------------------- |
 | [`design.md`](./standards/design.md)                 | Design specification                     |
 | [`testing.md`](./standards/testing.md)               | Tests, browser verification, dev servers |
+| [`browser-mcp.md`](./standards/browser-mcp.md)       | In-app browser tooling, fallbacks        |
 | [`mermaid.md`](./standards/mermaid.md)               | Mermaid syntax rules                     |
 | [`nextjs.md`](./standards/nextjs.md)                 | Next.js version caveats                  |
 | [`command-output.md`](./standards/command-output.md) | Shell output byte caps                   |
@@ -71,4 +76,6 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 
 | Doc                                                                   | Topic                             |
 | --------------------------------------------------------------------- | --------------------------------- |
+| [`orchestration.md`](./skills/orchestration.md)                       | Main-agent/subagent decomposition |
+| [`opencode-workflow.md`](./skills/opencode-workflow.md)               | OpenCode operating policy         |
 | [`reporting-bugs-and-epics.md`](./skills/reporting-bugs-and-epics.md) | Bug/epic reporting & repo routing |

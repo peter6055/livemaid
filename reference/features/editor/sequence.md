@@ -5,8 +5,7 @@
 Sequence editing is unusually DOM-sensitive. When touching sequence behavior, preserve these
 truths:
 
-- Message selection, note selection, and logic-block interaction are geometry-driven and must
-  tolerate Mermaid reflow.
+- Message selection and note selection are geometry-driven and must tolerate Mermaid reflow.
 - Message mapping must pair each label element to its owning message line via
   `findOwningLineForSequenceLabel` (label top vs line center-Y scoring), not raw `.messageText`
   DOM order, because multiline messages render multiple text nodes (foreignObject + byTspan
@@ -33,12 +32,13 @@ truths:
   This avoids `data-scale-lock` scaling entirely, preventing handles from becoming oversized at
   extreme zoom-out or undersized at extreme zoom-in. Handle dimensions are plain CSS (`width`/`height`)
   without any zoom compensation.
-- Logic-block overlays depend on DOM measurement and must tolerate cold-load timing delays
-  before the transformed container is ready.
+- Logic-block fragments (`loop`/`alt`/`opt`/`par`/`critical`/`break`/`rect`) are drawn by Mermaid
+  itself; there is no custom block overlay. The parsed block geometry is retained only for future
+  select/resize phases.
 - Toolbar hit areas, hover suppression, and stacking order must keep floating sequence UI from
   reselecting or highlighting content behind it.
 - The selected-message comment button is a child overlay of the selection outline in
-  `EditorCanvas.tsx`, but its position must be adjusted only with the button's own transform.
+  `SelectionToolbar.tsx`, but its position must be adjusted only with the button's own transform.
   Do not change sequence selection, hover, hit-test, or stored comment-pin geometry just to move
   that indigo button.
 
@@ -74,15 +74,24 @@ truths:
 **Key files**
 
 - `src/components/editor/StableMermaidHtml.tsx`
-- `src/hooks/useCanvasInteraction.ts` — `applySequenceMessageHoverClasses`, `setHoveredSequenceMessage`, `buildSequenceMessageVisualModel`
-- `src/components/editor/EditorCanvas.tsx` — hit overlays, hover outline, `StableMermaidHtml` host
-- `src/app/globals.css` — `sequence-msg-hover-highlight-*` (no native `:hover` on unselected messages)
+- `src/hooks/useSequenceHover.ts` — `applySequenceMessageHoverClasses`,
+  `setHoveredSequenceMessage`, pointer re-sync
+- `src/lib/diagrams/sequence/geometry.ts` — `buildSequenceMessageVisualModel`,
+  `getVisibleSequenceMessageTexts`, `getSequenceMessageLabelRoots`,
+  `findOwningLineForSequenceLabel`
+- `src/components/editor/EditorCanvas.tsx` — hit overlays
+- `src/components/editor/CanvasSvgLayer.tsx` — `StableMermaidHtml` host
+- `src/components/editor/HoverOverlays.tsx` — hover outline
+- `src/app/globals.css` — `sequence-msg-hover-highlight-*` (no native `:hover` on unselected
+  messages)
 
 **Agent / dev-server testing**
 
 - Only one Next.js dev instance is allowed per repo clone. Do **not** kill the user's dev server
   on port **3434** (user dev server).
-- Automated browser tests must use the **agent test server** on port **3435** (`npm run test:dev`) or Playwright's configured `webServer`. Never kill the user's dev server on port **3434** (`npm run dev`, tmux session `livemaid`).
+- Automated browser tests must use the **agent test server** (`npm run test:dev`, random port) or
+  Playwright's configured `webServer`. Never kill the user's dev server on port **3434**
+  (`npm run dev`, tmux session `livemaid`).
 
 **Branch, commits, and PR** (pushed to `origin/fix/issue-71-sequence-duplicate-selection`)
 
@@ -102,7 +111,7 @@ Draft PR: [#74 — fix(sequence): stabilize multi-line message selection and hov
 ### 5.2 Sequence Selection Comment Button Placement (`#96` / `#97` guardrail)
 
 The small indigo "Add comment to selection" button for a selected sequence message is rendered
-inside the selection-outline overlay in `src/components/editor/EditorCanvas.tsx`. Its visual
+inside the selection-outline overlay in `src/components/editor/SelectionToolbar.tsx`. Its visual
 placement is controlled by its own `translate(...) scale(...)` transform, not by the selection
 box dimensions.
 
@@ -110,8 +119,9 @@ box dimensions.
 
 - Moving the selected-message comment button must not modify `selectionBox`,
   `hoveredSequenceMessageBox`, `sequenceMessageTriggerAreas`, `SEQ_MSG_SELECTION_PADDING`, or
-  `SEQ_MSG_HITTEST_PADDING` in `src/hooks/useCanvasInteraction.ts`. Change hit-test constants only
-  when the task is explicitly about the invisible hit/reorder area.
+  `SEQ_MSG_HITTEST_PADDING` (owned by `useSelectionState`, `useSequenceHover`, and
+  `src/lib/diagrams/sequence/geometry.ts`). Change hit-test constants only when the task is
+  explicitly about the invisible hit/reorder area.
 - Moving that button must not modify `SEQUENCE_COMMENT_OFFSET` in
   `src/components/editor/CommentLayer.tsx`. That constant positions persisted comment pins and
   active comment-thread anchors, not the selection affordance button.
@@ -122,9 +132,9 @@ box dimensions.
 
 **Current fix**
 
-- Non-sequence selections keep the existing `translate(100%, -50%)` placement.
-- The selected-comment button uses `translate(60%, -50%)`, keeping the affordance anchored to the
-  selection's right edge without changing selection, hit-area, or stored comment pin geometry.
+- The selected-comment button uses `translate(60%, -50%)` for every selection type, keeping the
+  affordance anchored to the selection's right edge without changing selection, hit-area, or
+  stored comment pin geometry.
 - Sequence message hit areas use no extra horizontal padding beyond the line+label bounds. Keep
   vertical trigger padding for reliable row targeting, but do not widen the invisible hit overlay
   left/right.

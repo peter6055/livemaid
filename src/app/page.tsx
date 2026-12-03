@@ -1,6 +1,9 @@
+import { auth, isAuthEnabled } from "@/lib/auth";
 import Dashboard from "@/components/Dashboard";
 import { connection } from "next/server";
 import { isDemoMode, getDisplayVersion, getRawVersion } from "@/lib/env";
+import { redirect } from "next/navigation";
+import { getHomeRedirect } from "@/lib/auth/redirects";
 
 export default async function Home() {
   // Opt out of build-time prerendering so DEMO_MODE is read from the live
@@ -10,5 +13,22 @@ export default async function Home() {
   const isDemo = isDemoMode();
   const rawVersion = getRawVersion();
   const displayVersion = getDisplayVersion();
-  return <Dashboard isDemo={isDemo} appVersion={displayVersion} rawVersion={rawVersion} />;
+  const authEnabled = await isAuthEnabled();
+
+  const session = authEnabled ? await auth() : null;
+  const redirectPath = getHomeRedirect(session, isDemo, authEnabled);
+  if (redirectPath) {
+    redirect(redirectPath);
+  }
+
+  return (
+    <Dashboard
+      isDemo={isDemo}
+      appVersion={displayVersion}
+      rawVersion={rawVersion}
+      workspaceId={session?.user?.workspaceId}
+      workspacesEnabled={authEnabled}
+      session={session}
+    />
+  );
 }

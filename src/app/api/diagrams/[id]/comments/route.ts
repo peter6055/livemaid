@@ -1,7 +1,23 @@
 import { NextResponse } from "next/server";
-import { getDiagram, saveDiagram, IS_DEMO_MODE, type DiagramComment } from "@/lib/api/storage";
+import { getDiagram, saveDiagram, type DiagramComment } from "@/lib/api/storage";
 import { nanoid } from "nanoid";
 import { buildSequenceMessageAnchor } from "@/lib/diagrams/sequence/commentAnchor";
+import { isAuthEnabled, writeAuditLog } from "@/lib/auth";
+import { isDemoMode } from "@/lib/env";
+import {
+  getRequiredSession,
+  getUserWorkspaceId,
+  assertDiagramAccess,
+  handleRouteError,
+  getVisibilityScope,
+} from "@/lib/auth/routeAuth";
+import type { AuditAction } from "@/lib/auth/audit";
+
+const MAX_COMMENT_LENGTH = 4000;
+
+// Comments are gated by diagram ownership today. When diagram sharing ships, this is the seam:
+// member → own or shared with them, admin → own or shared or creator-less (records with no
+// `createdBy`, i.e. created in standalone mode).
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -107,28 +123,58 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (!diagram) {
       return NextResponse.json({ error: "Diagram not found" }, { status: 404 });
     }
+
+    const authEnabled = await isAuthEnabled();
+    if (!isDemoMode() && authEnabled) {
+      const session = await getRequiredSession();
+      const workspaceId = getUserWorkspaceId(session);
+      if (!workspaceId) {
+        return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+      }
+      const scope = await getVisibilityScope(session, workspaceId);
+      assertDiagramAccess(scope, diagram);
+    }
+
     return NextResponse.json(diagram.comments ?? []);
-  } catch {
-    return NextResponse.json({ error: "Failed to fetch comments" }, { status: 500 });
+  } catch (error) {
+    return handleRouteError(error);
   }
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (IS_DEMO_MODE) {
-    return NextResponse.json({ error: "Demo mode: comments are disabled" }, { status: 403 });
-  }
-
   try {
     const diagram = await getDiagram(id);
     if (!diagram) {
       return NextResponse.json({ error: "Diagram not found" }, { status: 404 });
     }
 
+    let authorId = "anonymous";
+    let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
+    let workspaceId: string | undefined;
+
+    const authEnabled = await isAuthEnabled();
+    if (!isDemoMode() && authEnabled) {
+      session = await getRequiredSession();
+      workspaceId = getUserWorkspaceId(session);
+      if (!workspaceId) {
+        return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+      }
+      const scope = await getVisibilityScope(session, workspaceId);
+      assertDiagramAccess(scope, diagram);
+      authorId = session.user.id;
+    }
+
     const body = await request.json();
     const content = typeof body.content === "string" ? body.content.trim() : "";
     if (!content) {
       return NextResponse.json({ error: "Comment content is required" }, { status: 400 });
+    }
+    if (content.length > MAX_COMMENT_LENGTH) {
+      return NextResponse.json(
+        { error: `Comment content must be at most ${MAX_COMMENT_LENGTH} characters` },
+        { status: 400 },
+      );
     }
 
     const now = new Date().toISOString();
@@ -139,8 +185,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         {
           id: nanoid(),
           content,
-          authorId:
-            typeof body.authorId === "string" && body.authorId.trim() ? body.authorId : "anonymous",
+          authorId,
           timestamp: now,
         },
       ],
@@ -156,22 +201,44 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       updatedAt: now,
     };
     await saveDiagram(updated);
+
+    if (session && workspaceId) {
+      await writeAuditLog({
+        actorId: session.user.id,
+        workspaceId,
+        action: "comment.create",
+        targetId: comment.id,
+        request,
+      });
+    }
     return NextResponse.json(comment, { status: 201 });
-  } catch {
-    return NextResponse.json({ error: "Failed to create comment" }, { status: 500 });
+  } catch (error) {
+    return handleRouteError(error);
   }
 }
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (IS_DEMO_MODE) {
-    return NextResponse.json({ error: "Demo mode: comments are disabled" }, { status: 403 });
-  }
-
   try {
     const diagram = await getDiagram(id);
     if (!diagram) {
       return NextResponse.json({ error: "Diagram not found" }, { status: 404 });
+    }
+
+    let authorId = "anonymous";
+    let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
+    let workspaceId: string | undefined;
+
+    const authEnabled = await isAuthEnabled();
+    if (!isDemoMode() && authEnabled) {
+      session = await getRequiredSession();
+      workspaceId = getUserWorkspaceId(session);
+      if (!workspaceId) {
+        return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+      }
+      const scope = await getVisibilityScope(session, workspaceId);
+      assertDiagramAccess(scope, diagram);
+      authorId = session.user.id;
     }
 
     const body = await request.json();
@@ -180,7 +247,15 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       return NextResponse.json({ error: "commentId is required" }, { status: 400 });
     }
 
+    if (typeof body.content === "string" && body.content.trim().length > MAX_COMMENT_LENGTH) {
+      return NextResponse.json(
+        { error: `Comment content must be at most ${MAX_COMMENT_LENGTH} characters` },
+        { status: 400 },
+      );
+    }
+
     const now = new Date().toISOString();
+
     const comments = (diagram.comments ?? []).map((comment) => {
       if (comment.id !== commentId) return comment;
 
@@ -192,10 +267,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
               {
                 id: nanoid(),
                 content: body.content.trim(),
-                authorId:
-                  typeof body.authorId === "string" && body.authorId.trim()
-                    ? body.authorId
-                    : "anonymous",
+                authorId,
                 timestamp: now,
               },
             ]
@@ -212,9 +284,19 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
     const updated = { ...diagram, comments, updatedAt: now };
     await saveDiagram(updated);
+
+    if (session && workspaceId) {
+      await writeAuditLog({
+        actorId: session.user.id,
+        workspaceId,
+        action: "comment.update" as AuditAction,
+        targetId: commentId,
+        request,
+      });
+    }
     const comment = comments.find((entry) => entry.id === commentId);
     return NextResponse.json(comment ?? null);
-  } catch {
-    return NextResponse.json({ error: "Failed to update comment" }, { status: 500 });
+  } catch (error) {
+    return handleRouteError(error);
   }
 }

@@ -1,22 +1,44 @@
-# MongoDB Migration Plan (Deferred)
+# Diagram & Folder Storage → MongoDB (Deferred)
 
-> **Status: DEFERRED.** The app runs on the local file-system backend today. This document captures
-> the migratability findings and the concrete plan so the move to MongoDB (or any document DB) can
-> be executed later without re-discovery. Nothing here is implemented yet except the **storage
-> adapter seam** (already in place — see "What's already done").
+> **Status: DEFERRED, and scoped to diagrams and folders only.** Users, workspaces, memberships,
+> audit logs and per-user preferences **already live in MongoDB** (`src/lib/db/collections.ts`,
+> `src/lib/preferences/store.ts`) whenever `MONGODB_URI` is set, and workspace mode requires it. This
+> document is about moving the **diagram/folder documents** (and the future `versions` collection)
+> into that same database. It does not change the auth/workspace schema and does not add a new
+> database dependency. Nothing here is implemented yet except the **storage adapter seam** (§1).
+
+## Scope
+
+| Data                                              | Store today                                          | In this migration                             |
+| ------------------------------------------------- | ---------------------------------------------------- | --------------------------------------------- |
+| `users`, `workspaces`, `memberships`, `auditLogs` | **MongoDB** (workspace mode)                         | Out of scope — already Mongo                  |
+| `userPreferences`                                 | **MongoDB** (required in every mode)                 | Out of scope — already Mongo                  |
+| Diagrams                                          | `data/<id>.json` (or `demo/` in demo mode)           | **In scope** → `diagrams` collection          |
+| Folders                                           | `data/folders/<id>.json`                             | **In scope** → `folders` collection           |
+| Version history                                   | embedded `versionHistory` array in each diagram JSON | **In scope** → `versions` collection (§4)     |
+| Demo fixtures                                     | `demo/*.json` (read-only)                            | Copied into the demo DB / same adapter no-ops |
 
 ## TL;DR
 
-- The current persistence model is already **document-shaped** and migrates to MongoDB at low risk.
-- Persistence is fully abstracted behind a **`StorageAdapter` interface**, so switching backends is a
-  one-line change in `src/lib/api/storage.ts` — **no API route or frontend change**.
+- The **diagram/folder** model is already **document-shaped** and migrates at low risk; the database
+  dependency, client and index infrastructure already exist for auth/workspace/preferences.
+- Diagram/folder persistence is fully abstracted behind a **`StorageAdapter` interface**, so switching
+  backends is a one-line change in `src/lib/api/storage.ts` — **no API route or frontend change**.
 - The **one** part that does not map cleanly is the embedded, unbounded `versionHistory` array. The
   recommended fix (promote it to its own `versions` collection) is detailed in §4 and should be done
   **as part of / before** the Mongo migration.
 
 ## 1. What's already done (the migration seam)
 
-Refactored so persistence is backend-agnostic:
+The Mongo plumbing for the rest of the app already exists and is reused by the diagram adapter — no
+second connection stack:
+
+- `src/lib/db/client.ts` — cached `MongoClient` (HMR/serverless-safe).
+- `src/lib/db/collections.ts` — typed accessors for `users`, `workspaces`, `memberships` (audit rows
+  go through `src/lib/auth/audit.ts`); `src/lib/preferences/store.ts` for `userPreferences`.
+- `src/lib/db/indexes.ts` — idempotent index creation (`ensureIndexes`).
+
+Diagram/folder persistence is backend-agnostic:
 
 - `src/lib/api/storageTypes.ts` — domain types (`DiagramDocument`, `Folder`, `VersionHistoryEntry`),
   `normalize*` hydration helpers, `IS_DEMO_MODE`, and the **`StorageAdapter` interface** (the whole
@@ -31,9 +53,13 @@ Consumers (unchanged by a backend swap): `src/app/api/diagrams/route.ts`,
 `src/app/api/folders/[id]/route.ts`, and the `DiagramDocument` type import in
 `src/hooks/useEditorState.ts`.
 
-## 2. Current model → MongoDB mapping (clean, no model change)
+## 2. Current model → MongoDB mapping (diagrams & folders only; clean, no model change)
 
-| Current (file system)                                               | MongoDB equivalent                                                              |
+These are the **only** new collections this plan adds: `diagrams`, `folders`, and later `versions`.
+`users`, `workspaces`, `memberships`, `auditLogs` and `userPreferences` already exist and are
+untouched.
+
+| Current (diagrams/folders on disk)                                  | MongoDB equivalent                                                              |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `data/<id>.json` (1 file = 1 doc)                                   | `diagrams` collection, one document per diagram                                 |
 | `data/folders/<id>.json`                                            | `folders` collection                                                            |
@@ -51,22 +77,28 @@ Consumers (unchanged by a backend swap): `src/app/api/diagrams/route.ts`,
 ## 3. Concrete migration steps (when we move)
 
 1. **Implement `createMongoStorageAdapter()`** in a new `src/lib/api/storageMongoAdapter.ts` against
-   the existing `StorageAdapter` interface. Use the official `mongodb` driver with a cached client
-   (Next.js: store the client promise on `globalThis` to survive HMR/serverless reuse).
+   the existing `StorageAdapter` interface. Reuse `getMongoClient()` from `src/lib/db/client.ts` (the
+   same cached client the auth/workspace layer already uses).
 2. **Indexes**: `diagrams`: `{ deletedAt: 1, updatedAt: -1 }`, `{ folderId: 1 }`. `folders`:
    `{ deletedAt: 1 }`, `{ parentId: 1 }`.
 3. **Atomicity**: replace the read-modify-write merge in `PUT /api/diagrams/[id]` semantics with
    `findOneAndUpdate(..., { $set }, { returnDocument: 'after' })`. Implement `deleteFolderCascade`
    as **two `updateMany`** (reparent child folders + reparent contained diagrams) inside a
    transaction, instead of the current N+1 file rewrites.
-4. **Connection/config**: `MONGODB_URI` env var; fail fast if missing when the Mongo adapter is
-   selected.
+4. **Connection/config**: reuse `MONGODB_URI` (already required for workspace mode, and for
+   preferences in every mode). Decide whether diagrams live in the **same database** (recommended —
+   one connection/index setup) or a dedicated one via a separate `DIAGRAMS_MONGODB_URI`; if the
+   latter, create a second cached client. Standalone installs without Mongo can keep the file-system
+   backend, so make the choice explicit (`STORAGE_BACKEND=fs|mongo`) and fail fast if `mongo` is
+   selected without a URI.
 5. **Swap the one line** in `storage.ts`: `createFileSystemStorageAdapter()` →
    `createMongoStorageAdapter()` (or select by env, e.g. `STORAGE_BACKEND=mongo`).
 6. **Backfill** existing `data/*.json` (and `demo/`) into the collections (one-off script — read each
    file, `insertOne`/`replaceOne`). Run §4's version split in the same pass.
-7. **Docker / deploy**: add a Mongo service (compose) or point `MONGODB_URI` at Atlas; keep `data/`
-   volume only for the FS fallback.
+7. **Docker / deploy**: the Mongo service/`MONGODB_URI` already exists for workspace mode (see
+   `docs/docs/deployment/docker.md`); point it at the diagram DB too. Keep the `data/` volume only for
+   the FS fallback and for one-off backfill reads. The read-only demo service can keep serving
+   `demo/` or use a seeded demo database.
 
 ## 4. The one real design change: split `versionHistory` into a `versions` collection
 
@@ -147,8 +179,19 @@ deleteVersions(diagramId: string): Promise<void>;
 
 ≈ half a day, fully incremental.
 
-## 6. Reconciliation note
+## 6. Multi-workspace interaction (future)
 
-`reference/architecture/overview.md` §1 previously stated the app runs "without a traditional database … e.g.
-MongoDB". That has been updated to "Local-First Today, Document-DB Ready" with the adapter seam
-described in §1a. This file is the detailed companion for the eventual migration.
+The diagram/folder documents already carry `workspaceId` + `createdBy`; the single-workspace MVP does
+not change this plan, but it fixes the adapter's indexes and where the ownership predicate lives.
+When the Mongo adapter lands, index diagrams by
+`{workspaceId: 1, createdBy: 1, deletedAt: 1, updatedAt: -1}` and `{workspaceId: 1, folderId: 1}`, and
+be ready to push the `createdBy`/admin predicate from `src/lib/auth/routeAuth.ts` into the query
+without changing its semantics. The `versions` collection keys on `diagramId` only and inherits
+scoping through the diagram. Full design: [`multi-workspace.md`](./multi-workspace.md).
+
+## 7. Reconciliation note
+
+`reference/architecture/overview.md` already states that MongoDB backs users, workspaces,
+memberships, audit logs and per-user preferences, and that **diagram/folder** migration is deferred.
+This file is the detailed companion for that deferred move; `storage.md` §1 describes the adapter seam
+and `multi-workspace.md` §6 covers the workspace-scoped indexes.

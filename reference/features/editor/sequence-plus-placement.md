@@ -93,7 +93,7 @@ not line numbers (line numbers drift).
 
 ### Guard 3 — `+` button visual render (`EditorCanvas.tsx`, sequence lifeline overlay)
 
-- Button: `w-6 h-6`, `bg-indigo-600`, `ring-2 ring-white/90`, `Plus` icon; snap target is a
+- Button: `w-7 h-7`, `bg-indigo-600`, `ring-2 ring-white/90`, `Plus` icon; snap target is a
   small green dot. Keep it clearly visible/clickable.
 - **Test**: confirm the `+` stays the same physical size and remains clickable at zoom 0.5x,
   1x, 2x, and 5x (scale-locking must hold).
@@ -104,8 +104,10 @@ not line numbers (line numbers drift).
 
 ## Files With `+` / Slot Logic (do not move without updating this doc)
 
-1. `src/hooks/useCanvasInteraction.ts` — `getSequenceAnchorSlots()`, `getSequenceMessageEntries()`, slot math.
-2. `src/components/editor/EditorCanvas.tsx` — `+` button render and SVG overlays.
+1. `src/hooks/useCanvasInteraction.ts` — `getSequenceAnchorSlots()`, slot math.
+2. `src/lib/diagrams/sequence/geometry.ts` — `getSequenceMessageEntries()`, frontmatter-safe
+   message indexing.
+3. `src/components/editor/EditorCanvas.tsx` — `+` button render and SVG overlays.
 
 For the full sequence-interaction feature set (drag-to-connect, message/note reorder, hover
-rings, etc.) see `reference/features/reading-map.md` § 15.
+rings, etc.) see [`sequence.md`](./sequence.md).

@@ -1,15 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import {
-  Folder as FolderIcon,
-  FolderOpen,
-  ChevronRight,
-  Home,
-  MoreVertical,
-  Pencil,
-  Trash2,
-} from "lucide-react";
+import { ChevronRight, MoreVertical, Pencil, Trash2 } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,28 +74,26 @@ function TreeNode({
             onDropDiagram(diagramId, folder.id);
           }
         }}
-        style={{ paddingLeft: `${0.5 + depth * 0.85}rem` }}
-        className={`group flex items-center gap-1.5 rounded-md py-1.5 pr-1 text-sm cursor-pointer transition-colors ${
+        style={{ paddingLeft: `${0.35 + depth * 0.75}rem` }}
+        className={`group flex h-9 items-center gap-1 rounded-lg pr-2 text-sm cursor-pointer transition-colors ${
           isActive
-            ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium"
-            : "text-foreground/80 hover:bg-accent hover:text-foreground"
-        } ${dragOver ? "ring-2 ring-indigo-500/50 bg-indigo-500/10" : ""}`}
+            ? "bg-accent text-foreground font-medium"
+            : "text-foreground/85 hover:bg-accent hover:text-foreground"
+        } ${dragOver ? "ring-2 ring-purple-500/50 bg-purple-500/10" : ""}`}
       >
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            if (hasChildren) toggleExpand(folder.id);
-          }}
-          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded ${hasChildren ? "hover:bg-foreground/10" : "invisible"}`}
-        >
-          <ChevronRight
-            className={`h-3.5 w-3.5 transition-transform ${isOpen ? "rotate-90" : ""}`}
-          />
-        </button>
-        {isActive ? (
-          <FolderOpen className="h-4 w-4 shrink-0" />
-        ) : (
-          <FolderIcon className="h-4 w-4 shrink-0" />
+        {hasChildren && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleExpand(folder.id);
+            }}
+            aria-label={isOpen ? "Collapse folder" : "Expand folder"}
+            className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10"
+          >
+            <ChevronRight
+              className={`h-3.5 w-3.5 transition-transform ${isOpen ? "rotate-90" : ""}`}
+            />
+          </button>
         )}
         <span className="truncate flex-1">{folder.name}</span>
         {showMenu && (
@@ -180,6 +170,7 @@ export function FolderTree({
 }: FolderTreeProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [rootDragOver, setRootDragOver] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(true);
 
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {
@@ -213,32 +204,46 @@ export function FolderTree({
             onDropDiagram(diagramId, null);
           }
         }}
-        className={`flex items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-sm cursor-pointer transition-colors ${
+        className={`flex h-10 items-center gap-2 rounded-lg pl-2 pr-2 text-sm font-medium cursor-pointer transition-colors ${
           currentFolderId === null
-            ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium"
-            : "text-foreground/80 hover:bg-accent hover:text-foreground"
-        } ${rootDragOver ? "ring-2 ring-indigo-500/50 bg-indigo-500/10" : ""}`}
+            ? "bg-accent text-foreground"
+            : "text-foreground/85 hover:bg-accent hover:text-foreground"
+        } ${rootDragOver ? "ring-2 ring-purple-500/50 bg-purple-500/10" : ""}`}
       >
-        <Home className="h-4 w-4 shrink-0" />
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setTreeOpen((open) => !open);
+          }}
+          aria-label={treeOpen ? "Collapse folders" : "Expand folders"}
+          aria-expanded={treeOpen}
+          className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+        >
+          <ChevronRight className={`h-4 w-4 transition-transform ${treeOpen ? "rotate-90" : ""}`} />
+        </button>
         <span className="truncate">Workspace</span>
       </div>
 
-      {roots.map((folder) => (
-        <TreeNode
-          key={folder.id}
-          folder={folder}
-          folders={folders}
-          currentFolderId={currentFolderId}
-          expanded={expanded}
-          toggleExpand={toggleExpand}
-          onSelect={onSelect}
-          onDropDiagram={onDropDiagram}
-          onRename={onRename}
-          onDelete={onDelete}
-          isDemo={isDemo}
-          depth={0}
-        />
-      ))}
+      {treeOpen && roots.length > 0 && (
+        <div className="ml-[1.1rem] flex flex-col border-l border-border/70 pl-2">
+          {roots.map((folder) => (
+            <TreeNode
+              key={folder.id}
+              folder={folder}
+              folders={folders}
+              currentFolderId={currentFolderId}
+              expanded={expanded}
+              toggleExpand={toggleExpand}
+              onSelect={onSelect}
+              onDropDiagram={onDropDiagram}
+              onRename={onRename}
+              onDelete={onDelete}
+              isDemo={isDemo}
+              depth={0}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

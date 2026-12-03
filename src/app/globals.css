@@ -55,6 +55,9 @@
 }
 
 :root {
+  /* Drives native UI (scrollbars, form controls) and the root canvas from the same style
+     recalculation as the theme class, so a theme switch is a single repaint. */
+  color-scheme: light;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -90,6 +93,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: #100f1b;
   --foreground: oklch(0.985 0 0);
   --card: #100f1b;
@@ -136,7 +140,18 @@
   html {
     @apply font-sans;
     overscroll-behavior-x: none;
+    /* Without an explicit root background the browser paints its default canvas white for
+       a frame while a dark→light switch repaints. Keep it themed at all times. */
+    background-color: var(--background);
   }
+}
+
+html:has(.dashboard) {
+  scrollbar-width: none;
+}
+
+html:has(.dashboard)::-webkit-scrollbar {
+  display: none;
 }
 
 /* Hide Mermaid syntax error overlays globally so we can render our own custom errors */
