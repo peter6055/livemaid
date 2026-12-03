@@ -80,7 +80,6 @@ test("filters the member list by email and resets to the first page", async ({ p
   await expect(page.getByTestId("member-row")).toHaveCount(1);
   await expect(page.getByTestId("member-row")).toContainText("member-01@example.com");
   await expect(page.getByText(`1 of ${MEMBER_COUNT} members`)).toBeVisible();
-  await expect(page.getByText("Page 1 of 1")).toBeVisible();
 
   await page.getByRole("button", { name: "Clear search" }).click();
   await expect(page.getByTestId("member-row")).toHaveCount(10);

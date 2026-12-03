@@ -128,7 +128,8 @@ test.describe("dashboard offline guard", () => {
     await page.context().setOffline(true);
 
     const card = await openDiagram(page, "Alpha Flow");
-    await card.locator("button:has(svg[class*='lucide-file-pen'])").click();
+    await card.getByRole("button", { name: "Card actions" }).click();
+    await page.getByRole("menuitem", { name: "Rename" }).click();
     await expect(page.getByRole("heading", { name: "Rename Diagram" })).toBeVisible();
     await page.getByPlaceholder("Diagram name").fill("Alpha Renamed");
     await page.getByRole("button", { name: "Rename" }).click();
@@ -146,7 +147,9 @@ test.describe("dashboard offline guard", () => {
 
     await page.context().setOffline(true);
 
-    await page.getByRole("button", { name: "Star diagram" }).click();
+    const card = await openDiagram(page, "Alpha Flow");
+    await card.getByRole("button", { name: "Card actions" }).click();
+    await page.getByRole("menuitem", { name: "Star" }).click();
 
     await expect(offlineToast(page)).toBeVisible();
     expect(counts.diagramPut).toBe(0);
@@ -162,7 +165,8 @@ test.describe("dashboard offline guard", () => {
     await page.context().setOffline(true);
 
     const card = await openDiagram(page, "Alpha Flow");
-    await card.locator("button:has(svg[class*='lucide-trash-2'])").click();
+    await card.getByRole("button", { name: "Card actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
     await page.getByRole("button", { name: "Delete" }).click();
 
     await expect(offlineToast(page)).toBeVisible();
@@ -179,7 +183,7 @@ test.describe("dashboard offline guard", () => {
     await page.context().setOffline(true);
 
     const folderCard = await openFolder(page, "Projects");
-    await folderCard.locator("button:has(svg[class*='lucide-ellipsis-vertical'])").click();
+    await folderCard.getByRole("button", { name: "Card actions" }).click();
     await page.getByRole("menuitem", { name: "Rename" }).click();
     await expect(page.getByRole("heading", { name: "Rename Folder" })).toBeVisible();
     await page.getByPlaceholder("Folder name").fill("Projects Renamed");
@@ -199,7 +203,8 @@ test.describe("dashboard offline guard", () => {
     await page.context().setOffline(true);
 
     const card = await openDiagram(page, "Alpha Flow");
-    await card.locator("button:has(svg[class*='lucide-file-pen'])").click();
+    await card.getByRole("button", { name: "Card actions" }).click();
+    await page.getByRole("menuitem", { name: "Rename" }).click();
     await expect(page.getByRole("heading", { name: "Rename Diagram" })).toBeVisible();
     await page.getByPlaceholder("Diagram name").fill("Alpha Renamed");
     await page.getByRole("button", { name: "Rename" }).click();

@@ -258,9 +258,9 @@ export function SettingsDialog({
     },
   ];
 
-  // Every workspace member can open settings; the workspace panels render read-only
-  // for non-admins, and mutations stay admin-only in the API.
-  if (workspaceId) {
+  // Workspace management is admin-only; members never see this section.
+  const canManageWorkspace = !!workspaceId && isAdmin;
+  if (canManageWorkspace) {
     groups.push({
       label: "Workspace",
       items: [
@@ -271,12 +271,9 @@ export function SettingsDialog({
   }
 
   const [selectedItem, setSelectedItem] = useState<string | null>(null);
-  const activeItem = open && selectedItem === null ? defaultTab : (selectedItem ?? defaultTab);
-
-  const activePage =
-    activeItem === "workspace-members" && !isAdmin
-      ? { title: "Members", subtitle: "See who can access this workspace and their roles." }
-      : (pageDetails[activeItem] ?? pageDetails.preferences);
+  const requestedItem = open && selectedItem === null ? defaultTab : (selectedItem ?? defaultTab);
+  const activeItem = canManageWorkspace ? requestedItem : "preferences";
+  const activePage = pageDetails[activeItem] ?? pageDetails.preferences;
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) setSelectedItem(null);

@@ -50,6 +50,32 @@ test.describe("dashboard scroll loading", () => {
     await page.setViewportSize({ width: 1100, height: 600 });
   });
 
+  test("hides the viewport scrollbar while wheel and keyboard scrolling load more cards", async ({
+    page,
+  }, testInfo) => {
+    await page.goto("/");
+    await expect(page.locator("[data-diagram-id]")).toHaveCount(12);
+    await page.screenshot({ path: testInfo.outputPath("dashboard-initial.png") });
+    await expect(page.locator("html")).toHaveCSS("scrollbar-width", "none");
+    expect(
+      await page.evaluate(
+        () => getComputedStyle(document.documentElement, "::-webkit-scrollbar").display,
+      ),
+    ).toBe("none");
+
+    await page.mouse.move(900, 400);
+    await page.mouse.wheel(0, 400);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await page.screenshot({ path: testInfo.outputPath("dashboard-wheel.png") });
+
+    const scrollY = await page.evaluate(() => window.scrollY);
+    await page.keyboard.press("End");
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(scrollY);
+    await expect(page.locator("[data-diagram-id]")).toHaveCount(20, { timeout: 10_000 });
+    await expect(page.getByTestId("dashboard-load-more-skeleton")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("dashboard-loaded.png") });
+  });
+
   test("shows a skeleton while the next batch loads, then reveals the cards", async ({ page }) => {
     await page.goto("/");
 

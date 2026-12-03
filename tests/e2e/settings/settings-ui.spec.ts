@@ -132,24 +132,19 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("opens settings and switches between preferences and workspace tabs", async ({ page }) => {
+test("hides the workspace section from non-admins", async ({ page }) => {
   await page.goto(appPath(`/workspace/${workspaceId}`));
   await openSettings(page);
 
-  await expect(page.getByRole("heading", { name: "Appearance" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Preferences" })).toHaveAttribute(
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Appearance" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Preferences" })).toHaveAttribute(
     "data-active",
     "true",
   );
-
-  await page.getByRole("button", { name: "General" }).click();
-  await expect(page.getByRole("heading", { name: "General" })).toBeVisible();
-  await expect(page.getByLabel("Workspace ID")).toHaveValue(workspaceId);
-  await page.getByRole("button", { name: "Members" }).click();
-  await expect(page.getByRole("button", { name: "Members" })).toHaveAttribute(
-    "data-active",
-    "true",
-  );
+  await expect(dialog.getByText("Workspace", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "General", exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Members", exact: true })).toHaveCount(0);
 });
 
 test("changes theme segments and persists telemetry switches", async ({ page }) => {
@@ -158,8 +153,11 @@ test("changes theme segments and persists telemetry switches", async ({ page }) 
 
   await page.getByText("Dark", { exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("class", /dark/);
+  // CSS owns color-scheme so it flips with the theme class in one repaint (no white flash).
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
   await page.getByText("Light", { exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("class", /light/);
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
 
   if (!(await page.getByRole("dialog").count())) await openSettings(page);
   await page.getByRole("switch", { name: "Usage data" }).click();
@@ -181,9 +179,7 @@ test("changes theme segments and persists telemetry switches", async ({ page }) 
 
 test("shows compact member counts, invite controls, status, and row actions", async ({ page }) => {
   const mutations = await mockMembers(page, true, 1_000);
-  await page.goto(appPath(`/workspace/${workspaceId}`));
-  await openSettings(page);
-  await page.getByRole("button", { name: "Members" }).click();
+  await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
 
   await expect(page.getByText("3 members")).toBeVisible();
   await expect(page.getByText("1 pending")).toBeVisible();
@@ -193,12 +189,12 @@ test("shows compact member counts, invite controls, status, and row actions", as
     pendingRow.getByRole("switch", { name: "pending@example.com is pending acceptance" }),
   ).toBeDisabled();
   await expect(page.getByLabel("Email address")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Invite member" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send invite" })).toBeVisible();
 
   await page.getByLabel("Email address").fill("new@example.com");
   await page.getByRole("combobox", { name: "Role", exact: true }).click();
   await page.getByRole("option", { name: "Admin" }).click();
-  await page.getByRole("button", { name: "Invite member" }).click();
+  await page.getByRole("button", { name: "Send invite" }).click();
   await expect(page.getByText("new@example.com")).toBeVisible();
   expect(mutations).toContainEqual(
     expect.objectContaining({
@@ -243,9 +239,7 @@ test("shows compact member counts, invite controls, status, and row actions", as
 
 test("clearly locks member management for non-admin viewers", async ({ page }) => {
   const mutations = await mockMembers(page, false);
-  await page.goto(appPath(`/workspace/${workspaceId}`));
-  await openSettings(page);
-  await page.getByRole("button", { name: "Members" }).click();
+  await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
 
   await expect(page.getByText("Only workspace admins can manage members.")).toBeVisible();
   await expect(page.getByLabel("Email address")).toHaveCount(0);

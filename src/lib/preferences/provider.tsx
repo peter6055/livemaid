@@ -32,6 +32,10 @@ const CACHE_KEY_PREFIX = "livemaid:preferences:";
 // is replayed on the next load instead of being overwritten by the stored value.
 const PENDING_KEY_PREFIX = "livemaid:preferences:pending:";
 const FLUSH_DELAY_MS = 500;
+// Set the moment the user picks a colour mode on this device. It is device-wide on purpose:
+// next-themes stores the theme under one shared `theme` key, so the account seed must never
+// override a choice the user already made here (that caused the UI to snap back to `system`).
+const THEME_CHOSEN_KEY = "livemaid:theme-chosen";
 
 function readCache(key: string): UserPreferences {
   try {
@@ -86,6 +90,15 @@ function readDeviceTheme(): ThemePreference | undefined {
     return stored === "light" || stored === "dark" || stored === "system" ? stored : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** True once the user has explicitly picked a colour mode on this device. */
+function hasChosenTheme(): boolean {
+  try {
+    return window.localStorage.getItem(THEME_CHOSEN_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -168,6 +181,15 @@ export function PreferencesProvider({
   // Cache first: renders saved values immediately and keeps working without a database.
   useEffect(() => {
     if (cacheKey === null) return;
+    // A persisted device theme is an explicit choice, including on installs that predate the
+    // marker: record it so the account seed can never snap this device back to `system`.
+    if (readDeviceTheme() !== undefined) {
+      try {
+        window.localStorage.setItem(THEME_CHOSEN_KEY, "1");
+      } catch {
+        // Storage disabled: the in-session touched-key guard still covers this session.
+      }
+    }
     setPrefs(readCache(cacheKey));
     setHydrated(true);
     return () => {
@@ -236,17 +258,33 @@ export function PreferencesProvider({
     };
   }, [scheduleFlush, cacheKey, pendingKey]);
 
-  // Restore the account theme on a device that has none. One frame may flash (accepted trade-off);
-  // a write the user just made is never overridden while its request is still queued.
+  // Restore the account theme on a device that has none. Exactly once, from the first settled
+  // server read: this is the only path that may apply a preference to next-themes. Mirroring
+  // prefs.theme reactively would let a late/stale read (slow GET, remount, another tab's storage
+  // event) re-apply an older theme and flip the UI back after the user has moved on.
+  const themeSeededRef = useRef(false);
   useEffect(() => {
-    if (!serverLoadedRef.current) return;
-    if (typeof theme !== "string" || theme === prefs.theme) return;
-    setTheme(prefs.theme);
+    if (themeSeededRef.current || !serverLoadedRef.current || typeof theme !== "string") return;
+    themeSeededRef.current = true;
+    // The user already chose in this session, or ever on this device: their choice wins over the
+    // stored document. Without this the account's `system` keeps snapping the device back.
+    if (touchedKeysRef.current.has("theme") || hasChosenTheme()) return;
+    // Never push `system` from the account. A device with no theme already defaults to `system`,
+    // so this seed can only ever override a light/dark choice the user just made.
+    if (prefs.theme === "system") return;
+    if (theme !== prefs.theme) setTheme(prefs.theme);
   }, [prefs.theme, theme, setTheme]);
 
   const update = useCallback(
     function update<K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) {
       touchedKeysRef.current.add(key);
+      if (key === "theme") {
+        try {
+          window.localStorage.setItem(THEME_CHOSEN_KEY, "1");
+        } catch {
+          // Storage disabled: the in-session touched-key guard still covers this session.
+        }
+      }
       setPrefs((previous) => ({ ...previous, [key]: value }));
       if (pendingKey === null) return;
       writePending(pendingKey, { ...readPending(pendingKey), [key]: value });

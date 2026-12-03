@@ -125,6 +125,30 @@ describe("proxy with real Auth.js session revalidation", () => {
     },
   );
 
+  it("sends an unauthenticated page request to /login with the original path to return to", async () => {
+    vi.stubEnv("BASE_URL", "http://localhost/livemaid");
+    vi.stubEnv("AUTH_URL", "http://localhost/livemaid/api/auth");
+    const req = new NextRequest(
+      "http://localhost/livemaid/workspace/abc/editor/diagram-1?tab=code",
+      {
+        headers: {
+          host: "localhost",
+          "x-forwarded-proto": "http",
+          "x-forwarded-prefix": "/livemaid",
+        },
+      },
+    );
+
+    const response = await proxy(req, {} as never);
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(
+      `http://localhost/livemaid/login?redirect=${encodeURIComponent(
+        "/workspace/abc/editor/diagram-1?tab=code",
+      )}`,
+    );
+  });
+
   it.each(["deactivated user", "deleted user", "removed membership"])(
     "expires the final session cookie for a %s instead of reissuing it",
     async (reason) => {
@@ -133,7 +157,9 @@ describe("proxy with real Auth.js session revalidation", () => {
       if (reason === "removed membership") db.membership.mockResolvedValue(null);
       const { req, names } = await request(`/workspace/${workspaceId}`, { prefix: "/livemaid" });
       const response = await proxy(req, {} as never);
-      expect(response.headers.get("location")).toBe("http://localhost/livemaid/login");
+      expect(response.headers.get("location")).toBe(
+        `http://localhost/livemaid/login?redirect=${encodeURIComponent(`/workspace/${workspaceId}`)}`,
+      );
       expectRevoked(response, names);
     },
   );

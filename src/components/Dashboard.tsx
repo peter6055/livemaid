@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { usePreferences } from "@/lib/preferences/provider";
+import type { SortBy } from "@/lib/preferences/core";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { signOutAction } from "@/lib/auth/signOutAction";
 import type { Session } from "@/lib/auth";
@@ -81,6 +82,32 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 const ALLOW_NESTED_FOLDERS = false;
 
 const OFFLINE_ACTION_MESSAGE = "This action requires an internet connection.";
+
+// URL query values are untrusted: only exact known enums are accepted, anything else is ignored.
+function isQuickView(value: string | null): value is "all" | "recent" | "starred" {
+  return value === "all" || value === "recent" || value === "starred";
+}
+
+function isSortBy(value: string | null): value is SortBy {
+  return value === "edited" || value === "created" || value === "name";
+}
+
+// Absolute URL for a dashboard location, mirroring `?folder=`, `?view=`, `?sort=`, and `?q=`.
+function dashboardUrl(
+  folderId: string | null,
+  view: "all" | "recent" | "starred" | null,
+  sort: SortBy,
+  query: string,
+) {
+  const params = new URLSearchParams();
+  if (folderId) params.set("folder", folderId);
+  if (view) params.set("view", view);
+  if (sort !== "edited") params.set("sort", sort);
+  const q = query.trim();
+  if (q) params.set("q", q);
+  const qs = params.toString();
+  return `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+}
 
 function DiagramCardSkeleton() {
   return (
@@ -315,38 +342,74 @@ export default function Dashboard({
     return onDashboardRefresh(() => fetchData({ silent: true }));
   }, [fetchData]);
 
-  // Hydrate the current folder from the URL (`?folder=<id>`) on mount so deep-links and page
-  // refreshes restore the folder view. If no URL param is present, restore from saved preferences.
-  // Done in an effect (client-only) rather than a lazy initial state to avoid SSR/hydration
-  // mismatch. If the folder no longer exists, the existing validation effect falls back to root
-  // and the URL is cleared by the sync effect below.
+  // Hydrate the dashboard's place from the URL (`?folder=`, `?view=`, `?sort=`, `?q=`) on mount so
+  // deep-links and page refreshes restore the folder, quick view, sort, and search the user left.
+  // If no URL param is present, restore from saved preferences. Done in an effect (client-only)
+  // rather than a lazy initial state to avoid SSR/hydration mismatch. If the folder no longer
+  // exists, the existing validation effect falls back to root and the URL is cleared by the sync
+  // effect below. An explicit URL view is the whole page context, so it wins over the saved folder.
   useEffect(() => {
     if (!hydrated || hasFolderSelection) return;
     if (!didHydrateFolderRef.current) {
       didHydrateFolderRef.current = true;
-      const f = new URLSearchParams(window.location.search).get("folder");
+      const params = new URLSearchParams(window.location.search);
+      const q = params.get("q");
+      if (q) {
+        setSearchInput(q);
+        setSearchQuery(q);
+      }
+      const view = params.get("view");
+      const explicitView = isQuickView(view);
+      if (explicitView) {
+        setHasFolderSelection(true);
+        setQuickView(view);
+      }
+      const sort = params.get("sort");
+      if (isSortBy(sort)) setUserPref("sortBy", sort);
+      const f = params.get("folder");
       if (f) {
         setHasFolderSelection(true);
         setCurrentFolderId(f);
         setUserPref("currentFolderId", f);
         return;
       }
+      if (explicitView) return;
     }
     // Cache hydration precedes the server response; keep following it until the user chooses.
     setCurrentFolderId(savedFolderId);
   }, [hydrated, savedFolderId, setUserPref, hasFolderSelection]);
 
-  // Keep the URL in sync with the selected folder using replaceState (no Next navigation / re-fetch
-  // and no history spam — folder switches stay bookmarkable/refresh-safe without polluting history).
-  // Persist explicit selections in their handlers, never mistake a cache restore for a user edit.
+  // Keep the URL in sync with the active dashboard view using replaceState (no Next navigation /
+  // re-fetch and no history spam). Folder selection pushes a history entry separately (see
+  // navigateToFolder), so Back returns to the previous folder; everything else replaces in place.
   useEffect(() => {
     if (!didHydrateFolderRef.current) return;
-    const params = new URLSearchParams(window.location.search);
-    if (currentFolderId) params.set("folder", currentFolderId);
-    else params.delete("folder");
-    const qs = params.toString();
-    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
-  }, [currentFolderId]);
+    window.history.replaceState(
+      null,
+      "",
+      dashboardUrl(currentFolderId, quickView, sortBy, searchQuery),
+    );
+  }, [currentFolderId, quickView, sortBy, searchQuery]);
+
+  // Restore the dashboard's place when the user navigates history (browser Back/Forward).
+  useEffect(() => {
+    const applyUrlState = () => {
+      if (!didHydrateFolderRef.current) return;
+      const params = new URLSearchParams(window.location.search);
+      const view = params.get("view");
+      const sort = params.get("sort");
+      setHasFolderSelection(true);
+      setCurrentFolderId(params.get("folder"));
+      setQuickView(isQuickView(view) ? view : null);
+      setUserPref("sortBy", isSortBy(sort) ? sort : "edited");
+      const q = params.get("q") ?? "";
+      setSearchInput(q);
+      setSearchQuery(q);
+      setFolderLoading(false);
+    };
+    window.addEventListener("popstate", applyUrlState);
+    return () => window.removeEventListener("popstate", applyUrlState);
+  }, [setUserPref]);
 
   const openCreateDialog = () => {
     setCreateName("Untitled Diagram");
@@ -801,6 +864,11 @@ export default function Dashboard({
     setFolderLoading(false);
     setQuickView(null);
     setCurrentFolderId(id);
+    // Push a history entry so the browser Back button returns to the previous folder/location.
+    const next = dashboardUrl(id, null, sortBy, "");
+    if (next !== `${window.location.pathname}${window.location.search}`) {
+      window.history.pushState(null, "", next);
+    }
   };
 
   const selectQuickView = (view: "all" | "recent" | "starred") => {
@@ -934,7 +1002,7 @@ export default function Dashboard({
   const searchResultLabel = `${searchResultCount} result${searchResultCount === 1 ? "" : "s"}`;
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col font-sans">
+    <div className="dashboard min-h-screen bg-background text-foreground flex flex-col font-sans">
       {/* Demo-mode notification bar — full-width, sticky to the very top above the sidebar + content. */}
       {isDemo && (
         <div className="sticky top-0 z-50">
@@ -1022,7 +1090,7 @@ export default function Dashboard({
           {/* Sidebar navigation: Recent + Folders */}
           <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-5">
             {/* Quick views */}
-            <div>
+            <div className="mt-2">
               <div className="flex items-center gap-2 px-2 mb-2">
                 <LayoutGrid className="w-4 h-4 text-muted-foreground" />
                 <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
@@ -1084,25 +1152,14 @@ export default function Dashboard({
               )}
             </div>
 
-            {/* Folders */}
+            {/* Workspace hierarchy: the Workspace root with its folders beneath it */}
             <div>
               <div className="border-t border-border -mx-4 mb-4" />
-              <div className="flex items-center justify-between px-2 mb-3">
-                <div className="flex items-center gap-2">
-                  <FolderPlus className="w-4 h-4 text-muted-foreground" />
-                  <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                    Folders
-                  </span>
-                </div>
-                {!isDemo && (
-                  <button
-                    onClick={openCreateFolderDialog}
-                    title="New folder"
-                    className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-                  >
-                    <FolderPlus className="w-4 h-4" />
-                  </button>
-                )}
+              <div className="mb-2 flex items-center gap-2 px-2">
+                <Home className="h-4 w-4 text-muted-foreground" />
+                <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                  LiveMaid
+                </span>
               </div>
               <FolderTree
                 folders={folders}
@@ -1210,13 +1267,42 @@ export default function Dashboard({
               <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
                   <div className="min-w-0">
-                    {(quickViewBreadcrumb || breadcrumb.length > 0) && (
+                    {(quickViewBreadcrumb || !quickView) && (
                       <nav className="mb-1.5 flex items-center gap-1 text-xs font-medium text-muted-foreground flex-wrap">
                         {quickViewBreadcrumb && (
                           <span className="flex min-w-0 items-center gap-1">
                             <span className="truncate rounded-full bg-accent px-2 py-1 text-foreground">
                               {quickViewBreadcrumb}
                             </span>
+                          </span>
+                        )}
+                        {!quickView && (
+                          <span className="flex min-w-0 items-center gap-1">
+                            <button
+                              onClick={() => navigateToFolder(null)}
+                              onDragOver={(e) => {
+                                if (
+                                  e.dataTransfer.types.includes("application/x-livemaid-diagram")
+                                ) {
+                                  e.preventDefault();
+                                  setBreadcrumbDragOverId("workspace-root");
+                                }
+                              }}
+                              onDragLeave={() => setBreadcrumbDragOverId(null)}
+                              onDrop={(e) => {
+                                const diagramId = e.dataTransfer.getData(
+                                  "application/x-livemaid-diagram",
+                                );
+                                setBreadcrumbDragOverId(null);
+                                if (diagramId) {
+                                  e.preventDefault();
+                                  handleFolderDrop(diagramId, null);
+                                }
+                              }}
+                              className={`max-w-[180px] truncate rounded-full px-2 py-1 transition-colors hover:bg-accent hover:text-foreground ${currentFolderId === null ? "bg-accent text-foreground" : ""} ${breadcrumbDragOverId === "workspace-root" ? "ring-2 ring-indigo-500/50 bg-indigo-500/10" : ""}`}
+                            >
+                              Workspace
+                            </button>
                           </span>
                         )}
                         {!quickView &&
@@ -1548,6 +1634,14 @@ export default function Dashboard({
                       <DiagramCard
                         key={diagram.id}
                         diagram={diagram}
+                        creator={
+                          diagram.createdBy
+                            ? {
+                                name: session?.user?.name ?? session?.user?.email ?? "Unknown",
+                                image: session?.user?.image ?? null,
+                              }
+                            : null
+                        }
                         onRename={openRenameDialog}
                         onDelete={openDeleteDialog}
                         onDuplicate={handleDuplicateDiagram}

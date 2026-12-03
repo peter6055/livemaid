@@ -70,14 +70,14 @@ test.describe("session revocation", () => {
           expect(result).toEqual({ status: 401, body: { error: "Unauthorized" } });
         } else {
           await page.goto(`/workspace/${seeded.workspaceId}`);
-          await page.waitForURL("**/login");
+          await page.waitForURL(/\/login(\?|$)/);
         }
 
         const cookies = await page.context().cookies();
         expect(cookies.filter((cookie) => sessionCookiePattern.test(cookie.name))).toEqual([]);
         expect(cookies.find((cookie) => cookie.name === "unrelated")?.value).toBe("keep");
         await page.goto(`/workspace/${seeded.workspaceId}`);
-        await expect(page).toHaveURL(/\/login$/);
+        await expect(page).toHaveURL(/\/login(\?|$)/);
         await expect(page.getByRole("heading", { name: "Sign in to LiveMaid" })).toBeVisible();
         await page.screenshot({ path: testInfo.outputPath("revoked-session.png") });
       });

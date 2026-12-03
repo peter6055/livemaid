@@ -8,10 +8,15 @@ afterEach(() => {
   assign.mockReset();
 });
 
-function stubBrowser(status: number, pathname = "/livemaid/dashboard", headers?: HeadersInit) {
+function stubBrowser(
+  status: number,
+  pathname = "/livemaid/dashboard",
+  headers?: HeadersInit,
+  search = "",
+) {
   vi.stubGlobal("window", {
     __APP_BASE__: "/livemaid",
-    location: { assign, pathname, href: `https://example.test${pathname}` },
+    location: { assign, pathname, search, href: `https://example.test${pathname}` },
   });
   vi.stubGlobal(
     "fetch",
@@ -26,7 +31,17 @@ describe("apiFetch", () => {
     const res = await apiFetch("http://localhost/api/diagrams");
 
     expect(res.status).toBe(401);
-    expect(assign).toHaveBeenCalledWith("/livemaid/login?reason=expired");
+    expect(assign).toHaveBeenCalledWith("/livemaid/login?reason=expired&redirect=%2Fdashboard");
+  });
+
+  it("preserves the original query string in the redirect target", async () => {
+    stubBrowser(401, "/livemaid/dashboard", undefined, "?tab=recent");
+
+    await apiFetch("http://localhost/api/diagrams");
+
+    expect(assign).toHaveBeenCalledWith(
+      "/livemaid/login?reason=expired&redirect=%2Fdashboard%3Ftab%3Drecent",
+    );
   });
 
   it("navigates once when several requests expire together", async () => {

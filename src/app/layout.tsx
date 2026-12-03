@@ -60,6 +60,7 @@ export default async function RootLayout({
           attribute="class"
           defaultTheme="system"
           enableSystem
+          enableColorScheme={false}
           disableTransitionOnChange
         >
           {/* Preferences load before telemetry: consent flags gate every telemetry call. */}

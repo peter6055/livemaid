@@ -14,6 +14,24 @@ test.describe("auth routes", () => {
     await expect(page.getByRole("heading", { name: "Sign in to LiveMaid" })).toBeVisible();
   });
 
+  test("a signed-in user visiting /login goes to their workspace", async ({ page }) => {
+    const seeded = await seedWorkspace({ role: "admin" });
+    await signInAs(page, seeded);
+
+    await page.goto("/login");
+    await page.waitForURL(`**/workspace/${seeded.workspaceId}`);
+  });
+
+  test("a signed-in user visiting /login continues to the redirect target", async ({ page }) => {
+    const seeded = await seedWorkspace({ role: "admin" });
+    await signInAs(page, seeded);
+
+    const diagramId = `redirect-${randomUUID()}`;
+    const target = `/workspace/${seeded.workspaceId}/editor/${diagramId}`;
+    await page.goto(`/login?redirect=${encodeURIComponent(target)}`);
+    await page.waitForURL(`**${target}`);
+  });
+
   test("unauthenticated API requests return 401 JSON", async ({ request }) => {
     const response = await request.get("/api/diagrams");
     expect(response.status()).toBe(401);

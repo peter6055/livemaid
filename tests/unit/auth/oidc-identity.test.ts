@@ -4,7 +4,7 @@ import { ObjectId, type Document } from "mongodb";
 import type { Account, Profile } from "next-auth";
 import { renderToStaticMarkup } from "react-dom/server";
 
-vi.mock("@/lib/auth", () => ({ isAuthEnabled: () => true }));
+vi.mock("@/lib/auth", () => ({ isAuthEnabled: () => true, auth: async () => null }));
 vi.mock("next/server", async () => ({
   ...(await vi.importActual<typeof import("next/server")>("next/server")),
   connection: async () => {},

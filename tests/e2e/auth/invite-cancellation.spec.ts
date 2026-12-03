@@ -32,7 +32,7 @@ test.describe("pending invitation cancellation", () => {
         await settings.getByRole("combobox", { name: "Role", exact: true }).click();
         await page.getByRole("option", { name: "Admin", exact: true }).click();
       }
-      await settings.getByRole("button", { name: "Invite member", exact: true }).click();
+      await settings.getByRole("button", { name: "Send invite", exact: true }).click();
       const row = settings.getByTestId("member-row").filter({ hasText: email });
       await expect(row.getByText("Pending", { exact: true }).first()).toBeVisible();
       await expect(row.getByText("Protected", { exact: true })).toHaveCount(0);
@@ -75,8 +75,7 @@ test.describe("pending invitation cancellation", () => {
         ["Cancel invite", cancelInvite],
         ["Pending member row", row],
         ["Invite form", settings.locator("#invite-member-form")],
-        ["Invite submit", settings.getByRole("button", { name: "Invite member", exact: true })],
-        ["Pagination", settings.getByRole("button", { name: "Next page", exact: true })],
+        ["Invite submit", settings.getByRole("button", { name: "Send invite", exact: true })],
       ] as const) {
         const bounds = await element.boundingBox();
         expect(bounds, `${name} has a bounding box`).not.toBeNull();

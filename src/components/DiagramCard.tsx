@@ -1,18 +1,17 @@
 "use client";
 
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import {
-  FileEdit,
   Trash2,
   Clock,
   GitCommitVertical,
   Repeat2,
   Code2,
   Copy,
-  MoreVertical,
   FolderInput,
+  Pencil,
   Star,
+  User,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useEffect, useRef, useState } from "react";
@@ -20,17 +19,14 @@ import { determineDiagramType, diagramTypeLabel } from "@/lib/diagrams/utils";
 import { getDiagramCapability } from "@/lib/diagrams/catalog";
 import { appUrl } from "@/lib/api/url";
 import { useMermaidPreview } from "@/hooks/useMermaidPreview";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuTrigger,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { toast } from "sonner";
+import { CardMenu, CardMenuButton, cardMenuItemClass } from "@/components/ui/card-menu";
 
 function StableSvgHtml({ html, className }: { html: string; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -72,8 +68,44 @@ export interface DiagramDocument {
   type: string;
   code?: string;
   folderId?: string | null;
+  /** Set in workspace mode; absent on diagrams created in standalone mode. */
+  createdBy?: string;
   starred?: boolean;
   starredAt?: string | null;
+}
+
+export interface DiagramCreator {
+  name: string;
+  image?: string | null;
+}
+
+// `creator` is null for records without an owner — created in standalone mode (or before accounts
+// existed). Only the owner of a record can see it, so the session user is the creator.
+function CreatorTag({ creator }: { creator?: DiagramCreator | null }) {
+  const name = creator?.name ?? "Standalone";
+  return (
+    <span
+      className="flex min-w-0 max-w-[12rem] items-center gap-1.5"
+      data-testid="diagram-creator"
+      data-creator-kind={creator ? "user" : "standalone"}
+      title={creator ? `Created by ${name}` : "Created in standalone mode"}
+    >
+      {creator?.image ? (
+        // eslint-disable-next-line @next/next/no-img-element -- OIDC avatar on an arbitrary host
+        <img
+          src={creator.image}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="h-4 w-4 shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#5B2FD0]/10 text-[9px] font-semibold uppercase text-[#5B2FD0] dark:bg-[#5B2FD0]/25 dark:text-purple-200">
+          {creator ? name.charAt(0) : <User className="h-2.5 w-2.5" />}
+        </span>
+      )}
+      <span className="truncate">{name}</span>
+    </span>
+  );
 }
 
 export function DiagramCard({
@@ -88,6 +120,7 @@ export function DiagramCard({
   moveTargets,
   isDemo = false,
   view = "grid",
+  creator = null,
 }: {
   diagram: DiagramDocument;
   onRename: (id: string, name: string) => void;
@@ -100,6 +133,8 @@ export function DiagramCard({
   moveTargets?: { id: string | null; name: string; depth: number }[];
   isDemo?: boolean;
   view?: "grid" | "list";
+  /** Creator of the diagram; null renders the "Standalone" badge. */
+  creator?: DiagramCreator | null;
 }) {
   const { ref: cardRef, inView } = useInView<HTMLDivElement>(view === "grid");
   const {
@@ -129,167 +164,78 @@ export function DiagramCard({
   const isSupported = getDiagramCapability(parsedType) === "two-way";
   const href = appUrl(`/editor/${diagram.id}`);
 
-  const handleDragStart = (e: React.DragEvent) => {
+  const [dragging, setDragging] = useState(false);
+
+  // Drag a tilted, shadowed copy of the card so the drop target under the real card stays readable.
+  const handleDragStart = (e: React.DragEvent<HTMLElement>) => {
     e.dataTransfer.setData("application/x-livemaid-diagram", diagram.id);
     e.dataTransfer.effectAllowed = "move";
+
+    const card = e.currentTarget;
+    const rect = card.getBoundingClientRect();
+    const ghost = card.cloneNode(true) as HTMLElement;
+    ghost.dataset.dragGhost = "true";
+    ghost.style.cssText = `position:fixed;top:-9999px;left:-9999px;width:${rect.width}px;height:${rect.height}px;pointer-events:none;opacity:0.9;transform:rotate(1.5deg);border-radius:12px;box-shadow:0 24px 48px -12px rgba(0,0,0,0.35);background:var(--background);overflow:hidden;`;
+    document.body.appendChild(ghost);
+    e.dataTransfer.setDragImage(ghost, rect.width / 2, Math.min(rect.height / 2, 28));
+    requestAnimationFrame(() => ghost.remove());
+
+    setDragging(true);
   };
 
-  // Action buttons (edit / move / delete) shared between the grid card and the list row.
-  const starAction = !isDemo && onToggleStar && (
-    <Button
-      variant="ghost"
-      size="icon"
-      className={`h-8 w-8 ${diagram.starred ? "text-amber-500 hover:text-amber-400" : "text-muted-foreground hover:text-foreground"} hover:bg-accent`}
-      aria-label={diagram.starred ? "Unstar diagram" : "Star diagram"}
-      onClick={() => onToggleStar(diagram.id, !diagram.starred)}
-    >
-      <Star className={`h-4 w-4 ${diagram.starred ? "fill-current" : ""}`} />
-    </Button>
-  );
-
-  const actions = isDemo ? (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex cursor-not-allowed" />}>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 text-muted-foreground/40 pointer-events-none"
-            disabled
-          >
-            <FileEdit className="h-4 w-4" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Read-only in demo mode</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex cursor-not-allowed" />}>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 text-red-300/50 pointer-events-none"
-            disabled
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Read-only in demo mode</TooltipContent>
-      </Tooltip>
-      {(onMove && moveTargets) || onDuplicate ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-accent"
-              />
-            }
-          >
-            <MoreVertical className="h-4 w-4" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
-            {onDuplicate && (
-              <DropdownMenuItem
-                onClick={() => toast.info("Demo mode — this is read only, changes won't be saved")}
-                className="cursor-pointer gap-2"
-              >
-                <Copy className="h-4 w-4" /> Duplicate
-              </DropdownMenuItem>
-            )}
-            {onMove && moveTargets && (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger className="cursor-pointer gap-2">
-                  <FolderInput className="h-4 w-4" /> Move to
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-                  {moveTargets
-                    .filter((t) => t.id !== (diagram.folderId ?? null))
-                    .map((t) => (
-                      <DropdownMenuItem
-                        key={t.id ?? "root"}
-                        onClick={() =>
-                          toast.info("Demo mode — this is read only, changes won't be saved")
-                        }
-                        className="cursor-pointer overflow-hidden"
-                        style={{ paddingLeft: `${0.5 + t.depth * 0.75}rem` }}
-                      >
-                        <span className="truncate">{t.name}</span>
-                      </DropdownMenuItem>
-                    ))}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-    </TooltipProvider>
-  ) : (
+  // Every action lives in one menu, opened from the ⋮ button or by right-clicking the card.
+  const menuItems = (
     <>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-accent"
+      {onToggleStar && (
+        <DropdownMenuItem
+          onClick={() => onToggleStar(diagram.id, !diagram.starred)}
+          className={cardMenuItemClass}
+        >
+          <Star className={`h-4 w-4 ${diagram.starred ? "fill-amber-500 text-amber-500" : ""}`} />
+          {diagram.starred ? "Unstar" : "Star"}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem
         onClick={() => onRename(diagram.id, diagram.name)}
+        className={cardMenuItemClass}
       >
-        <FileEdit className="h-4 w-4" />
-      </Button>
-      {(onMove && moveTargets) || onDuplicate ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-accent"
-              />
-            }
-          >
-            <MoreVertical className="h-4 w-4" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
-            {onDuplicate && (
-              <DropdownMenuItem
-                onClick={() => onDuplicate(diagram.id)}
-                className="cursor-pointer gap-2"
-              >
-                <Copy className="h-4 w-4" /> Duplicate
-              </DropdownMenuItem>
-            )}
-            {onMove && moveTargets && (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger className="cursor-pointer gap-2">
-                  <FolderInput className="h-4 w-4" /> Move to
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-                  {moveTargets
-                    .filter((t) => t.id !== (diagram.folderId ?? null))
-                    .map((t) => (
-                      <DropdownMenuItem
-                        key={t.id ?? "root"}
-                        onClick={() => onMove(diagram.id, t.id)}
-                        className="cursor-pointer overflow-hidden"
-                        style={{ paddingLeft: `${0.5 + t.depth * 0.75}rem` }}
-                      >
-                        <span className="truncate">{t.name}</span>
-                      </DropdownMenuItem>
-                    ))}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-      <Button
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8 text-red-400 hover:text-red-300 hover:bg-red-400/10"
+        <Pencil className="h-4 w-4" /> Rename
+      </DropdownMenuItem>
+      {onDuplicate && (
+        <DropdownMenuItem onClick={() => onDuplicate(diagram.id)} className={cardMenuItemClass}>
+          <Copy className="h-4 w-4" /> Duplicate
+        </DropdownMenuItem>
+      )}
+      {onMove && moveTargets && (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger className={cardMenuItemClass}>
+            <FolderInput className="h-4 w-4" /> Move to
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+            {moveTargets
+              .filter((t) => t.id !== (diagram.folderId ?? null))
+              .map((t) => (
+                <DropdownMenuItem
+                  key={t.id ?? "root"}
+                  onClick={() => onMove(diagram.id, t.id)}
+                  className={`${cardMenuItemClass} overflow-hidden`}
+                >
+                  <span className="truncate">{t.name}</span>
+                </DropdownMenuItem>
+              ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
         onClick={() => onDelete(diagram.id)}
+        className={`${cardMenuItemClass} text-red-500 focus:text-red-500`}
       >
-        <Trash2 className="h-4 w-4" />
-      </Button>
+        <Trash2 className="h-4 w-4" /> Delete
+      </DropdownMenuItem>
     </>
   );
+  const menuButton = !isDemo && <CardMenuButton items={menuItems} />;
 
   // Type label + two-way / code-only capability badge, shared between layouts.
   const typeBadge = (
@@ -322,143 +268,147 @@ export function DiagramCard({
   // ---- List view: a compact horizontal row -------------------------------
   if (view === "list") {
     return (
+      <CardMenu items={!isDemo && menuItems}>
+        <Card
+          ref={cardRef}
+          data-diagram-id={diagram.id}
+          draggable={!!onMove}
+          onDragStart={handleDragStart}
+          onDragEnd={() => setDragging(false)}
+          style={{ contentVisibility: "auto", containIntrinsicSize: "auto 60px" }}
+          className={`relative flex flex-row items-center gap-4 px-4 py-3 bg-background border-border hover:border-accent-foreground/30 hover:shadow-md transition-all duration-200 group cursor-pointer ${highlighted ? "animate-highlight-pulse" : ""} ${dragging ? "opacity-50 ring-2 ring-indigo-500/40" : ""}`}
+        >
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open ${diagram.name}`}
+            draggable={false}
+            className="absolute inset-0 z-10 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            onClick={() => onNavigate?.(href)}
+          />
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+            <GitCommitVertical className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-foreground">{diagram.name}</p>
+            <div className="mt-0.5 flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
+              {typeBadge}
+            </div>
+          </div>
+          <div className="hidden shrink-0 items-center gap-3 text-xs text-muted-foreground sm:flex">
+            <CreatorTag creator={creator} />
+            <span className="flex items-center">
+              <Clock className="h-3 w-3 mr-1" />
+              {editedLabel}
+            </span>
+          </div>
+          <div
+            className="relative z-20 flex shrink-0 items-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {menuButton}
+          </div>
+        </Card>
+      </CardMenu>
+    );
+  }
+
+  // ---- Grid view (default): the full preview card ------------------------
+  return (
+    <CardMenu items={!isDemo && menuItems}>
       <Card
         ref={cardRef}
         data-diagram-id={diagram.id}
         draggable={!!onMove}
         onDragStart={handleDragStart}
-        style={{ contentVisibility: "auto", containIntrinsicSize: "auto 60px" }}
-        className={`relative flex flex-row items-center gap-4 px-4 py-3 bg-background border-border hover:border-accent-foreground/30 hover:shadow-md transition-all duration-200 group cursor-pointer ${highlighted ? "animate-highlight-pulse" : ""}`}
+        onDragEnd={() => setDragging(false)}
+        style={{ contentVisibility: "auto", containIntrinsicSize: "auto 300px" }}
+        className={`relative flex flex-col h-full bg-background border-border hover:border-accent-foreground/30 hover:shadow-lg hover:-translate-y-1 transition-all duration-200 group cursor-pointer ${highlighted ? "animate-highlight-pulse" : ""} ${dragging ? "opacity-50 ring-2 ring-indigo-500/40" : ""}`}
       >
         <a
           href={href}
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Open ${diagram.name}`}
+          draggable={false}
           className="absolute inset-0 z-10 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           onClick={() => onNavigate?.(href)}
         />
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-          <GitCommitVertical className="h-4 w-4" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-foreground">{diagram.name}</p>
-          <div className="mt-0.5 flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
+        <CardHeader className="pb-2">
+          <div className="flex items-start justify-between gap-2 min-h-8 w-full overflow-hidden">
+            <CardTitle className="text-lg font-medium text-foreground truncate flex-1 min-w-0">
+              {diagram.name}
+            </CardTitle>
+            <div
+              className="relative z-20 flex opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {menuButton}
+            </div>
+          </div>
+          <div className="flex items-center text-xs text-muted-foreground mt-1 gap-2 flex-wrap">
             {typeBadge}
           </div>
-        </div>
-        <div className="hidden shrink-0 items-center gap-1 text-xs text-muted-foreground sm:flex">
-          <Clock className="h-3 w-3 mr-1" />
-          {editedLabel}
-        </div>
-        <div
-          className="relative z-20 flex shrink-0 items-center"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {actions}
-        </div>
-        {starAction && (
-          <div
-            className="relative z-20 flex shrink-0 items-center"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {starAction}
-          </div>
-        )}
-      </Card>
-    );
-  }
-
-  // ---- Grid view (default): the full preview card ------------------------
-  return (
-    <Card
-      ref={cardRef}
-      data-diagram-id={diagram.id}
-      draggable={!!onMove}
-      onDragStart={handleDragStart}
-      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 300px" }}
-      className={`relative flex flex-col h-full bg-background border-border hover:border-accent-foreground/30 hover:shadow-lg hover:-translate-y-1 transition-all duration-200 group cursor-pointer ${highlighted ? "animate-highlight-pulse" : ""}`}
-    >
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`Open ${diagram.name}`}
-        className="absolute inset-0 z-10 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-        onClick={() => onNavigate?.(href)}
-      />
-      <CardHeader className="pb-2">
-        <div className="flex items-start justify-between gap-2 min-h-8 w-full overflow-hidden">
-          <CardTitle className="text-lg font-medium text-foreground truncate flex-1 min-w-0">
-            {diagram.name}
-          </CardTitle>
-          <div className="relative z-20 flex opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
-            {actions}
-          </div>
-          {starAction && (
-            <div className="relative z-20 flex flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-              {starAction}
+        </CardHeader>
+        <CardContent className="flex-grow">
+          <div className="relative z-10 pointer-events-none">
+            <div
+              data-preview-state={
+                showPreviewLoader ? "loading" : svgContent ? "ready" : "unavailable"
+              }
+              data-preview-compiled={svgContent ? "true" : "false"}
+              className="w-full h-32 bg-white rounded-md border border-border flex items-center justify-center cursor-pointer group-hover:border-accent-foreground/30 transition-colors overflow-hidden relative"
+            >
+              {showPreviewLoader ? (
+                <div className="w-full h-full flex items-center justify-center gap-3 px-4 animate-pulse opacity-50 dark:opacity-40">
+                  {/* Node 1: Start (stadium) */}
+                  <div className="h-7 w-12 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                    <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
+                  </div>
+                  {/* Connector Arrow 1 */}
+                  <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
+                    <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
+                  </div>
+                  {/* Node 2: Decision (diamond) */}
+                  <div className="h-8 w-8 rotate-45 border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                    <div className="-rotate-45 h-2 w-2 bg-zinc-200 dark:bg-zinc-700 rounded-sm" />
+                  </div>
+                  {/* Connector Arrow 2 */}
+                  <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
+                    <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
+                  </div>
+                  {/* Node 3: End (rectangle) */}
+                  <div className="h-7 w-12 rounded border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                    <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
+                  </div>
+                </div>
+              ) : svgContent ? (
+                <StableSvgHtml
+                  html={svgContent}
+                  className="w-full h-full object-contain flex items-center justify-center opacity-70 pointer-events-none transform scale-50 text-zinc-900"
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-1 px-4 text-center">
+                  <span className="text-zinc-500 text-xs font-medium">Preview unavailable</span>
+                  <span className="max-w-[12rem] text-[11px] leading-4 text-zinc-400">
+                    {previewError
+                      ? "Mermaid syntax could not be rendered."
+                      : "Preview is not available."}
+                  </span>
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        <div className="flex items-center text-xs text-muted-foreground mt-1 gap-2 flex-wrap">
-          {typeBadge}
-        </div>
-      </CardHeader>
-      <CardContent className="flex-grow">
-        <div className="relative z-10 pointer-events-none">
-          <div
-            data-preview-state={
-              showPreviewLoader ? "loading" : svgContent ? "ready" : "unavailable"
-            }
-            data-preview-compiled={svgContent ? "true" : "false"}
-            className="w-full h-32 bg-white rounded-md border border-border flex items-center justify-center cursor-pointer group-hover:border-accent-foreground/30 transition-colors overflow-hidden relative"
-          >
-            {showPreviewLoader ? (
-              <div className="w-full h-full flex items-center justify-center gap-3 px-4 animate-pulse opacity-50 dark:opacity-40">
-                {/* Node 1: Start (stadium) */}
-                <div className="h-7 w-12 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                  <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
-                </div>
-                {/* Connector Arrow 1 */}
-                <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
-                  <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
-                </div>
-                {/* Node 2: Decision (diamond) */}
-                <div className="h-8 w-8 rotate-45 border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                  <div className="-rotate-45 h-2 w-2 bg-zinc-200 dark:bg-zinc-700 rounded-sm" />
-                </div>
-                {/* Connector Arrow 2 */}
-                <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
-                  <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
-                </div>
-                {/* Node 3: End (rectangle) */}
-                <div className="h-7 w-12 rounded border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                  <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
-                </div>
-              </div>
-            ) : svgContent ? (
-              <StableSvgHtml
-                html={svgContent}
-                className="w-full h-full object-contain flex items-center justify-center opacity-70 pointer-events-none transform scale-50 text-zinc-900"
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-1 px-4 text-center">
-                <span className="text-zinc-500 text-xs font-medium">Preview unavailable</span>
-                <span className="max-w-[12rem] text-[11px] leading-4 text-zinc-400">
-                  {previewError
-                    ? "Mermaid syntax could not be rendered."
-                    : "Preview is not available."}
-                </span>
-              </div>
-            )}
           </div>
-        </div>
-      </CardContent>
-      <CardFooter className="pt-3 border-t border-border text-xs text-muted-foreground flex items-center mt-2">
-        <Clock className="h-3 w-3 mr-1" />
-        Edited {formatDistanceToNow(new Date(diagram.updatedAt), { addSuffix: true })}
-      </CardFooter>
-    </Card>
+        </CardContent>
+        <CardFooter className="pt-3 border-t border-border text-xs text-muted-foreground flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mt-2">
+          <CreatorTag creator={creator} />
+          <span className="flex shrink-0 items-center">
+            <Clock className="h-3 w-3 mr-1" />
+            Edited {formatDistanceToNow(new Date(diagram.updatedAt), { addSuffix: true })}
+          </span>
+        </CardFooter>
+      </Card>
+    </CardMenu>
   );
 }

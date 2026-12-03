@@ -1,4 +1,5 @@
-import { appUrl } from "./url";
+import { appUrl, currentAppPath } from "./url";
+import { loginPath } from "@/lib/auth/redirects";
 
 declare global {
   interface Window {
@@ -17,7 +18,7 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<Respo
   if (typeof window === "undefined") return response;
 
   if (response.status === 401) {
-    redirectTo("/login?reason=expired");
+    redirectTo(loginPath(currentAppPath(), "expired"));
   } else if (
     response.status === 403 &&
     response.headers.get("x-livemaid-workspace-denied") === "1"

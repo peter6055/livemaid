@@ -18,3 +18,22 @@ export function appUrl(path: string): string {
       : (process.env.BASE_URL ?? "").replace(/\/$/, "");
   return `${base}${path}`;
 }
+
+/** The reverse-proxy prefix (`/livemaid`), empty in local dev. */
+export function appBasePath(): string {
+  if (typeof window !== "undefined") return window.__APP_BASE__ ?? "";
+  try {
+    const pathname = new URL(process.env.BASE_URL ?? "").pathname.replace(/\/$/, "");
+    return pathname === "/" ? "" : pathname;
+  } catch {
+    return "";
+  }
+}
+
+/** The current in-app path without the BASE_URL prefix, for `?redirect=` round trips. */
+export function currentAppPath(): string {
+  const base = appBasePath();
+  const path = window.location.pathname + (window.location.search ?? "");
+  if (base && path.startsWith(base)) return path.slice(base.length) || "/";
+  return path;
+}

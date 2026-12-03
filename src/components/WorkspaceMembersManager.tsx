@@ -233,30 +233,6 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
 
   return (
     <section className="space-y-4" aria-label="Workspace members">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <span>
-            {query
-              ? `${filteredMembers.length} of ${members.length} members`
-              : `${members.length} members`}
-          </span>
-          {pendingCount > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal">
-                {pendingCount} pending
-              </Badge>
-            </>
-          )}
-        </div>
-        {!isAdmin && !loading && (
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Lock className="size-3.5" aria-hidden="true" />
-            View only
-          </span>
-        )}
-      </div>
-
       {loading ? (
         <div className="space-y-2">
           <Skeleton className="h-10 w-full" />
@@ -269,45 +245,59 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
             <form
               id="invite-member-form"
               onSubmit={handleInvite}
-              className="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-[minmax(0,1fr)_7.5rem_auto]"
+              className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
             >
-              <div>
-                <label htmlFor="invite-email" className="sr-only">
-                  Email address
-                </label>
-                <Input
-                  id="invite-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="colleague@example.com"
-                  required
-                />
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-medium text-foreground">Invite a teammate</h3>
+                <p className="text-xs text-muted-foreground">
+                  They&apos;ll get an email with a join link.
+                </p>
               </div>
-              <div>
-                <label htmlFor="invite-role" className="sr-only">
-                  Role
-                </label>
-                <Select value={role} onValueChange={(v) => setRole(v as "member" | "admin")}>
-                  <SelectTrigger id="invite-role" className="w-full">
-                    <SelectValue>
-                      {(value) => <span className="capitalize">{String(value)}</span>}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="member">Member</SelectItem>
-                    <SelectItem value="admin">Admin</SelectItem>
-                  </SelectContent>
-                </Select>
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_auto] sm:items-end">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="invite-email"
+                    className="text-xs font-medium text-muted-foreground"
+                  >
+                    Email address
+                  </label>
+                  <Input
+                    id="invite-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="colleague@example.com"
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="invite-role"
+                    className="text-xs font-medium text-muted-foreground"
+                  >
+                    Role
+                  </label>
+                  <Select value={role} onValueChange={(v) => setRole(v as "member" | "admin")}>
+                    <SelectTrigger id="invite-role" className="w-full">
+                      <SelectValue>
+                        {(value) => <span className="capitalize">{String(value)}</span>}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="member">Member</SelectItem>
+                      <SelectItem value="admin">Admin</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  type="submit"
+                  disabled={inviting || !email.trim()}
+                  className="w-full sm:w-auto"
+                >
+                  <UserPlus className="size-3.5" aria-hidden="true" />
+                  {inviting ? "Sending…" : "Send invite"}
+                </Button>
               </div>
-              <Button
-                type="submit"
-                disabled={inviting || !email.trim()}
-                className="bg-indigo-600 px-3 text-white hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-600"
-              >
-                <UserPlus className="size-3.5" aria-hidden="true" />
-                {inviting ? "Inviting…" : "Invite member"}
-              </Button>
             </form>
           ) : (
             <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
@@ -317,34 +307,54 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
           )}
 
           {members.length > 0 && (
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Search members"
-                aria-label="Search members"
-                className="pr-9 pl-9"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearch("");
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span>
+                  {query
+                    ? `${filteredMembers.length} of ${members.length} members`
+                    : `${members.length} members`}
+                </span>
+                {pendingCount > 0 && (
+                  <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal">
+                    {pendingCount} pending
+                  </Badge>
+                )}
+                {!isAdmin && (
+                  <span className="flex items-center gap-1.5 text-xs">
+                    <Lock className="size-3.5" aria-hidden="true" />
+                    View only
+                  </span>
+                )}
+              </div>
+              <div className="relative w-full sm:w-60">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
                     setPage(1);
                   }}
-                  aria-label="Clear search"
-                  className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <X className="size-4" aria-hidden="true" />
-                </button>
-              )}
+                  placeholder="Search members"
+                  aria-label="Search members"
+                  className="pr-9 pl-9"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch("");
+                      setPage(1);
+                    }}
+                    aria-label="Clear search"
+                    className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <X className="size-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -373,7 +383,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                   <div
                     key={member._id}
                     data-testid="member-row"
-                    className="flex min-h-12 items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                    className="flex min-h-12 flex-wrap items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-sm"
                   >
                     <div
                       className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary ring-1 ring-primary/15"
@@ -381,7 +391,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                     >
                       {memberInitials(member)}
                     </div>
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-[11rem] flex-1">
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-medium">{label}</span>
                         {member.status === "pending" && (
@@ -390,148 +400,147 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                           </Badge>
                         )}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="capitalize">{member.role}</span>
-                        {member.role === "admin" && !isPending && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <Lock className="size-3" aria-hidden="true" />
-                            <span>Protected</span>
-                          </>
-                        )}
-                        {member.status === "active" && member.role !== "admin" && (
-                          <span className="sm:hidden">
-                            · {member.active ? "Active" : "Inactive"}
-                          </span>
-                        )}
-                      </div>
+                      <p className="mt-0.5 text-xs capitalize text-muted-foreground">
+                        {member.role}
+                      </p>
                     </div>
 
-                    {isAdmin && member.role !== "admin" && (
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="hidden text-xs text-muted-foreground sm:inline">
-                          {member.status === "pending"
-                            ? "Pending"
-                            : member.active
-                              ? "Active"
-                              : "Inactive"}
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
+                      {member.role === "admin" && !isPending ? (
+                        <span
+                          title="Admins can't be removed from this workspace"
+                          className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                        >
+                          <Lock className="size-3" aria-hidden="true" />
+                          Protected
                         </span>
-                        <Switch
-                          checked={member.status === "active" && member.active}
-                          disabled={!canToggle || togglingId === member._id}
-                          onCheckedChange={(checked) => handleToggleActive(member, checked)}
-                          aria-busy={togglingId === member._id}
-                          aria-label={
-                            member.status === "pending"
-                              ? `${label} is pending acceptance`
-                              : `Active status for ${label}`
-                          }
-                        />
-                        {togglingId === member._id && (
-                          <Loader2
-                            data-slot="member-toggle-spinner"
-                            className="size-3.5 animate-spin text-muted-foreground"
-                            aria-hidden="true"
+                      ) : isAdmin ? (
+                        <>
+                          {member.status === "active" && (
+                            <span className="w-14 text-right text-xs text-muted-foreground">
+                              {member.active ? "Active" : "Inactive"}
+                            </span>
+                          )}
+                          <Switch
+                            checked={member.status === "active" && member.active}
+                            disabled={!canToggle || togglingId === member._id}
+                            onCheckedChange={(checked) => handleToggleActive(member, checked)}
+                            aria-busy={togglingId === member._id}
+                            aria-label={
+                              member.status === "pending"
+                                ? `${label} is pending acceptance`
+                                : `Active status for ${label}`
+                            }
                           />
-                        )}
-                      </div>
-                    )}
-
-                    {canChangeRole && (
-                      <Select
-                        value={member.role}
-                        onValueChange={(value) =>
-                          handleChangeRole(member, value as "admin" | "member")
-                        }
-                        disabled={changingRoleId === member._id || member.status === "pending"}
-                      >
-                        <SelectTrigger
-                          size="sm"
-                          aria-label={`Role for ${label}`}
-                          aria-busy={changingRoleId === member._id}
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="member">Member</SelectItem>
-                          <SelectItem value="admin">Admin</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    )}
-
-                    {canRemove && (
-                      <AlertDialog>
-                        <AlertDialogTrigger
-                          render={
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={
-                                isPending ? `Cancel invite for ${label}` : `Remove ${label}`
-                              }
-                              aria-busy={removingId === member._id}
-                              disabled={removingId === member._id}
-                              className="text-muted-foreground hover:text-destructive"
-                            />
-                          }
-                        >
-                          {removingId === member._id ? (
+                          {togglingId === member._id && (
                             <Loader2
-                              data-slot="member-remove-spinner"
-                              className="size-3.5 animate-spin"
+                              data-slot="member-toggle-spinner"
+                              className="size-3.5 animate-spin text-muted-foreground"
                               aria-hidden="true"
                             />
-                          ) : (
-                            <Trash2 className="size-3.5" aria-hidden="true" />
                           )}
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>
-                              {isPending ? "Cancel invite?" : "Remove member?"}
-                            </AlertDialogTitle>
-                            <AlertDialogDescription>
-                              {isPending
-                                ? `This cancels the pending invite for ${label}.`
-                                : `This removes ${label} from the workspace.`}
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel disabled={removingId === member._id}>
-                              Cancel
-                            </AlertDialogCancel>
-                            <AlertDialogAction
-                              variant="destructive"
-                              aria-busy={removingId === member._id}
-                              disabled={removingId === member._id}
-                              onClick={() => handleRemove(member)}
-                            >
-                              {removingId === member._id && (
-                                <Loader2
-                                  data-slot="member-remove-spinner"
-                                  className="size-3.5 animate-spin"
-                                  aria-hidden="true"
-                                />
-                              )}
-                              {removingId === member._id
-                                ? isPending
-                                  ? "Canceling…"
-                                  : "Removing…"
-                                : isPending
-                                  ? "Cancel invite"
-                                  : "Remove"}
-                            </AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
-                    )}
+                        </>
+                      ) : null}
+
+                      {canChangeRole && (
+                        <Select
+                          value={member.role}
+                          onValueChange={(value) =>
+                            handleChangeRole(member, value as "admin" | "member")
+                          }
+                          disabled={changingRoleId === member._id || member.status === "pending"}
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            aria-label={`Role for ${label}`}
+                            aria-busy={changingRoleId === member._id}
+                            className="w-28"
+                          >
+                            <SelectValue>
+                              {(value) => <span className="capitalize">{String(value)}</span>}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="member">Member</SelectItem>
+                            <SelectItem value="admin">Admin</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+
+                      {canRemove && (
+                        <AlertDialog>
+                          <AlertDialogTrigger
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={
+                                  isPending ? `Cancel invite for ${label}` : `Remove ${label}`
+                                }
+                                aria-busy={removingId === member._id}
+                                disabled={removingId === member._id}
+                                className="text-muted-foreground hover:text-destructive"
+                              />
+                            }
+                          >
+                            {removingId === member._id ? (
+                              <Loader2
+                                data-slot="member-remove-spinner"
+                                className="size-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Trash2 className="size-3.5" aria-hidden="true" />
+                            )}
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>
+                                {isPending ? "Cancel invite?" : "Remove member?"}
+                              </AlertDialogTitle>
+                              <AlertDialogDescription>
+                                {isPending
+                                  ? `This cancels the pending invite for ${label}.`
+                                  : `This removes ${label} from the workspace.`}
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel disabled={removingId === member._id}>
+                                Cancel
+                              </AlertDialogCancel>
+                              <AlertDialogAction
+                                variant="destructive"
+                                aria-busy={removingId === member._id}
+                                disabled={removingId === member._id}
+                                onClick={() => handleRemove(member)}
+                              >
+                                {removingId === member._id && (
+                                  <Loader2
+                                    data-slot="member-remove-spinner"
+                                    className="size-3.5 animate-spin"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {removingId === member._id
+                                  ? isPending
+                                    ? "Canceling…"
+                                    : "Removing…"
+                                  : isPending
+                                    ? "Cancel invite"
+                                    : "Remove"}
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      )}
+                    </div>
                   </div>
                 );
               })
             )}
           </div>
 
-          {members.length > 0 && (
+          {(pageCount > 1 || pageSize !== DEFAULT_PAGE_SIZE) && (
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
               <div className="flex items-center gap-2">
                 <span id="members-page-size-label">Members per page</span>

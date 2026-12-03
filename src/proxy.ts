@@ -5,6 +5,7 @@ import { auth, isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
 import { isAuthConfigurationComplete } from "@/lib/auth/appConfig";
 import { isDemoMode } from "@/lib/env";
 import { appUrl } from "@/lib/api/url";
+import { loginPath } from "@/lib/auth/redirects";
 
 function isPublicPath(pathname: string): boolean {
   if (pathname === "/login") return true;
@@ -22,7 +23,8 @@ function getWorkspaceIdFromPath(pathname: string): string | null {
 
 function redirectToLogin(request: NextRequest): NextResponse {
   // appUrl keeps the reverse-proxy prefix that request.nextUrl has already lost.
-  return NextResponse.redirect(new URL(appUrl("/login"), request.url));
+  const { pathname, search } = request.nextUrl;
+  return NextResponse.redirect(new URL(appUrl(loginPath(`${pathname}${search}`)), request.url));
 }
 
 // API consumers get a machine-readable 401 instead of an HTML login page (AU-05/AU-09).

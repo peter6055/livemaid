@@ -23,6 +23,8 @@ export default async function globalSetup() {
   const spawnServer = () =>
     spawn("npx", ["next", "dev", "--hostname", "0.0.0.0", "-p", String(port)], {
       cwd: process.cwd(),
+      // Own process group so SIGKILL reaches the whole `npx` → `next dev` tree on restart.
+      detached: true,
       env: {
         ...process.env,
         BASE_URL: "",
@@ -72,7 +74,7 @@ export default async function globalSetup() {
       warmRoutes.map(async (path) => {
         try {
           const res = await fetch(`${baseURL}${path}`, {
-            signal: AbortSignal.timeout(120000),
+            signal: AbortSignal.timeout(180000),
           });
           console.log(`[globalSetup] warm-up ${path} -> ${res.status}`);
           return true;
@@ -87,13 +89,15 @@ export default async function globalSetup() {
 
   // Next 16 stops `next dev` once per distDir to show its agent upgrade reminder.
   // The retry receipt it writes lives inside distDir, so restarting with the same
-  // distDir continues normally.
+  // distDir continues normally. Only restart when the process actually exited — a
+  // slow cold compile under load is not a reason to kill a healthy server.
   for (let attempt = 1; attempt <= 2; attempt++) {
     if (await warmUp()) break;
-    if (attempt === 2) throw new Error("Test dev server is not responding");
-    console.log("[globalSetup] Server stopped for the Next.js upgrade reminder; restarting.");
+    if (proc.exitCode === null) throw new Error("Test dev server is not responding");
+    if (attempt === 2) throw new Error("Test dev server exited on restart");
+    console.log("[globalSetup] Server exited for the Next.js upgrade reminder; restarting.");
     try {
-      proc.kill("SIGKILL");
+      process.kill(-proc.pid, "SIGKILL");
     } catch {
       /* already dead */
     }
@@ -102,13 +106,14 @@ export default async function globalSetup() {
   }
 
   return async () => {
-    // Graceful shutdown: try SIGTERM first, then SIGKILL after a short delay.
+    // Graceful shutdown: try SIGTERM first, then SIGKILL after a short delay. Signal the whole
+    // process group (`detached` above) so the inner `next dev` process cannot keep the port.
     try {
-      proc.kill("SIGTERM");
+      process.kill(-proc.pid, "SIGTERM");
       await new Promise((resolve) => {
         const forceKill = setTimeout(() => {
           try {
-            proc.kill("SIGKILL");
+            process.kill(-proc.pid, "SIGKILL");
           } catch {
             /* already dead */
           }

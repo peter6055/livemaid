@@ -1,5 +1,6 @@
-import { isAuthEnabled } from "@/lib/auth";
+import { auth, isAuthEnabled } from "@/lib/auth";
 import { appUrl } from "@/lib/api/url";
+import { getLoginRedirect, safeRedirectPath } from "@/lib/auth/redirects";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AlertCircle } from "lucide-react";
 import { SignInButton } from "./SignInButton";
@@ -9,14 +10,26 @@ import { redirect } from "next/navigation";
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string | string[]; reason?: string | string[] }>;
+  searchParams: Promise<{
+    error?: string | string[];
+    reason?: string | string[];
+    redirect?: string | string[];
+  }>;
 }) {
   await connection();
   // Standalone and demo modes have no sign-in; /login only exists for workspace mode.
   if (!(await isAuthEnabled())) redirect(appUrl("/"));
-  const { error, reason } = await searchParams;
+  const { error, reason, redirect: redirectParam } = await searchParams;
+  const redirectTarget = safeRedirectPath(
+    Array.isArray(redirectParam) ? redirectParam[0] : redirectParam,
+  );
+  // Already signed in: skip the form and continue where they were headed.
+  // A partial auth config throws instead of returning a session; stay on the form.
+  const alreadySignedIn = getLoginRedirect(await auth().catch(() => null), true, redirectTarget);
+  if (alreadySignedIn) redirect(alreadySignedIn);
   const accessDenied = error === "AccessDenied";
   const sessionExpired = reason === "expired";
+  const callbackUrl = appUrl(redirectTarget ?? "/");
 
   return (
     <div className="flex min-h-screen flex-col bg-white text-[#14102A] lg:flex-row">
@@ -106,7 +119,7 @@ export default async function LoginPage({
               </div>
             )}
 
-            <SignInButton />
+            <SignInButton callbackUrl={callbackUrl} />
           </div>
         </section>
       </main>

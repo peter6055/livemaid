@@ -3,8 +3,15 @@ import { isDemoMode } from "@/lib/env";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { appUrl } from "@/lib/api/url";
+import { loginPath } from "@/lib/auth/redirects";
 
-export default async function WorkspaceLayout({ children }: { children: React.ReactNode }) {
+export default async function WorkspaceLayout({
+  children,
+  params,
+}: {
+  children: React.ReactNode;
+  params: Promise<{ id: string }>;
+}) {
   await connection();
   const isDemo = isDemoMode();
   const authEnabled = await isAuthEnabled();
@@ -12,7 +19,8 @@ export default async function WorkspaceLayout({ children }: { children: React.Re
   if (!isDemo && authEnabled) {
     const session = await auth();
     if (!session) {
-      redirect(appUrl("/login"));
+      const { id } = await params;
+      redirect(appUrl(loginPath(`/workspace/${id}`)));
     }
   }
 

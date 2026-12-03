@@ -7,9 +7,8 @@ import { Loader2, ShieldCheck } from "lucide-react";
 import { appUrl } from "@/lib/api/url";
 
 const authBasePath = appUrl("/api/auth");
-const callbackUrl = appUrl("/");
 
-function SignInButtonInner() {
+function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
   const [loading, setLoading] = useState(false);
 
   return (
@@ -28,10 +27,10 @@ function SignInButtonInner() {
   );
 }
 
-export function SignInButton() {
+export function SignInButton({ callbackUrl }: { callbackUrl: string }) {
   return (
     <SessionProvider basePath={authBasePath} refetchInterval={0} refetchWhenOffline={false}>
-      <SignInButtonInner />
+      <SignInButtonInner callbackUrl={callbackUrl} />
     </SessionProvider>
   );
 }

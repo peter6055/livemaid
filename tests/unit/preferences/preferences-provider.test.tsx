@@ -5,8 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PreferencesProvider, usePreferences } from "@/lib/preferences/provider";
 import { PREFERENCE_DEFAULTS, type UserPreferences } from "@/lib/preferences/core";
 
+// A controllable stand-in for next-themes: `theme` is the live setting, `setTheme` records what
+// the provider asks it to apply without feeding the value back (the provider must not rely on it).
+const themeMock = vi.hoisted(() => ({
+  theme: "system" as string | undefined,
+  setTheme: vi.fn<(value: string) => void>(),
+}));
+
 vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "system", setTheme: () => {} }),
+  useTheme: () => ({ theme: themeMock.theme, setTheme: themeMock.setTheme }),
 }));
 
 function deferred<T>() {
@@ -59,6 +66,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   localStorage.clear();
+  themeMock.theme = "system";
+  themeMock.setTheme.mockClear();
   get = deferred<Response>();
   patches = [];
   vi.stubGlobal(
@@ -252,5 +261,80 @@ describe("preference synchronization", () => {
     expect(preferences.prefs).toEqual(PREFERENCE_DEFAULTS);
     expect(fetch).not.toHaveBeenCalled();
     expect(localStorage.getItem("livemaid:preferences:pending:null")).toBeNull();
+  });
+});
+
+describe("theme restore", () => {
+  it("restores the stored theme once and never re-applies it later", async () => {
+    themeMock.theme = "light";
+    await mount();
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, theme: "dark" });
+
+    expect(themeMock.setTheme).toHaveBeenCalledTimes(1);
+    expect(themeMock.setTheme).toHaveBeenCalledWith("dark");
+
+    // A later external change to the live theme (e.g. another tab) must not be reversed...
+    await act(async () => {
+      themeMock.theme = "system";
+      preferences.update("usageAnalytics", true);
+    });
+    await tick();
+    expect(themeMock.setTheme).toHaveBeenCalledTimes(1);
+
+    // ...and no later preference write may re-apply the theme either.
+    await act(async () => preferences.update("viewMode", "list"));
+    await tick();
+    expect(themeMock.setTheme).toHaveBeenCalledTimes(1);
+  });
+
+  it("never overrides a theme chosen while the server read was in flight", async () => {
+    await mount();
+    await act(async () => preferences.update("theme", "light"));
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, theme: "dark" });
+
+    expect(themeMock.setTheme).not.toHaveBeenCalled();
+    expect(preferences.prefs.theme).toBe("light");
+  });
+
+  it("does not seed the account theme once the user has chosen one on this device", async () => {
+    localStorage.setItem("livemaid:theme-chosen", "1");
+    themeMock.theme = "light";
+    await mount();
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, theme: "dark" });
+
+    // The account snapshot says `dark`; the device's explicit choice (light) must win.
+    expect(themeMock.setTheme).not.toHaveBeenCalled();
+    expect(preferences.prefs.theme).toBe("dark");
+  });
+
+  it("records an explicit device choice so a reload keeps it", async () => {
+    await mount();
+    await act(async () => preferences.update("theme", "dark"));
+    expect(localStorage.getItem("livemaid:theme-chosen")).toBe("1");
+  });
+
+  it("treats an existing device theme as an explicit choice", async () => {
+    localStorage.setItem("theme", "light");
+    themeMock.theme = "light";
+    await mount();
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, theme: "dark" });
+
+    expect(themeMock.setTheme).not.toHaveBeenCalled();
+    expect(localStorage.getItem("livemaid:theme-chosen")).toBe("1");
+  });
+
+  it("never pushes the account's system default over the live theme", async () => {
+    // Cached preference is dark, the live device theme is light, and the account says system.
+    localStorage.setItem(
+      "livemaid:preferences:local",
+      JSON.stringify({ ...PREFERENCE_DEFAULTS, theme: "dark" }),
+    );
+    themeMock.theme = "light";
+    await mount();
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, theme: "system" });
+
+    // Seeding `system` can only replace a concrete light/dark choice, so it must be skipped.
+    expect(themeMock.setTheme).not.toHaveBeenCalled();
+    expect(preferences.prefs.theme).toBe("system");
   });
 });

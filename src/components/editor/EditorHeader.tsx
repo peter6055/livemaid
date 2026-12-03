@@ -18,6 +18,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { cardMenuContentClass, cardMenuItemClass } from "@/components/ui/card-menu";
 import { BrandLogo } from "@/components/BrandLogo";
 import {
   Loader2,
@@ -156,14 +157,14 @@ export function EditorHeader({
           >
             <Menu className="w-5 h-5" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-48 bg-background border-border">
+          <DropdownMenuContent align="start" className={cardMenuContentClass}>
             {!isDemo && (
               <DropdownMenuItem
                 onClick={(e) => {
                   e.preventDefault();
                   onNewDiagram();
                 }}
-                className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2"
+                className={cardMenuItemClass}
               >
                 <PlusSquare className="w-4 h-4" />
                 <span>New Diagram</span>
@@ -186,25 +187,19 @@ export function EditorHeader({
                   }
                 }}
               >
-                <DropdownMenuItem className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2">
+                <DropdownMenuItem className={cardMenuItemClass}>
                   <Copy className="w-4 h-4" />
                   <span>Duplicate</span>
                 </DropdownMenuItem>
               </a>
             )}
             {!isDemo && (
-              <DropdownMenuItem
-                onClick={onRename}
-                className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2"
-              >
+              <DropdownMenuItem onClick={onRename} className={cardMenuItemClass}>
                 <PencilLine className="w-4 h-4" />
                 <span>Rename</span>
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem
-              onClick={onVersionHistory}
-              className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2"
-            >
+            <DropdownMenuItem onClick={onVersionHistory} className={cardMenuItemClass}>
               <History className="w-4 h-4" />
               <span>Version History</span>
             </DropdownMenuItem>
@@ -217,9 +212,9 @@ export function EditorHeader({
                 updatePreference("theme", next);
                 setTheme(next);
               }}
-              className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex justify-between items-center w-full"
+              className={`${cardMenuItemClass} justify-between`}
             >
-              <span className="flex items-center gap-2">
+              <span className="flex items-center gap-2.5">
                 <Moon className="w-4 h-4" />
                 <span>Dark Mode</span>
               </span>
@@ -238,7 +233,7 @@ export function EditorHeader({
                 onNavigate("/", "Returning to Workspace...");
               }}
             >
-              <DropdownMenuItem className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2">
+              <DropdownMenuItem className={cardMenuItemClass}>
                 <LayoutDashboard className="w-4 h-4" />
                 <span>Dashboard</span>
               </DropdownMenuItem>
