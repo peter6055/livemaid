@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Issue #31: unify the node style popover. State diagrams keep the "Border" (stroke-dasharray)
 // line-style section (`showBorderStyle`), and the flowchart node toolbar replaces its three
@@ -18,6 +19,10 @@ async function openEditor(
   opts: { name: string; type: string; code: string },
 ) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: opts.name, type: opts.type, code: opts.code },
   });
   expect(res.ok()).toBeTruthy();
@@ -170,7 +175,12 @@ test.describe("state + flowchart unified style popover (issue #31)", () => {
       .poll(async () => readDiagramCode(request, id), { timeout: 10000 })
       .not.toContain("style Still");
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("flowchart: single Style trigger (no three color dropdowns), border present, fill+text toggle-off, reset", async ({
@@ -259,6 +269,11 @@ test.describe("state + flowchart unified style popover (issue #31)", () => {
       .poll(async () => readDiagramCode(request, id), { timeout: 10000 })
       .not.toContain("style A");
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 });

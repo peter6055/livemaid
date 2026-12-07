@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // PR: comment mode now places comment anchors on shapes (comment composers refactored).
 const SEED_CODE = `graph TD
@@ -8,6 +9,10 @@ let DIAGRAM_ID = "";
 
 test.beforeEach(async ({ request }) => {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      ...standaloneOwnerHeader(),
+    },
     data: { name: "Seed Comment Mode", type: "flowchart", code: SEED_CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -16,7 +21,12 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   if (DIAGRAM_ID) {
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        ...standaloneOwnerHeader(),
+      },
+    });
   }
 });
 

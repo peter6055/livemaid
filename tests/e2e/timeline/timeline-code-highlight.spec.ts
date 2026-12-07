@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Issue #24 (livemaid-project): clicking a timeline element on the canvas must
 // highlight the corresponding source line in the code editor, matching every
@@ -15,6 +16,10 @@ const CODE = [
 test.describe("Timeline canvas-to-code highlighting", () => {
   test("clicking a timeline event highlights its source line", async ({ page, request }) => {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: { name: "Timeline Code Highlight", type: "timeline", code: CODE },
     });
     expect(res.ok()).toBeTruthy();
@@ -51,7 +56,12 @@ test.describe("Timeline canvas-to-code highlighting", () => {
       await page.mouse.click(svgBox!.x + svgBox!.width / 2, svgBox!.y + svgBox!.height - 20);
       await expect(highlight).toHaveCount(0);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

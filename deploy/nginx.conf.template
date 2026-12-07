@@ -1,0 +1,256 @@
+# LiveMaid dedicated HTTPS ingress baseline (#247), signed transport (#254).
+# #246 extends the renderer block below; #250/#254 extend the same template. The ingress is the
+# only public listener and the only component that terminates TLS. It has no application-network
+# attachment: every request goes to the replay gate over a restricted Unix socket.
+#
+# This file is the FULL main config (load_module/js_engine must not be inside a conf.d include).
+# It is rendered by the image entrypoint with envsubst.
+#
+# Template variables:
+#   LIVEMAID_SERVER_NAME       public hostname this ingress serves (exact match, no wildcard)
+#   LIVEMAID_UPSTREAM          gate address, e.g. unix:/run/livemaid-ingress/gate.sock
+#   LIVEMAID_HOST_HEADER       canonical Host value sent to the app (deployment config)
+#   LIVEMAID_INGRESS_AUDIENCE  16-hex deployment audience from canonical BASE_URL
+#   LIVEMAID_INGRESS_PREFIX    canonical app base path (empty at root)
+#
+# TLS material is mounted read-only at /etc/livemaid/tls/{fullchain,privkey}.pem. Certificates
+# are operator-owned; this template never generates or trusts them.
+
+load_module modules/ngx_http_js_module.so;
+
+# No raw access/error log ever carries a peer, URL, header, assertion or signature.
+error_log /dev/null crit;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    # Bounded operational record: status/method/nginx-generated request id only. No peer, URL,
+    # query, assertion, signature, cookie, authorization or key bytes are logged.
+    log_format livemaid_ops escape=json '{"status":$status,"method":"$request_method","requestId":"$request_id"}';
+    access_log /dev/stdout livemaid_ops;
+    js_engine qjs;
+    js_import ingress from /etc/nginx/ingress-sign.js;
+
+    # The reserved peer is the edge's real connected address. No real_ip_header/set_real_ip_from:
+    # claimed XFF/CDN chains are attacker input and never establish an address here.
+    js_var $livemaid_payload;
+    js_var $livemaid_mac;
+    js_var $livemaid_audience "${LIVEMAID_INGRESS_AUDIENCE}";
+    js_var $livemaid_target_prefix "${LIVEMAID_INGRESS_PREFIX}";
+    js_set $livemaid_assertion ingress.assertion;
+    js_set $livemaid_signature ingress.signature;
+
+    upstream livemaid_gate {
+        server ${LIVEMAID_UPSTREAM};
+        keepalive 32;
+        keepalive_requests 1000;
+    }
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      close;
+    }
+
+    # Fallback security headers: only emitted when the application did not already set them, so
+    # the app's own CSP (including the sandboxed renderer policy) always wins.
+    map $upstream_http_strict_transport_security $livemaid_hsts {
+        ''      "max-age=31536000";
+        default '';
+    }
+    map $upstream_http_x_content_type_options $livemaid_xcto {
+        ''      "nosniff";
+        default '';
+    }
+    map $upstream_http_x_frame_options $livemaid_xfo {
+        ''      "DENY";
+        default '';
+    }
+    map $upstream_http_referrer_policy $livemaid_referrer {
+        ''      "no-referrer";
+        default '';
+    }
+    map $upstream_http_permissions_policy $livemaid_permissions {
+        ''      "camera=(), microphone=(), geolocation=(), payment=()";
+        default '';
+    }
+    # Nonce-less fallback for framework-normalization 308 and ingress 502/504. When
+    # the app already set a policy (including the nonce shell and the sandboxed
+    # renderer policy) the map is empty and nginx emits nothing, so there is never a
+    # second cumulative CSP.
+    map $upstream_http_content_security_policy $livemaid_csp {
+        ''      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        default '';
+    }
+    # The renderer may only be framed by the app on a successful 200. A missing or
+    # errored renderer response gets the normal denial framing.
+    map $status $livemaid_renderer_xfo {
+        200     '';
+        default 'DENY';
+    }
+    # API responses are private and non-storable even when the ingress itself answers
+    # (normalization 308, upstream 502/504). Upstream Vary is left untouched so every
+    # app/RSC/encoding selector survives; Cookie is appended only when the upstream
+    # value does not already carry it (and never beside a dominant wildcard).
+    map $upstream_http_vary $livemaid_api_vary {
+        ''                       "Cookie";
+        ~*(^|,)\s*cookie(\s*,|$) '';
+        ~*(^|,)\s*\*(\s*,|$)     '';
+        default                  "Cookie";
+    }
+
+    # Unknown SNI: reject before any HTTP request is read. A sibling deployment must not be able
+    # to borrow this ingress by pointing its own DNS name at it.
+    server {
+        listen ${LIVEMAID_LISTEN} ssl default_server;
+        http2 on;
+        server_name _;
+        ssl_reject_handshake on;
+        # A valid SNI with a non-matching Host is routed here after the handshake; answer 421
+        # instead of leaking a default document.
+        location / {
+            return 421;
+        }
+    }
+
+    server {
+        listen ${LIVEMAID_LISTEN} ssl;
+        http2 on;
+        server_name ${LIVEMAID_SERVER_NAME};
+
+        ssl_certificate     /etc/livemaid/tls/fullchain.pem;
+        ssl_certificate_key /etc/livemaid/tls/privkey.pem;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_session_timeout 1d;
+        ssl_session_cache   shared:livemaid_tls:10m;
+        ssl_session_tickets off;
+
+        server_tokens off;
+        # Host is a routing key, never a trust boundary: only the exact deployment hostname is served.
+        if ($host != "${LIVEMAID_SERVER_NAME}") {
+            return 421;
+        }
+
+        client_max_body_size 32m;
+
+        # API-only cache finalization (#250). This location must precede the renderer
+        # regex. It covers app routes and ingress-generated early 308/502/504; the app's
+        # private policy is replaced by the same exact value, Vary is deduplicated and
+        # Set-Cookie/Location/Allow/Retry-After pass through untouched.
+        location ~ ^/(?:[^/]+/)?api(?:/|$) {
+            proxy_pass http://livemaid_gate;
+            proxy_http_version 1.1;
+            proxy_next_upstream off;
+
+            proxy_set_header Host ${LIVEMAID_HOST_HEADER};
+            proxy_set_header X-Forwarded-Host ${LIVEMAID_HOST_HEADER};
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Port 443;
+            proxy_set_header X-Forwarded-For "";
+            proxy_set_header X-Real-IP "";
+            proxy_set_header Forwarded "";
+            proxy_set_header True-Client-IP "";
+            proxy_set_header CF-Connecting-IP "";
+            proxy_set_header X-Middleware-Rewrite "";
+            proxy_set_header X-Middleware-Set-Cookies "";
+            proxy_set_header X-Middleware-Request-Headers "";
+            proxy_set_header X-Middleware-Subrequest "";
+            proxy_set_header X-Middleware-Next "";
+            proxy_set_header X-LiveMaid-Ingress $livemaid_assertion;
+            proxy_set_header X-LiveMaid-Ingress-Signature $livemaid_signature;
+            proxy_buffering off;
+            proxy_hide_header X-Powered-By;
+
+            # Replace only the upstream cache policy; leave Vary lines intact and add
+            # Cookie as a separate line solely when the upstream lacks it.
+            proxy_hide_header Cache-Control;
+            add_header Cache-Control "private, no-store, max-age=0" always;
+            add_header Vary $livemaid_api_vary always;
+
+            add_header Strict-Transport-Security $livemaid_hsts always;
+            add_header X-Content-Type-Options $livemaid_xcto always;
+            add_header X-Frame-Options $livemaid_xfo always;
+            add_header Referrer-Policy $livemaid_referrer always;
+            add_header Permissions-Policy $livemaid_permissions always;
+            add_header Content-Security-Policy $livemaid_csp always;
+        }
+
+        # Exact generated renderer asset, optionally behind the configured app base
+        # path. Case-sensitive and anchored: uppercase names/suffixes fall through to
+        # location / and receive the normal DENY/fallback set.
+        location ~ ^/(?:[^/]+/)*renderer/mermaid[.]html$ {
+            # The renderer owns its complete CSP (opaque sandbox, embeddable) and is the
+            # only response without X-Frame-Options. On any non-200 the map above emits
+            # DENY. Common headers are still supplied when the app did not set them.
+            add_header X-Frame-Options $livemaid_renderer_xfo always;
+            add_header Strict-Transport-Security $livemaid_hsts always;
+            add_header X-Content-Type-Options $livemaid_xcto always;
+            add_header Referrer-Policy $livemaid_referrer always;
+            add_header Permissions-Policy $livemaid_permissions always;
+            add_header Content-Security-Policy $livemaid_csp always;
+            proxy_hide_header X-Powered-By;
+            proxy_pass http://livemaid_gate;
+            proxy_http_version 1.1;
+            proxy_next_upstream off;
+            # Overwrite, never trust, every client-supplied forwarding/assertion header.
+            proxy_set_header Host ${LIVEMAID_HOST_HEADER};
+            proxy_set_header X-Forwarded-Host ${LIVEMAID_HOST_HEADER};
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Port 443;
+            proxy_set_header X-Forwarded-For "";
+            proxy_set_header X-Real-IP "";
+            proxy_set_header Forwarded "";
+            proxy_set_header True-Client-IP "";
+            proxy_set_header CF-Connecting-IP "";
+            proxy_set_header X-Middleware-Rewrite "";
+            proxy_set_header X-Middleware-Set-Cookies "";
+            proxy_set_header X-Middleware-Request-Headers "";
+            proxy_set_header X-Middleware-Subrequest "";
+            proxy_set_header X-Middleware-Next "";
+            proxy_set_header X-LiveMaid-Ingress $livemaid_assertion;
+            proxy_set_header X-LiveMaid-Ingress-Signature $livemaid_signature;
+            proxy_buffering off;
+            # Set-Cookie lines pass through untouched (multiplicity preserved).
+        }
+
+        location / {
+            proxy_pass http://livemaid_gate;
+            proxy_http_version 1.1;
+            proxy_next_upstream off;
+
+            # Overwrite, never trust, client-supplied forwarding/authority headers.
+            proxy_set_header Host ${LIVEMAID_HOST_HEADER};
+            proxy_set_header X-Forwarded-Host ${LIVEMAID_HOST_HEADER};
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Port 443;
+            proxy_set_header X-Forwarded-For "";
+            proxy_set_header X-Real-IP "";
+            proxy_set_header Forwarded "";
+            proxy_set_header True-Client-IP "";
+            proxy_set_header CF-Connecting-IP "";
+            proxy_set_header X-Middleware-Rewrite "";
+            proxy_set_header X-Middleware-Set-Cookies "";
+            proxy_set_header X-Middleware-Request-Headers "";
+            proxy_set_header X-Middleware-Subrequest "";
+            proxy_set_header X-Middleware-Next "";
+            proxy_set_header X-LiveMaid-Ingress $livemaid_assertion;
+            proxy_set_header X-LiveMaid-Ingress-Signature $livemaid_signature;
+            # WebSocket / streaming hook (event and chat surfaces).
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_read_timeout 3600s;
+            proxy_send_timeout 3600s;
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_hide_header X-Powered-By;
+
+            add_header Strict-Transport-Security $livemaid_hsts always;
+            add_header X-Content-Type-Options $livemaid_xcto always;
+            add_header X-Frame-Options $livemaid_xfo always;
+            add_header Referrer-Policy $livemaid_referrer always;
+            add_header Permissions-Policy $livemaid_permissions always;
+            add_header Content-Security-Policy $livemaid_csp always;
+        }
+    }
+}

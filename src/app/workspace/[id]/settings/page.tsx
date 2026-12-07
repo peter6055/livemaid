@@ -1,5 +1,4 @@
-import { auth, isAuthEnabled } from "@/lib/auth";
-import { isDemoMode } from "@/lib/env";
+import { getPageSession } from "@/lib/auth/pageAccess";
 import { getWorkspaceById } from "@/lib/auth/workspace";
 import { Button } from "@/components/ui/button";
 import { connection } from "next/server";
@@ -15,17 +14,15 @@ export default async function WorkspaceSettingsPage({
   await connection();
 
   const { id: workspaceId } = await params;
-  const isDemo = isDemoMode();
-  const authEnabled = await isAuthEnabled();
-  const session = !isDemo && authEnabled ? await auth() : null;
 
-  let workspaceName = "Workspace";
-  try {
-    const workspace = await getWorkspaceById(workspaceId);
-    if (workspace) workspaceName = workspace.name;
-  } catch {
-    // If the database is unavailable, fall back to the workspace id placeholder.
-  }
+  // Authorize before reading workspace metadata. A DB failure here propagates instead of
+  // being rendered as a successful placeholder.
+  const session = await getPageSession(
+    `/workspace/${encodeURIComponent(workspaceId)}/settings`,
+    workspaceId,
+  );
+  const workspace = await getWorkspaceById(workspaceId);
+  const workspaceName = workspace?.name ?? "Workspace";
 
   return (
     <main className="p-6">

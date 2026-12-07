@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Issue #17: dragging a SELECTED timeline event must keep THAT event selected after the move.
 // The old handler selected the drop-slot anchor (targetId) instead of the dragged node
@@ -20,6 +21,10 @@ let DIAGRAM_ID = "";
 
 test.beforeEach(async ({ request }) => {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Seed Timeline Drag Selection", type: "timeline", code: SEED_CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -28,7 +33,12 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   if (DIAGRAM_ID) {
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   }
 });
 

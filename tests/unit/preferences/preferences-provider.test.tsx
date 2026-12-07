@@ -4,6 +4,12 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PreferencesProvider, usePreferences } from "@/lib/preferences/provider";
 import { PREFERENCE_DEFAULTS, type UserPreferences } from "@/lib/preferences/core";
+import {
+  captureClientLifetime,
+  installClientIdentity,
+  invalidateClientIdentity,
+  type ClientOwner,
+} from "@/lib/clientIdentity";
 
 // A controllable stand-in for next-themes: `theme` is the live setting, `setTheme` records what
 // the provider asks it to apply without feeding the value back (the provider must not rely on it).
@@ -16,6 +22,22 @@ vi.mock("next-themes", () => ({
   useTheme: () => ({ theme: themeMock.theme, setTheme: themeMock.setTheme }),
 }));
 
+const LOCAL: ClientOwner = { deploymentId: "dep", userId: "local", workspaceId: null };
+const A: ClientOwner = { deploymentId: "dep", userId: "user-a", workspaceId: "ws-a" };
+const B: ClientOwner = { deploymentId: "dep", userId: "user-b", workspaceId: "ws-b" };
+
+function projection(owner: ClientOwner): string {
+  return JSON.stringify([owner.deploymentId, owner.userId, null]);
+}
+const cacheKey = (owner: ClientOwner) =>
+  `livemaid:preferences:v2:${encodeURIComponent(projection(owner))}`;
+const pendingKey = (owner: ClientOwner) =>
+  `livemaid:preferences:pending:v2:${encodeURIComponent(projection(owner))}`;
+
+function envelope(owner: ClientOwner, patch: Partial<UserPreferences>) {
+  return JSON.stringify({ ownerKey: projection(owner), patch });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -26,8 +48,12 @@ function deferred<T>() {
 
 let preferences: ReturnType<typeof usePreferences>;
 let root: ReturnType<typeof createRoot>;
-let get: ReturnType<typeof deferred<Response>>;
-let patches: { body: Partial<UserPreferences>; response: ReturnType<typeof deferred<Response>> }[];
+let gets: ReturnType<typeof deferred<Response>>[];
+let patches: {
+  body: Partial<UserPreferences>;
+  headers: Headers;
+  response: ReturnType<typeof deferred<Response>>;
+}[];
 
 function Consumer() {
   const value = usePreferences();
@@ -37,21 +63,32 @@ function Consumer() {
   return null;
 }
 
-async function mount(ownerId: string | null = "local") {
+function installOwner(owner: ClientOwner | null) {
+  invalidateClientIdentity("identity");
+  if (owner) installClientIdentity(owner, owner.workspaceId ? "workspace" : "standalone");
+}
+
+async function mount(owner: ClientOwner | null = LOCAL) {
+  installOwner(owner);
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
     root.render(
-      <PreferencesProvider ownerId={ownerId}>
+      <PreferencesProvider ownerId={owner?.userId ?? null}>
         <Consumer />
       </PreferencesProvider>,
     );
   });
 }
 
+/** Drive an identity change while the provider stays mounted (unit-level generation fencing). */
+async function switchOwner(owner: ClientOwner) {
+  await act(async () => installClientIdentity(owner, "workspace"));
+}
+
 async function hydrate(stored = true, prefs = PREFERENCE_DEFAULTS) {
-  await act(async () => get.resolve(Response.json({ preferences: prefs, stored })));
+  await act(async () => gets.at(-1)!.resolve(Response.json({ preferences: prefs, stored })));
 }
 
 async function tick() {
@@ -68,14 +105,22 @@ beforeEach(() => {
   localStorage.clear();
   themeMock.theme = "system";
   themeMock.setTheme.mockClear();
-  get = deferred<Response>();
+  gets = [];
   patches = [];
   vi.stubGlobal(
     "fetch",
     vi.fn((_url: string, init?: RequestInit) => {
-      if (init?.method !== "PATCH") return get.promise;
+      if (init?.method !== "PATCH") {
+        const response = deferred<Response>();
+        gets.push(response);
+        return response.promise;
+      }
       const response = deferred<Response>();
-      patches.push({ body: JSON.parse(init.body as string), response });
+      patches.push({
+        body: JSON.parse(init.body as string),
+        headers: new Headers(init.headers),
+        response,
+      });
       return response.promise;
     }),
   );
@@ -84,6 +129,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root?.unmount());
   document.body.replaceChildren();
+  invalidateClientIdentity("identity");
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -95,6 +141,8 @@ describe("preference synchronization", () => {
     await act(async () => preferences.update("usageAnalytics", true));
     await tick();
     expect(patches[0].body).toEqual({ usageAnalytics: true });
+    // The queued write carries the captured user-projected owner, not the workspace tuple.
+    expect(patches[0].headers.get("x-livemaid-owner")).toBe(projection(LOCAL));
 
     await act(async () => {
       preferences.update("usageAnalytics", false);
@@ -137,7 +185,7 @@ describe("preference synchronization", () => {
     expect(patches[1].body).toEqual({ usageAnalytics: true, debugReporting: true });
     await acknowledge(1);
     await act(async () => root.unmount());
-    get = deferred<Response>();
+    gets = [];
     await mount();
     await hydrate(true, { ...PREFERENCE_DEFAULTS, usageAnalytics: true, debugReporting: true });
     expect(preferences.prefs).toMatchObject({ usageAnalytics: true, debugReporting: true });
@@ -146,18 +194,16 @@ describe("preference synchronization", () => {
 
   it("seeds a new account with this session's consent only, then saves an in-flight revocation", async () => {
     localStorage.setItem(
-      "livemaid:preferences:local",
-      JSON.stringify({
-        ...PREFERENCE_DEFAULTS,
-        theme: "dark",
-        debugReporting: true,
-      }),
+      cacheKey(LOCAL),
+      envelope(LOCAL, { ...PREFERENCE_DEFAULTS, theme: "dark", debugReporting: true }),
     );
+    // Obsolete ownerId-only keys are deleted on sight, never adopted.
     localStorage.setItem(
       "livemaid:preferences:pending:local",
       JSON.stringify({ debugReporting: true }),
     );
     await mount();
+    expect(localStorage.getItem("livemaid:preferences:pending:local")).toBeNull();
     await act(async () => preferences.update("usageAnalytics", true));
     await tick();
     expect(patches).toHaveLength(0);
@@ -195,7 +241,7 @@ describe("preference synchronization", () => {
     await act(async () => preferences.update("usageAnalytics", false));
     await acknowledge(0, 503);
     await act(async () => root.unmount());
-    get = deferred<Response>();
+    gets = [];
     await mount();
     await hydrate(true, { ...PREFERENCE_DEFAULTS, usageAnalytics: true });
     expect(patches[1].body).toEqual({ usageAnalytics: false });
@@ -205,7 +251,7 @@ describe("preference synchronization", () => {
 
   it("keeps local editing and retry available when the initial GET fails", async () => {
     await mount();
-    await act(async () => get.resolve(Response.json({}, { status: 503 })));
+    await act(async () => gets[0].resolve(Response.json({}, { status: 503 })));
     await act(async () => preferences.update("viewMode", "list"));
     await tick();
     expect(patches[0].body).toEqual({ viewMode: "list" });
@@ -215,23 +261,20 @@ describe("preference synchronization", () => {
 
   it("never carries one account's cache, consent, or outbox into the next account", async () => {
     localStorage.setItem(
-      "livemaid:preferences:user-a",
-      JSON.stringify({ ...PREFERENCE_DEFAULTS, debugReporting: true }),
+      cacheKey(A),
+      envelope(A, { ...PREFERENCE_DEFAULTS, debugReporting: true }),
     );
-    localStorage.setItem(
-      "livemaid:preferences:pending:user-a",
-      JSON.stringify({ debugReporting: true }),
-    );
+    localStorage.setItem(pendingKey(A), envelope(A, { debugReporting: true }));
 
-    await mount("user-a");
+    await mount(A);
     await hydrate(true);
     await tick();
     expect(patches[0].body).toEqual({ debugReporting: true });
     await acknowledge(0, 503);
     await act(async () => root.unmount());
 
-    get = deferred<Response>();
-    await mount("user-b");
+    gets = [];
+    await mount(B);
     expect(preferences.prefs.debugReporting).toBe(false);
     await hydrate(true, { ...PREFERENCE_DEFAULTS, debugReporting: false });
     await tick();
@@ -239,21 +282,22 @@ describe("preference synchronization", () => {
     expect(preferences.prefs.debugReporting).toBe(false);
     // user-a's failed consent patch is never replayed onto user-b.
     expect(patches).toHaveLength(1);
-    expect(
-      JSON.parse(localStorage.getItem("livemaid:preferences:pending:user-a") ?? "null"),
-    ).toEqual({ debugReporting: true });
-    expect(localStorage.getItem("livemaid:preferences:pending:user-b")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(pendingKey(A)) ?? "null")).toEqual({
+      ownerKey: projection(A),
+      patch: { debugReporting: true },
+    });
+    expect(localStorage.getItem(pendingKey(B))).toBeNull();
     expect(localStorage.getItem("livemaid:preferences:pending")).toBeNull();
   });
 
   it("reads no preference key and issues no request without an owner", async () => {
-    const consented = JSON.stringify({
+    const consented = envelope(LOCAL, {
       ...PREFERENCE_DEFAULTS,
       usageAnalytics: true,
       debugReporting: true,
     });
     localStorage.setItem("livemaid:preferences", consented);
-    localStorage.setItem("livemaid:preferences:local", consented);
+    localStorage.setItem(cacheKey(LOCAL), consented);
 
     await mount(null);
 
@@ -261,6 +305,94 @@ describe("preference synchronization", () => {
     expect(preferences.prefs).toEqual(PREFERENCE_DEFAULTS);
     expect(fetch).not.toHaveBeenCalled();
     expect(localStorage.getItem("livemaid:preferences:pending:null")).toBeNull();
+    // No owner: nothing is read, so the other user's envelope survives untouched.
+    expect(localStorage.getItem(cacheKey(LOCAL))).toBe(consented);
+  });
+
+  it("ignores stale GET, PATCH and finally across owner generations", async () => {
+    await mount(A);
+    const lifetimeA = captureClientLifetime()!;
+
+    // A's GET is still in flight when the server identity becomes B.
+    await switchOwner(B);
+    await act(async () =>
+      gets[0].resolve(
+        Response.json({
+          preferences: { ...PREFERENCE_DEFAULTS, usageAnalytics: true },
+          stored: true,
+        }),
+      ),
+    );
+    expect(preferences.prefs).toEqual(PREFERENCE_DEFAULTS);
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, viewMode: "list" });
+    expect(preferences.prefs.viewMode).toBe("list");
+    expect(preferences.prefs.usageAnalytics).toBe(false);
+
+    // A new A generation queues a PATCH; B arriving while it is in flight must not acknowledge it.
+    await switchOwner(A);
+    await hydrate(true, { ...PREFERENCE_DEFAULTS, viewMode: "list" });
+    await act(async () => preferences.update("usageAnalytics", true));
+    await tick();
+    const patchA = patches[0];
+    expect(patchA.body).toEqual({ usageAnalytics: true });
+
+    await switchOwner(B);
+    expect(captureClientLifetime()!.owner.userId).toBe("user-b");
+    await act(async () => patchA.response.resolve(Response.json({}, { status: 200 })));
+    await tick();
+
+    expect(preferences.prefs.usageAnalytics).toBe(false);
+    expect(preferences.prefs.viewMode).toBe("list");
+    expect(JSON.parse(localStorage.getItem(pendingKey(A)) ?? "null")).toEqual({
+      ownerKey: projection(A),
+      patch: { usageAnalytics: true },
+    });
+    expect(lifetimeA.generation).toBeLessThan(captureClientLifetime()!.generation);
+  });
+
+  it("does not read a mismatched or obsolete owner envelope", async () => {
+    // A correctly-keyed envelope whose payload belongs to someone else is not adopted.
+    localStorage.setItem(
+      cacheKey(LOCAL),
+      JSON.stringify({
+        ownerKey: projection(A),
+        patch: { ...PREFERENCE_DEFAULTS, usageAnalytics: true, debugReporting: true },
+      }),
+    );
+    localStorage.setItem(
+      pendingKey(LOCAL),
+      JSON.stringify({ ownerKey: projection(A), patch: { usageAnalytics: true } }),
+    );
+    localStorage.setItem("livemaid:preferences:local", JSON.stringify({ usageAnalytics: true }));
+    localStorage.setItem("livemaid:theme-chosen", "1");
+
+    await mount(LOCAL);
+    await hydrate(true);
+
+    expect(preferences.prefs).toEqual(PREFERENCE_DEFAULTS);
+    expect(localStorage.getItem("livemaid:preferences:local")).toBeNull();
+    expect(localStorage.getItem("livemaid:theme-chosen")).toBe("1");
+    // The stale outbox is neither sent nor adopted by this owner.
+    await tick();
+    expect(patches).toHaveLength(0);
+  });
+
+  it("retains pending edits when localStorage fails", async () => {
+    const storage = window.localStorage;
+    const setItem = vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+      if (key.includes("pending")) throw new DOMException("QuotaExceededError");
+      Storage.prototype.setItem.call(storage, key, value);
+    });
+
+    await mount();
+    await hydrate();
+    await act(async () => preferences.update("usageAnalytics", true));
+    await tick();
+
+    expect(patches[0].body).toEqual({ usageAnalytics: true });
+    await acknowledge(0);
+    expect(preferences.prefs.usageAnalytics).toBe(true);
+    setItem.mockRestore();
   });
 });
 
@@ -326,8 +458,8 @@ describe("theme restore", () => {
   it("never pushes the account's system default over the live theme", async () => {
     // Cached preference is dark, the live device theme is light, and the account says system.
     localStorage.setItem(
-      "livemaid:preferences:local",
-      JSON.stringify({ ...PREFERENCE_DEFAULTS, theme: "dark" }),
+      cacheKey(LOCAL),
+      envelope(LOCAL, { ...PREFERENCE_DEFAULTS, theme: "dark" }),
     );
     themeMock.theme = "light";
     await mount();

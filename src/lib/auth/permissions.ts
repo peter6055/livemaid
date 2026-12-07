@@ -1,6 +1,7 @@
 import { ObjectId } from "mongodb";
 import type { DbMembership } from "@/lib/db/collections";
 import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
+import { effectiveMembershipAuthority } from "./mutationVisibility";
 
 export class AuthorizationError extends Error {
   code = "FORBIDDEN" as const;
@@ -15,17 +16,26 @@ export class AuthorizationError extends Error {
 // that is not plain 24-hex is absent data, not a server error.
 const OBJECT_ID_HEX = /^[0-9a-fA-F]{24}$/;
 
+/**
+ * The current active membership with only its *effective* authority projected: a staged
+ * promotion still reads as its previous role until the granting operation completes, and a
+ * removed tombstone is never returned. Missing grant proof throws instead of guessing.
+ */
 export async function getMembership(
   userId: string,
   workspaceId: string,
 ): Promise<DbMembership | null> {
   if (!OBJECT_ID_HEX.test(userId) || !OBJECT_ID_HEX.test(workspaceId)) return null;
   const memberships = await getMembershipsCollection();
-  return memberships.findOne({
+  const row = await memberships.findOne({
     userId: new ObjectId(userId),
     workspaceId: new ObjectId(workspaceId),
     status: "active",
   });
+  if (!row) return null;
+  const authority = await effectiveMembershipAuthority(row);
+  if (!authority || authority.status !== "active") return null;
+  return { ...row, role: authority.role, status: "active" };
 }
 
 export async function isUserActive(userId: string): Promise<boolean> {

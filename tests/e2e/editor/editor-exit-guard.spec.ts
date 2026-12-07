@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // ED-09: unsaved work must survive navigation. Back with no edits leaves immediately; Back with
 // unsaved edits shows the in-app "Leave this editor?" dialog (Stay keeps the editor).
@@ -6,6 +7,10 @@ const CODE = "flowchart TD\n  A[Alpha] --> B[Beta]";
 
 async function seed(request: APIRequestContext) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      ...standaloneOwnerHeader(),
+    },
     data: { name: "Exit guard", type: "flowchart", code: CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -23,7 +28,12 @@ test.describe("unsaved-exit guard", () => {
       await expect(page.getByRole("dialog", { name: /Leave this editor/i })).toHaveCount(0);
       await expect.poll(() => page.url(), { timeout: 10000 }).not.toContain(`/editor/${id}`);
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+          ...standaloneOwnerHeader(),
+        },
+      });
     }
   });
 
@@ -59,7 +69,12 @@ test.describe("unsaved-exit guard", () => {
       await dialog.getByRole("button", { name: "Leave Editor" }).click();
       await expect.poll(() => page.url(), { timeout: 10000 }).not.toContain(`/editor/${id}`);
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+          ...standaloneOwnerHeader(),
+        },
+      });
     }
   });
 });

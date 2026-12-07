@@ -92,7 +92,9 @@ async function mockMembers(page: Page, viewerIsAdmin = true, mutationDelayMs = 0
     });
     if (request.method() === "PATCH") {
       const target = members.find((member) => request.url().endsWith(member._id));
-      if (target) target.active = (JSON.parse(body || "{}").active as boolean) ?? target.active;
+      const patch = JSON.parse(body || "{}") as { role?: "admin" | "member" };
+      // The manager only ever sends role; record it the way the API would persist it.
+      if (target && patch.role) target.role = patch.role;
     }
     if (request.method() === "DELETE") {
       const index = members.findIndex((member) => request.url().endsWith(member._id));
@@ -138,13 +140,27 @@ test("hides the workspace section from non-admins", async ({ page }) => {
 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Appearance" })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Preferences" })).toHaveAttribute(
+  await expect(dialog.getByRole("button", { name: "Appearance" })).toHaveAttribute(
     "data-active",
     "true",
   );
   await expect(dialog.getByText("Workspace", { exact: true })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "General", exact: true })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Members", exact: true })).toHaveCount(0);
+});
+
+test("about shows the version and the project repository link", async ({ page }) => {
+  await page.goto(appPath(`/workspace/${workspaceId}`));
+  await openSettings(page);
+
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "About", exact: true }).click();
+  await expect(dialog.getByRole("heading", { name: "About" })).toBeVisible();
+  await expect(dialog.getByText("Version", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("link", { name: /GitHub/ })).toHaveAttribute(
+    "href",
+    "https://github.com/peter6055/livemaid",
+  );
 });
 
 test("changes theme segments and persists telemetry switches", async ({ page }) => {
@@ -160,6 +176,7 @@ test("changes theme segments and persists telemetry switches", async ({ page }) 
   await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
 
   if (!(await page.getByRole("dialog").count())) await openSettings(page);
+  await page.getByRole("button", { name: "Privacy" }).click();
   await page.getByRole("switch", { name: "Usage data" }).click();
   await page.getByRole("switch", { name: "Debug data" }).click();
   await expect
@@ -170,24 +187,28 @@ test("changes theme segments and persists telemetry switches", async ({ page }) 
             name.startsWith("livemaid:preferences:") &&
             !name.startsWith("livemaid:preferences:pending:"),
         );
-        const raw = JSON.parse((key && localStorage.getItem(key)) || "{}");
+        const raw = JSON.parse((key && localStorage.getItem(key)) || "{}").patch ?? {};
         return { usageAnalytics: raw.usageAnalytics, debugReporting: raw.debugReporting };
       }),
     )
     .toEqual({ usageAnalytics: true, debugReporting: true });
 });
 
-test("shows compact member counts, invite controls, status, and row actions", async ({ page }) => {
+test("shows compact member counts, invite controls, read-only status, and row actions", async ({
+  page,
+}) => {
   const mutations = await mockMembers(page, true, 1_000);
   await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
 
   await expect(page.getByText("3 members")).toBeVisible();
   await expect(page.getByText("1 pending")).toBeVisible();
   await expect(page.getByTestId("member-row")).toHaveCount(3);
+  // Account activation is not a workspace capability: status is read-only text, never a switch.
+  await expect(page.getByRole("switch")).toHaveCount(0);
+  const memberRow = page.getByTestId("member-row").filter({ hasText: "member@example.com" });
+  await expect(memberRow.getByText("Active", { exact: true })).toBeVisible();
   const pendingRow = page.getByTestId("member-row").filter({ hasText: "pending@example.com" });
-  await expect(
-    pendingRow.getByRole("switch", { name: "pending@example.com is pending acceptance" }),
-  ).toBeDisabled();
+  await expect(pendingRow.getByText("Pending", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Email address")).toBeVisible();
   await expect(page.getByRole("button", { name: "Send invite" })).toBeVisible();
 
@@ -203,18 +224,18 @@ test("shows compact member counts, invite controls, status, and row actions", as
     }),
   );
 
-  const memberRow = page.getByTestId("member-row").filter({ hasText: "member@example.com" });
-  const memberSwitch = memberRow.getByRole("switch", {
-    name: "Active status for member@example.com",
-  });
-  await memberSwitch.click();
-  await expect(memberSwitch).toBeDisabled();
-  await expect(memberSwitch).toHaveAttribute("aria-busy", "true");
-  await expect(memberRow.locator('[data-slot="member-toggle-spinner"]')).toBeVisible();
-  await expect(memberRow.getByText("Inactive", { exact: true })).toBeVisible();
-  expect(mutations).toContainEqual(
-    expect.objectContaining({ method: "PATCH", body: { active: false } }),
-  );
+  // Role editing stays real and sends only the supported {role} object.
+  const roleSelect = memberRow.getByRole("combobox", { name: "Role for member@example.com" });
+  await roleSelect.click();
+  await page.getByRole("option", { name: "Admin" }).click();
+  await expect(roleSelect).toContainText("admin");
+  await roleSelect.click();
+  await page.getByRole("option", { name: "Member" }).click();
+  await expect(roleSelect).toContainText("member");
+  expect(mutations.filter(({ method }) => method === "PATCH").map(({ body }) => body)).toEqual([
+    { role: "admin" },
+    { role: "member" },
+  ]);
 
   await memberRow.getByRole("button", { name: "Remove member@example.com" }).click();
   await expect(page.getByRole("alertdialog")).toContainText("Remove member?");
@@ -235,6 +256,12 @@ test("shows compact member counts, invite controls, status, and row actions", as
   await expect(removeTrigger.locator('[data-slot="member-remove-spinner"]')).toBeVisible();
   await expect(memberRow).toHaveCount(0);
   expect(mutations.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  expect(
+    mutations
+      .filter(({ method }) => method === "PATCH")
+      .map(({ body }) => body)
+      .every((body) => !Object.prototype.hasOwnProperty.call(body as object, "active")),
+  ).toBe(true);
 });
 
 test("clearly locks member management for non-admin viewers", async ({ page }) => {

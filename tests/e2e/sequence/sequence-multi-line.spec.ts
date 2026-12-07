@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // The diagram under test is seeded at runtime via the API (this suite must be
 // self-contained: `data/` is gitignored, so a hardcoded diagram id can never be
@@ -19,6 +20,10 @@ let MULTILINE_SEQ_ID = "";
 test.describe("Sequence multi-line message selection and hover (PR #74)", () => {
   test.beforeAll(async ({ request }) => {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Seed Multi-line Sequence (PR #74)",
         type: "sequence",
@@ -32,7 +37,12 @@ test.describe("Sequence multi-line message selection and hover (PR #74)", () => 
 
   test.afterAll(async ({ request }) => {
     if (MULTILINE_SEQ_ID) {
-      await request.delete(`/api/diagrams/${MULTILINE_SEQ_ID}`);
+      await request.delete(`/api/diagrams/${MULTILINE_SEQ_ID}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 

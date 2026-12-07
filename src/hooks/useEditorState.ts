@@ -4,7 +4,7 @@ import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
 import { DiagramDocument } from "@/lib/api/storage";
 import { toast } from "sonner";
-import mermaid from "mermaid";
+import { nextMermaidRenderId, renderSafeMermaid, resetMermaidRenderer } from "@/lib/mermaid-client";
 import { FONT_OPTIONS } from "@/lib/diagrams/constants";
 import {
   saveOfflineEdit,
@@ -12,6 +12,14 @@ import {
   clearOfflineEdit,
   type OfflineEdit,
 } from "@/lib/offlineStorage";
+import {
+  captureClientLifetime,
+  invalidateClientIdentity,
+  isCurrentClientLifetime,
+  setClientUnsavedWork,
+  type ClientLifetime,
+} from "@/lib/clientIdentity";
+import { useClientIdentity } from "@/lib/clientIdentityProvider";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 
 const DEBOUNCE_MS = 1500;
@@ -27,15 +35,23 @@ export interface OfflineConflict {
   serverCode: string;
 }
 
+/** Result of an immediate save attempt, used by callers that gate a success message on it. */
+export type SaveOutcome = "saved" | "conflict" | "failed" | "offline" | "cancelled";
+
 // `isDemo` is passed in from the (runtime-rendered) editor page rather than read
 // from `process.env.NEXT_PUBLIC_DEMO_MODE`, which would be baked into the client
 // bundle at build time and could not be toggled by a runtime env var.
 export function useEditorState(documentId: string, isDemo: boolean = false) {
+  const identity = useClientIdentity();
+  const generation = identity.generation;
+
   const [doc, setDoc] = useState<DiagramDocument | null>(null);
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [saving, setSaving] = useState(false);
+  // A retry must never race an in-flight save of the previous snapshot (it would use a stale base).
+  const savingRef = useRef(false);
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   // True from the moment the user edits until the debounced auto-save has been confirmed by the
   // server. The editor's `beforeunload` guard reads this ref to warn ONLY when there is unsaved
@@ -77,17 +93,34 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   // Resumed on the next online transition (or an explicit conflict resolution, which clears
   // the cache entirely).
   const retryPausedRef = useRef(false);
+  // Monotonic render sequence: an older Mermaid render must never overwrite a newer owner/edit.
+  const renderSequenceRef = useRef(0);
+
+  const cachedEditFor = useCallback(
+    (lifetime: ClientLifetime | null): OfflineEdit | null => {
+      if (!lifetime) return null;
+      const persistent = getOfflineEdit(lifetime.owner, documentId);
+      if (persistent) return persistent;
+      const memory = inMemoryPendingRef.current;
+      return memory && memory.ownerKey === lifetime.ownerKey && memory.diagramId === documentId
+        ? memory
+        : null;
+    },
+    [documentId],
+  );
 
   // Settle a pending edit once the server is known to hold `pendingCode`. Clears the cache
   // (persistent + in-memory), updates the base, clears the pending/dirty flags, and resets the
   // retry budget so a fresh edit gets fresh attempts.
   const settlePending = useCallback(
-    (pendingCode: string) => {
-      clearOfflineEdit(documentId);
+    (pendingCode: string, lifetime: ClientLifetime | null) => {
+      if (!lifetime) return;
+      clearOfflineEdit(lifetime.owner, documentId);
       inMemoryPendingRef.current = null;
       baseCodeRef.current = pendingCode;
       setOfflinePending(false);
       hasUnsavedChangesRef.current = false;
+      setClientUnsavedWork(false);
       retryAttemptRef.current = 0;
     },
     [documentId],
@@ -100,126 +133,171 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
 
   const renderIdRef = useRef<string | null>(null);
 
+  // Owner switch / unmount aborts the private frame generation so a late reply
+  // for the previous diagram cannot reach the next owner.
   useEffect(() => {
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: "default",
-      securityLevel: "loose", // allow clicks
-      flowchart: { htmlLabels: true },
-    });
-  }, []);
+    return () => resetMermaidRenderer();
+  }, [documentId, generation]);
 
-  const renderMermaid = useCallback(async (mermaidCode: string, onResetSelection?: () => void) => {
-    if (mermaidCode.trim().length === 0) {
-      setParseError(null);
+  const renderMermaid = useCallback(
+    async (mermaidCode: string, lifetime: ClientLifetime | null, onResetSelection?: () => void) => {
+      const sequence = ++renderSequenceRef.current;
+      const live = () =>
+        sequence === renderSequenceRef.current && (!lifetime || isCurrentClientLifetime(lifetime));
+      if (mermaidCode.trim().length === 0) {
+        setParseError(null);
+        setSvgContent("");
+        renderIdRef.current = null;
+        if (onResetSelection) onResetSelection();
+        return;
+      }
+
+      try {
+        setParseError(null);
+        const id = nextMermaidRenderId();
+        const { svg } = await renderSafeMermaid(id, mermaidCode);
+        if (!live()) return;
+        renderIdRef.current = id;
+        const interactiveSvg = addInteractionHelpersToSvg(svg);
+        setSvgContent(interactiveSvg);
+
+        // Try to extract theme
+        const match = mermaidCode.match(/theme:\s*(?:'|")?([^'"\s\n]+)/);
+        if (match) {
+          const parsedTheme = match[1].trim();
+          setCurrentTheme(VALID_MERMAID_THEMES.has(parsedTheme) ? parsedTheme : "default");
+        } else {
+          setCurrentTheme("default");
+        }
+
+        // Try to extract font. We parse the full value to support nested quotes like
+        // fontFamily: '"Inter Variable", sans-serif'.
+        const fontLineMatch = mermaidCode.match(/fontFamily:\s*([^\n\r]+)/);
+        if (fontLineMatch) {
+          let fontVal = fontLineMatch[1].trim();
+          if (
+            (fontVal.startsWith("'") && fontVal.endsWith("'")) ||
+            (fontVal.startsWith('"') && fontVal.endsWith('"'))
+          ) {
+            fontVal = fontVal.slice(1, -1);
+          }
+
+          const normalizedFont = fontVal.replace(/["']/g, "").toLowerCase();
+          const found = FONT_OPTIONS.find((f) => {
+            const optionPrimary = f.value.split(",")[0].replace(/["']/g, "").trim().toLowerCase();
+            return normalizedFont.includes(optionPrimary);
+          });
+
+          setCurrentFont(found?.label || "Default");
+        } else {
+          setCurrentFont("Default");
+        }
+
+        if (onResetSelection) {
+          onResetSelection();
+        }
+      } catch (e) {
+        if (!live()) return;
+        const errorMessage = e instanceof Error ? e.message : "Syntax Error";
+        setParseError(errorMessage);
+        getTelemetry()?.addBreadcrumb({
+          category: "render",
+          message: "Mermaid render failed",
+          level: "error",
+          data: { documentId },
+        });
+      }
+    },
+    [documentId],
+  );
+
+  // Blank all private state synchronously when the owner/generation changes, then load the new key.
+  useEffect(() => {
+    const lifetime = captureClientLifetime();
+    if (!lifetime && !isDemo) {
+      // No validated identity: never hydrate or restore a draft; leave the editor blank.
+      setDoc(null);
+      setCode("");
       setSvgContent("");
-      renderIdRef.current = null;
-      if (onResetSelection) onResetSelection();
+      setParseError(null);
+      setLoading(false);
       return;
     }
 
-    try {
-      setParseError(null);
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: "default",
-        securityLevel: "loose", // allow clicks
-        flowchart: { htmlLabels: true },
-      });
-      await mermaid.parse(mermaidCode, { suppressErrors: true });
-      const id = `mermaid-svg-${Date.now()}`;
-      renderIdRef.current = id;
-      const { svg } = await mermaid.render(id, mermaidCode);
-      const interactiveSvg = addInteractionHelpersToSvg(svg);
-      setSvgContent(interactiveSvg);
+    let cancelled = false;
+    const live = () =>
+      !cancelled && (isDemo || (lifetime !== null && isCurrentClientLifetime(lifetime)));
 
-      // Try to extract theme
-      const match = mermaidCode.match(/theme:\s*(?:'|")?([^'"\s\n]+)/);
-      if (match) {
-        const parsedTheme = match[1].trim();
-        setCurrentTheme(VALID_MERMAID_THEMES.has(parsedTheme) ? parsedTheme : "default");
-      } else {
-        setCurrentTheme("default");
-      }
+    setDoc(null);
+    setCode("");
+    setSvgContent("");
+    setParseError(null);
+    setNotFound(false);
+    setConflict(null);
+    setOfflinePending(false);
+    setSyncing(false);
+    setLoading(true);
+    baseCodeRef.current = "";
+    hasUnsavedChangesRef.current = false;
+    inMemoryPendingRef.current = null;
+    retryAttemptRef.current = 0;
+    retryPausedRef.current = false;
+    setClientUnsavedWork(false);
 
-      // Try to extract font. We parse the full value to support nested quotes like
-      // fontFamily: '"Inter Variable", sans-serif'.
-      const fontLineMatch = mermaidCode.match(/fontFamily:\s*([^\n\r]+)/);
-      if (fontLineMatch) {
-        let fontVal = fontLineMatch[1].trim();
-        if (
-          (fontVal.startsWith("'") && fontVal.endsWith("'")) ||
-          (fontVal.startsWith('"') && fontVal.endsWith('"'))
-        ) {
-          fontVal = fontVal.slice(1, -1);
-        }
-
-        const normalizedFont = fontVal.replace(/["']/g, "").toLowerCase();
-        const found = FONT_OPTIONS.find((f) => {
-          const optionPrimary = f.value.split(",")[0].replace(/["']/g, "").trim().toLowerCase();
-          return normalizedFont.includes(optionPrimary);
-        });
-
-        setCurrentFont(found?.label || "Default");
-      } else {
-        setCurrentFont("Default");
-      }
-
-      if (onResetSelection) {
-        onResetSelection();
-      }
-    } catch (e) {
-      const errorMessage = e instanceof Error ? e.message : "Syntax Error";
-      setParseError(errorMessage);
-      getTelemetry()?.addBreadcrumb({
-        category: "render",
-        message: "Mermaid render failed",
-        level: "error",
-        data: { documentId },
-      });
-    }
-  }, []);
-
-  // Fetch Initial Data
-  useEffect(() => {
-    // Replay a cached offline edit over whatever state we have. Used on successful loads
-    // (the pending edit wins over the stale server copy; the sync-on-reconnect effect then
-    // auto-resolves or surfaces a conflict) and on failed loads (a fully offline reload
-    // must not blank the editor).
     const restoreCachedEdit = (edit: OfflineEdit) => {
+      if (!live()) return;
       setCode(edit.pendingCode);
-      renderMermaid(edit.pendingCode);
+      void renderMermaid(edit.pendingCode, lifetime);
       baseCodeRef.current = edit.baseCode;
       hasUnsavedChangesRef.current = true;
+      setClientUnsavedWork(true);
       setOfflinePending(true);
     };
 
     const fetchDoc = async () => {
       try {
         const startTime = Date.now();
-        const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`));
+        const res = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}`),
+          undefined,
+          lifetime ?? undefined,
+        );
+        if (!live()) return;
         if (res.ok) {
           const data = await res.json();
+          if (!live()) return;
           setDoc(data);
           setCode(data.code);
-          renderMermaid(data.code);
+          void renderMermaid(data.code, lifetime);
           baseCodeRef.current = data.code;
           getTelemetry()?.addBreadcrumb({
             category: "editor",
             message: "Diagram loaded",
             data: { documentId },
           });
-          const cachedEdit = getOfflineEdit(documentId);
+          const cachedEdit = cachedEditFor(lifetime);
           if (cachedEdit) restoreCachedEdit(cachedEdit);
+        } else if (res.status === 401) {
+          invalidateClientIdentity("identity");
+          return "cancelled";
         } else if (res.status === 404) {
           // The requested diagram does not exist — surface a dedicated not-found screen
           // instead of silently rendering an empty editor. 404 wins over any cached edit.
+          if (!live()) return;
           setNotFound(true);
+        } else if (res.status === 403) {
+          if (res.headers.get("x-livemaid-workspace-denied") === "1") {
+            invalidateClientIdentity("denied");
+            return "cancelled";
+          }
+          if (!live()) return;
+          toast.error("Failed to load diagram");
         } else {
-          const cachedEdit = getOfflineEdit(documentId);
+          // Reachable server failure (503/5xx): a validated owner may restore its own draft.
+          const cachedEdit = cachedEditFor(lifetime);
           if (cachedEdit) {
             restoreCachedEdit(cachedEdit);
-          } else {
+          } else if (live()) {
             toast.error("Failed to load diagram");
           }
         }
@@ -228,7 +306,8 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           await new Promise((resolve) => setTimeout(resolve, 600 - elapsedTime));
         }
       } catch {
-        const cachedEdit = getOfflineEdit(documentId);
+        if (!live()) return;
+        const cachedEdit = cachedEditFor(lifetime);
         if (cachedEdit) {
           restoreCachedEdit(cachedEdit);
         } else {
@@ -236,16 +315,27 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           getTelemetry()?.captureMessage("Failed to load diagram", "error", { documentId });
         }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
-    fetchDoc();
-  }, [documentId, renderMermaid]);
+    void fetchDoc();
+    return () => {
+      cancelled = true;
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      resetMermaidRenderer();
+    };
+  }, [documentId, generation, isDemo, renderMermaid, cachedEditFor]);
 
-  // Auto-Save Logic
+  // Auto-Save Logic. Immediately cache unsaved code (online debounce included) so a crash/reload
+  // cannot lose it; a successful ACK clears only the matching owner/id snapshot.
   const cacheOfflineEdit = useCallback(
-    (newCode: string) => {
+    (newCode: string, lifetime: ClientLifetime | null) => {
+      if (!lifetime) return;
       const edit: OfflineEdit = {
+        ownerKey: lifetime.ownerKey,
         diagramId: documentId,
         baseCode: baseCodeRef.current,
         pendingCode: newCode,
@@ -254,72 +344,96 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
       // Always keep an in-memory copy so the edit survives even if localStorage is full/disabled;
       // the persistent write is best-effort on top of it.
       inMemoryPendingRef.current = edit;
-      saveOfflineEdit(edit);
+      saveOfflineEdit(lifetime.owner, edit);
       retryAttemptRef.current = 0; // fresh edit → fresh retry budget
       setOfflinePending(true);
       hasUnsavedChangesRef.current = true;
+      setClientUnsavedWork(true);
     },
     [documentId],
   );
 
   const saveCode = useCallback(
-    async (newCode: string) => {
+    async (newCode: string, capturedLifetime?: ClientLifetime | null): Promise<SaveOutcome> => {
+      const lifetime = capturedLifetime ?? captureClientLifetime();
       // Offline at fire time: cache locally instead of hitting the network; the
       // sync-on-reconnect effect replays the cached edit once connectivity returns.
       // `saving` is deliberately untouched — no request is in flight.
       if (isOfflineRef.current) {
-        cacheOfflineEdit(newCode);
-        return;
+        cacheOfflineEdit(newCode, lifetime);
+        return "offline";
       }
+      if (!lifetime) return "cancelled";
+      savingRef.current = true;
       setSaving(true);
       try {
         // Conditional update: `expectedCode` is the server state we last saw. A 409 means the
         // server moved on — e.g. the user edited offline and reconnected within the debounce
         // window, or another tab saved — so surface a conflict instead of silently clobbering
         // the concurrent change.
-        const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: newCode, expectedCode: baseCodeRef.current }),
-        });
+        const res = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}`),
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: newCode, expectedCode: baseCodeRef.current }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return "cancelled";
         if (res.status === 409) {
           const serverDoc = await res.json();
-          cacheOfflineEdit(newCode);
+          if (!isCurrentClientLifetime(lifetime)) return "cancelled";
+          if (serverDoc?.error === "owner_changed") {
+            invalidateClientIdentity("identity");
+            return "cancelled";
+          }
+          cacheOfflineEdit(newCode, lifetime);
           retryPausedRef.current = true;
           setConflict({
             baseCode: baseCodeRef.current,
             pendingCode: newCode,
             serverCode: serverDoc.code,
           });
-          return;
+          return "conflict";
+        }
+        if (res.status === 401) {
+          invalidateClientIdentity("identity");
+          return "cancelled";
+        }
+        if (res.status === 403) {
+          if (res.headers.get("x-livemaid-workspace-denied") === "1") {
+            invalidateClientIdentity("denied");
+            return "cancelled";
+          }
+          toast.error("Failed to auto-save");
+          return "failed";
         }
         if (!res.ok) {
           // Server responded with an error — surface it, keep the dirty flag, do NOT
           // cache as an offline edit (the server is reachable; this is not an outage).
           toast.error("Failed to auto-save");
           getTelemetry()?.captureMessage("Auto-save failed", "error", { documentId });
-          return;
+          return "failed";
         }
 
         const updatedDoc = await res.json();
+        if (!isCurrentClientLifetime(lifetime)) return "cancelled";
         setDoc(updatedDoc);
         baseCodeRef.current = newCode;
         retryAttemptRef.current = 0;
         if (codeRef.current === newCode) {
           // This PUT carried the latest editor snapshot — safe to settle.
-          clearOfflineEdit(documentId);
-          inMemoryPendingRef.current = null;
-          setOfflinePending(false);
-          hasUnsavedChangesRef.current = false;
+          settlePending(newCode, lifetime);
         } else {
           // A newer edit exists (an older PUT completed late) — keep the pending state and
           // rebase the cached edit onto this newly confirmed server code so the pending sync
           // applies cleanly instead of surfacing a stale-base conflict.
-          const cached = getOfflineEdit(documentId) ?? inMemoryPendingRef.current;
+          const cached = cachedEditFor(lifetime);
           if (cached) {
             const rebased: OfflineEdit = { ...cached, baseCode: newCode };
             inMemoryPendingRef.current = rebased;
-            saveOfflineEdit(rebased);
+            saveOfflineEdit(lifetime.owner, rebased);
           }
         }
         getTelemetry()?.addBreadcrumb({
@@ -327,17 +441,21 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           message: "Auto-save succeeded",
           data: { documentId },
         });
+        return "saved";
       } catch {
-        // The request itself threw (network dropped mid-flight while the browser still
-        // reports online) — cache locally so the edit is never lost.
-        cacheOfflineEdit(newCode);
+        // An abort is cancellation, never an offline draft. Only a real network failure while
+        // this lifetime is still current caches the edit.
+        if (!isCurrentClientLifetime(lifetime)) return "cancelled";
+        cacheOfflineEdit(newCode, lifetime);
         toast.error("Offline: changes saved locally and will sync when reconnected");
+        return "offline";
         // Keep the dirty flag set so the unload guard still protects the unsaved edit.
       } finally {
-        setSaving(false);
+        savingRef.current = false;
+        if (isCurrentClientLifetime(lifetime)) setSaving(false);
       }
     },
-    [documentId, cacheOfflineEdit],
+    [documentId, cacheOfflineEdit, settlePending, cachedEditFor],
   );
 
   const handleCodeChange = useCallback(
@@ -345,7 +463,8 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
       const newCode = value || "";
       setCode(newCode);
 
-      renderMermaid(newCode, onResetSelection);
+      const lifetime = captureClientLifetime();
+      void renderMermaid(newCode, lifetime, onResetSelection);
 
       if (isDemo) return;
 
@@ -353,22 +472,55 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
       // unload guard reads this ref so it warns ONLY while there is genuinely unsaved work in the
       // pipeline (debounce window + in-flight PUT), never when everything is already persisted.
       hasUnsavedChangesRef.current = true;
+      setClientUnsavedWork(true);
+
+      // Capture the owner at scheduling time; a changed cookie must not retarget this write.
+      cacheOfflineEdit(newCode, lifetime);
 
       // Trigger auto-save
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = setTimeout(() => {
-        saveCode(newCode);
+        if (isCurrentClientLifetime(lifetime)) void saveCode(newCode, lifetime);
       }, DEBOUNCE_MS);
     },
-    [renderMermaid, saveCode, isDemo],
+    [renderMermaid, saveCode, isDemo, cacheOfflineEdit],
+  );
+
+  // Immediate conditional save used by rollback: the caller receives the real outcome so it can
+  // only report success after the server acknowledgement.
+  const rollbackToCode = useCallback(
+    async (value: string): Promise<SaveOutcome> => {
+      const newCode = value || "";
+      setCode(newCode);
+      codeRef.current = newCode;
+
+      const lifetime = captureClientLifetime();
+      void renderMermaid(newCode, lifetime);
+
+      if (isDemo) return "failed";
+
+      hasUnsavedChangesRef.current = true;
+      setClientUnsavedWork(true);
+      cacheOfflineEdit(newCode, lifetime);
+
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      if (!lifetime) return "cancelled";
+      return saveCode(newCode, lifetime);
+    },
+    [renderMermaid, saveCode, isDemo, cacheOfflineEdit],
   );
 
   // Replay a cached offline edit against the server. Idempotent via `syncingRef`.
   const syncPendingEdit = useCallback(async () => {
     if (syncingRef.current) return;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     // Prefer the persistent cache; fall back to the in-memory copy retained when
     // localStorage persistence failed, so the edit is still replayed this session.
-    const edit = getOfflineEdit(documentId) ?? inMemoryPendingRef.current;
+    const edit = cachedEditFor(lifetime);
     if (!edit) {
       setOfflinePending(false);
       return;
@@ -378,30 +530,41 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     try {
       // Conditional PUT: the server rejects with 409 + its current doc when the base this
       // edit was built on no longer matches — a single atomic check, no GET→PUT race window.
-      const putRes = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: edit.pendingCode, expectedCode: edit.baseCode }),
-      });
+      const putRes = await apiFetch(
+        appUrl(`/api/diagrams/${documentId}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: edit.pendingCode, expectedCode: edit.baseCode }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (putRes.ok) {
         const updatedDoc = await putRes.json();
+        if (!isCurrentClientLifetime(lifetime)) return;
         setDoc(updatedDoc);
         // Only settle when the replayed snapshot is still the current edit. If the user made a
         // newer edit during the sync, leave the cache, pending flag, and dirty flag intact so
         // the newer edit is preserved and still protected by the unload guard.
         if (codeRef.current === edit.pendingCode) {
-          settlePending(edit.pendingCode);
+          settlePending(edit.pendingCode, lifetime);
           toast.success("Back online — your changes are synced");
         }
       } else if (putRes.status === 409) {
         const serverDoc = await putRes.json();
+        if (!isCurrentClientLifetime(lifetime)) return;
+        if (serverDoc?.error === "owner_changed") {
+          invalidateClientIdentity("identity");
+          return;
+        }
         const serverCode: string = serverDoc.code;
         if (serverCode === edit.pendingCode) {
           // A prior PUT already landed but its response was lost — the server holds our edit.
           // Settle without re-PUTting, still guarded by the current-snapshot check.
           setDoc(serverDoc);
           if (codeRef.current === edit.pendingCode) {
-            settlePending(edit.pendingCode);
+            settlePending(edit.pendingCode, lifetime);
             toast.success("Back online — your changes are synced");
           }
         } else {
@@ -411,17 +574,23 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           retryPausedRef.current = true;
           setConflict({ baseCode: edit.baseCode, pendingCode: edit.pendingCode, serverCode });
         }
+      } else if (putRes.status === 401) {
+        invalidateClientIdentity("identity");
+      } else if (putRes.status === 403) {
+        if (putRes.headers.get("x-livemaid-workspace-denied") === "1") {
+          invalidateClientIdentity("denied");
+        }
       }
       // Other non-ok statuses: server-side failure — keep the cache; retried on the next
       // attempt. Silent by design.
     } catch {
       // Network error — keep the cache and pending flag; retried via backoff / next online
-      // transition. Silent by design.
+      // transition. Silent by design. An abort is not cached (the lifetime is already stale).
     } finally {
       syncingRef.current = false;
-      setSyncing(false);
+      if (isCurrentClientLifetime(lifetime)) setSyncing(false);
     }
-  }, [documentId, settlePending]);
+  }, [documentId, settlePending, cachedEditFor]);
 
   useEffect(() => {
     // `loading` gate ensures the initial fetch has settled (and any cached edit was
@@ -431,7 +600,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     // detected or cancelled — see the retry effect below).
     retryPausedRef.current = false;
     void syncPendingEdit();
-  }, [isDemo, isOnline, loading, syncPendingEdit]);
+  }, [isDemo, isOnline, loading, generation, syncPendingEdit]);
 
   // Bounded backoff auto-retry. A save can throw while the browser still reports online (server
   // recovering / transient blip) — the isOnline-driven effect above never re-fires in that case,
@@ -441,16 +610,30 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   // Paused while a conflict is pending (or was cancelled) — retried only on a new online
   // transition or an explicit resolution.
   useEffect(() => {
-    if (isDemo || !isOnline || loading || syncing) return;
+    if (isDemo || !isOnline || loading || syncing || saving) return;
     if (conflict !== null || retryPausedRef.current) return;
-    const edit = getOfflineEdit(documentId) ?? inMemoryPendingRef.current;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
+    const edit = cachedEditFor(lifetime);
     if (!edit) return;
     if (retryAttemptRef.current >= RETRY_MAX) return;
     const delay = RETRY_BASE_MS * 2 ** retryAttemptRef.current;
     retryAttemptRef.current += 1;
     const t = setTimeout(() => void syncPendingEdit(), delay);
     return () => clearTimeout(t);
-  }, [isDemo, isOnline, loading, syncing, conflict, documentId, offlinePending, syncPendingEdit]);
+  }, [
+    isDemo,
+    isOnline,
+    loading,
+    syncing,
+    saving,
+    conflict,
+    documentId,
+    generation,
+    offlinePending,
+    syncPendingEdit,
+    cachedEditFor,
+  ]);
 
   const resolveConflict = useCallback(
     async (mode: "mine" | "server" | "cancel") => {
@@ -460,16 +643,20 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         setConflict(null);
         return;
       }
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       if (mode === "server") {
+        if (!isCurrentClientLifetime(lifetime)) return;
         // The server already holds this code — adopt it locally, no PUT needed.
         setCode(conflict.serverCode);
-        renderMermaid(conflict.serverCode);
-        clearOfflineEdit(documentId);
+        void renderMermaid(conflict.serverCode, lifetime);
+        clearOfflineEdit(lifetime.owner, documentId);
         inMemoryPendingRef.current = null;
         retryAttemptRef.current = 0;
         baseCodeRef.current = conflict.serverCode;
         setOfflinePending(false);
         hasUnsavedChangesRef.current = false;
+        setClientUnsavedWork(false);
         setDoc((prev) => (prev ? { ...prev, code: conflict.serverCode } : prev));
         setConflict(null);
         return;
@@ -478,27 +665,44 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         // Conditional on the server version the user just reviewed and chose to override: if
         // yet another save landed in the meantime, re-surface the conflict with the fresher
         // server copy instead of silently overwriting it.
-        const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: conflict.pendingCode, expectedCode: conflict.serverCode }),
-        });
+        const res = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}`),
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: conflict.pendingCode, expectedCode: conflict.serverCode }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (res.status === 409) {
           const serverDoc = await res.json();
+          if (!isCurrentClientLifetime(lifetime)) return;
+          if (serverDoc?.error === "owner_changed") {
+            invalidateClientIdentity("identity");
+            return;
+          }
           setConflict({ ...conflict, serverCode: serverDoc.code });
+          return;
+        }
+        if (res.status === 401) {
+          invalidateClientIdentity("identity");
           return;
         }
         if (!res.ok) throw new Error("Failed to resolve conflict");
         const updatedDoc = await res.json();
+        if (!isCurrentClientLifetime(lifetime)) return;
         setDoc(updatedDoc);
         // Same current-snapshot guard as the auto-sync path: only settle when the resolved code
         // is still what's on screen, so a newer edit made mid-request isn't clobbered.
         if (codeRef.current === conflict.pendingCode) {
-          settlePending(conflict.pendingCode);
+          settlePending(conflict.pendingCode, lifetime);
         }
         setConflict(null);
       } catch {
-        toast.error("Failed to sync — still offline");
+        if (isCurrentClientLifetime(lifetime)) {
+          toast.error("Failed to sync — still offline");
+        }
       }
     },
     [conflict, documentId, renderMermaid, settlePending],
@@ -525,6 +729,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     isBlankDiagram: code.trim().length === 0,
     renderIdRef,
     handleCodeChange,
+    rollbackToCode,
     hasUnsavedChangesRef,
     isOffline,
     offlinePending,
@@ -717,7 +922,7 @@ export function addInteractionHelpersToSvg(svgString: string): string {
       clone.setAttribute("opacity", "0.01");
       clone.setAttribute(
         "style",
-        "stroke-width: 50px !important; stroke: transparent !important; fill: none !important; opacity: 0.01 !important; cursor: pointer !important; pointer-events: stroke !important; stroke-dasharray: none !important;",
+        "stroke-width: 50px !important; stroke: transparent !important; fill: none !important; opacity: 0.01 !important; cursor: pointer !important; pointer-events: stroke !important;",
       );
       if (path.parentNode) {
         path.parentNode.insertBefore(clone, path);
@@ -746,7 +951,7 @@ export function addInteractionHelpersToSvg(svgString: string): string {
       clone.setAttribute("opacity", "0.01");
       clone.setAttribute(
         "style",
-        "stroke-width: 50px !important; stroke: transparent !important; fill: none !important; opacity: 0.01 !important; cursor: pointer !important; pointer-events: stroke !important; stroke-dasharray: none !important;",
+        "stroke-width: 50px !important; stroke: transparent !important; fill: none !important; opacity: 0.01 !important; cursor: pointer !important; pointer-events: stroke !important;",
       );
       if (path.parentNode) {
         path.parentNode.insertBefore(clone, path);

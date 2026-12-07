@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Flowchart subgraph nesting (issue #41): drag a WHOLE subgraph into another
 // subgraph so it becomes a nested child. The moved group keeps its identity +
@@ -18,6 +19,10 @@ let DIAGRAM_ID = "";
 
 test.beforeEach(async ({ request }) => {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Seed Subgraph Nesting", type: "flowchart", code: SEED_CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -26,7 +31,12 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   if (DIAGRAM_ID) {
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   }
 });
 

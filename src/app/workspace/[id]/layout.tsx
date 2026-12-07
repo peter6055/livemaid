@@ -1,9 +1,5 @@
-import { auth, isAuthEnabled } from "@/lib/auth";
-import { isDemoMode } from "@/lib/env";
-import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import { appUrl } from "@/lib/api/url";
-import { loginPath } from "@/lib/auth/redirects";
+import { getPageSession } from "@/lib/auth/pageAccess";
 
 export default async function WorkspaceLayout({
   children,
@@ -13,16 +9,12 @@ export default async function WorkspaceLayout({
   params: Promise<{ id: string }>;
 }) {
   await connection();
-  const isDemo = isDemoMode();
-  const authEnabled = await isAuthEnabled();
+  const { id } = await params;
 
-  if (!isDemo && authEnabled) {
-    const session = await auth();
-    if (!session) {
-      const { id } = await params;
-      redirect(appUrl(loginPath(`/workspace/${id}`)));
-    }
-  }
+  // Layout admission is not a substitute for the per-page guards below (Next does not
+  // re-run a layout for every navigation and child segments still execute), but no
+  // workspace child renders without current membership authority.
+  await getPageSession(`/workspace/${encodeURIComponent(id)}`, id);
 
   return <>{children}</>;
 }

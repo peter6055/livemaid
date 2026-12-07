@@ -20,11 +20,15 @@ vi.mock("@/lib/api/storage", () => ({}));
 import { toast } from "sonner";
 import { useEditorState, type OfflineConflict } from "@/hooks/useEditorState";
 import { saveOfflineEdit, getOfflineEdit } from "@/lib/offlineStorage";
+import { installClientIdentity, ownerKey, type ClientOwner } from "@/lib/clientIdentity";
+import { ClientIdentityProvider } from "@/lib/clientIdentityProvider";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const DIAGRAM_ID = "test-diagram";
 const STORAGE_URL = `/api/diagrams/${DIAGRAM_ID}`;
+const OWNER: ClientOwner = { deploymentId: "dep", userId: "user-a", workspaceId: "ws-1" };
+const OTHER_OWNER: ClientOwner = { deploymentId: "dep", userId: "user-b", workspaceId: "ws-1" };
 
 type Hook = ReturnType<typeof useEditorState>;
 
@@ -42,7 +46,13 @@ function renderHook(): { result: { current: Hook } } {
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
-    root.render(createElement(Probe));
+    root.render(
+      createElement(
+        ClientIdentityProvider,
+        { initialOwner: OWNER, mode: "standalone" },
+        createElement(Probe),
+      ),
+    );
   });
   unmountCurrent = () => {
     act(() => {
@@ -151,7 +161,13 @@ async function loadDoc(): Promise<{ result: { current: Hook } }> {
 }
 
 function seedCache(baseCode: string, pendingCode: string): void {
-  saveOfflineEdit({ diagramId: DIAGRAM_ID, baseCode, pendingCode, updatedAt: Date.now() });
+  saveOfflineEdit(OWNER, {
+    ownerKey: ownerKey(OWNER),
+    diagramId: DIAGRAM_ID,
+    baseCode,
+    pendingCode,
+    updatedAt: Date.now(),
+  });
 }
 
 beforeEach(() => {
@@ -189,7 +205,8 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     });
     await flush(1600);
 
-    expect(getOfflineEdit(DIAGRAM_ID)).toEqual({
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toEqual({
+      ownerKey: ownerKey(OWNER),
       diagramId: DIAGRAM_ID,
       baseCode: "SERVER_V1",
       pendingCode: "OFFLINE_V1",
@@ -211,7 +228,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
 
     expect(net.putBodies).toEqual([{ code: "V2", expectedCode: "SERVER_V1" }]);
     expect(result.current.doc?.code).toBe("V2");
-    expect(getOfflineEdit(DIAGRAM_ID)).toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull();
     expect(result.current.offlinePending).toBe(false);
     expect(result.current.hasUnsavedChangesRef.current).toBe(false);
   });
@@ -229,7 +246,8 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     await flush(1600);
 
     expect(net.putBodies).toHaveLength(0);
-    expect(getOfflineEdit(DIAGRAM_ID)).toEqual({
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toEqual({
+      ownerKey: ownerKey(OWNER),
       diagramId: DIAGRAM_ID,
       baseCode: "SERVER_V1",
       pendingCode: "V3",
@@ -260,7 +278,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     await flush(200);
 
     expect(net.putBodies).toEqual([{ code: "PENDING", expectedCode: "BASE" }]);
-    expect(getOfflineEdit(DIAGRAM_ID)).toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull();
     expect(result.current.offlinePending).toBe(false);
     expect(result.current.hasUnsavedChangesRef.current).toBe(false);
     expect(result.current.code).toBe("PENDING");
@@ -290,7 +308,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
       serverCode: "CHANGED_ON_SERVER",
     });
     expect(net.putBodies).toHaveLength(0);
-    expect(getOfflineEdit(DIAGRAM_ID)).not.toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).not.toBeNull();
     expect(result.current.syncing).toBe(false);
   });
 
@@ -315,7 +333,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     await flush(200);
 
     expect(net.putBodies).toEqual([{ code: "PENDING", expectedCode: "CHANGED_ON_SERVER" }]);
-    expect(getOfflineEdit(DIAGRAM_ID)).toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull();
     expect(result.current.conflict).toBeNull();
     expect(result.current.offlinePending).toBe(false);
     expect(result.current.hasUnsavedChangesRef.current).toBe(false);
@@ -346,8 +364,8 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     });
     await flush(1600);
 
-    expect(getOfflineEdit(DIAGRAM_ID)).toBeNull();
-    expect(result.current.offlinePending).toBe(false);
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("V5");
+    expect(result.current.offlinePending).toBe(true);
     expect(result.current.hasUnsavedChangesRef.current).toBe(true);
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith("Failed to auto-save");
   });
@@ -377,7 +395,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
       });
       await flush(1600);
 
-      expect(getOfflineEdit(DIAGRAM_ID)).toBeNull(); // persistence failed
+      expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull(); // persistence failed
       expect(result.current.offlinePending).toBe(true);
 
       act(() => {
@@ -444,7 +462,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
 
     expect(result.current.conflict).toBeNull();
     expect(net.putBodies).toHaveLength(0); // no redundant PUT
-    expect(getOfflineEdit(DIAGRAM_ID)).toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull();
     expect(result.current.offlinePending).toBe(false);
     expect(result.current.hasUnsavedChangesRef.current).toBe(false);
   });
@@ -461,7 +479,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     });
     await flush(1600);
 
-    expect(getOfflineEdit(DIAGRAM_ID)?.pendingCode).toBe("V_THROW");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("V_THROW");
     expect(net.putBodies).toHaveLength(0);
     expect(result.current.offlinePending).toBe(true);
 
@@ -471,7 +489,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     await flush(2500); // first retry fires at 2s
 
     expect(net.putBodies).toEqual([{ code: "V_THROW", expectedCode: "SERVER_V1" }]);
-    expect(getOfflineEdit(DIAGRAM_ID)).toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull();
     expect(result.current.offlinePending).toBe(false);
     expect(result.current.hasUnsavedChangesRef.current).toBe(false);
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Back online — your changes are synced");
@@ -526,7 +544,8 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
       result.current.handleCodeChange("V3");
     });
     await flush(1600);
-    expect(getOfflineEdit(DIAGRAM_ID)).toEqual({
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toEqual({
+      ownerKey: ownerKey(OWNER),
       diagramId: DIAGRAM_ID,
       baseCode: "SERVER_V1",
       pendingCode: "V3",
@@ -545,7 +564,8 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     expect(result.current.code).toBe("V3"); // editor untouched
     expect(result.current.hasUnsavedChangesRef.current).toBe(true);
     expect(result.current.offlinePending).toBe(true);
-    expect(getOfflineEdit(DIAGRAM_ID)).toEqual({
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toEqual({
+      ownerKey: ownerKey(OWNER),
       diagramId: DIAGRAM_ID,
       baseCode: "V2", // rebased onto the newly confirmed server code
       pendingCode: "V3",
@@ -558,9 +578,117 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
       { code: "V2", expectedCode: "SERVER_V1" },
       { code: "V3", expectedCode: "V2" },
     ]);
-    expect(getOfflineEdit(DIAGRAM_ID)).toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull();
     expect(result.current.offlinePending).toBe(false);
     expect(result.current.hasUnsavedChangesRef.current).toBe(false);
     expect(result.current.conflict).toBeNull();
+  });
+});
+
+describe("useEditorState rollback acknowledgement", () => {
+  it("reports success only after the conditional save lands", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+
+    let outcome: string | undefined;
+    await act(async () => {
+      outcome = await result.current.rollbackToCode("ROLLED_BACK");
+    });
+
+    expect(outcome).toBe("saved");
+    expect(net.putBodies).toEqual([{ code: "ROLLED_BACK", expectedCode: "SERVER_V1" }]);
+    expect(result.current.doc?.code).toBe("ROLLED_BACK");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(false);
+  });
+
+  it("reports a conflict on 409 without claiming success", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+    net.serverDoc = makeDoc("MOVED");
+
+    let outcome: string | undefined;
+    await act(async () => {
+      outcome = await result.current.rollbackToCode("ROLLED_BACK");
+    });
+
+    expect(outcome).toBe("conflict");
+    expect(net.putBodies).toHaveLength(0);
+    expect(result.current.conflict).not.toBeNull();
+  });
+
+  it("reports failure on a server error and on a network throw", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+    net.failPutStatus = 503;
+
+    let outcome: string | undefined;
+    await act(async () => {
+      outcome = await result.current.rollbackToCode("ROLLED_BACK");
+    });
+    expect(outcome).toBe("failed");
+
+    net.failPutStatus = null;
+    net.offline = true;
+    await act(async () => {
+      outcome = await result.current.rollbackToCode("ROLLED_BACK_AGAIN");
+    });
+    expect(outcome).toBe("offline");
+  });
+});
+
+describe("useEditorState identity fencing", () => {
+  it("blanks the previous owner and never replays its draft for the new owner", async () => {
+    installFetch("SERVER_V1");
+    seedCache("BASE", "A_PENDING");
+    setBrowserOnline(false);
+    net.offline = true;
+
+    const { result } = await loadDoc();
+    expect(result.current.code).toBe("A_PENDING");
+
+    // A validated B session replaces A: server now serves B's copy.
+    net.offline = false;
+    net.serverDoc = makeDoc("B_SERVER");
+    act(() => {
+      installClientIdentity(OTHER_OWNER, "workspace");
+    });
+    await flush(700);
+
+    expect(result.current.code).toBe("B_SERVER");
+    expect(getOfflineEdit(OTHER_OWNER, DIAGRAM_ID)).toBeNull();
+    // A's retained draft is still A's, never relabelled B.
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("A_PENDING");
+  });
+
+  it("fences a delayed PUT after an owner change (no stale Saved/toast/DOM)", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+
+    net.holdPut = true;
+    act(() => {
+      result.current.handleCodeChange("A_LATE");
+    });
+    await flush(1500);
+    expect(net.gatedPuts).toHaveLength(1);
+
+    net.serverDoc = makeDoc("B_SERVER");
+    act(() => {
+      installClientIdentity(OTHER_OWNER, "workspace");
+    });
+    await flush(700);
+    expect(result.current.code).toBe("B_SERVER");
+
+    // The old owner's PUT completes late; it must not touch B's DOM/toast/cache.
+    act(() => {
+      net.holdPut = false;
+      releasePuts();
+    });
+    await flush(200);
+
+    expect(result.current.code).toBe("B_SERVER");
+    expect(getOfflineEdit(OTHER_OWNER, DIAGRAM_ID)).toBeNull();
+    expect(vi.mocked(toast.success)).not.toHaveBeenCalledWith(
+      "Back online — your changes are synced",
+    );
   });
 });

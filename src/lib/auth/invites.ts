@@ -1,18 +1,46 @@
-import { MongoServerError, ObjectId } from "mongodb";
+import { ObjectId } from "mongodb";
 import type { DbMembership, DbUser } from "@/lib/db/collections";
-import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
+import {
+  getMembershipsCollection,
+  getUsersCollection,
+  getWorkspacesCollection,
+} from "@/lib/db/collections";
+import crypto from "node:crypto";
+import { AuthorizationError, getMembership } from "./permissions";
+import { hashIp } from "./audit";
+import { getTrustedClientIp } from "@/lib/security/trustedClientIp";
+import { withSecurityLock } from "./securityLock";
+import { effectiveMembershipAuthority } from "./mutationVisibility";
+import {
+  applyPreparedMutation,
+  completeAuditedMutation,
+  computePlanDigest,
+  digestValue,
+  MutationConflictError,
+  MutationPendingError,
+  MutationUnavailableError,
+  prepareAuditedMutation,
+  runAuditedMutation,
+} from "./mutationJournal";
+import type { MongoPlan, MutationIntent, Step } from "./mutationTypes";
 import { normalizeEmail } from "./workspace";
 
-/** A rejected invite that the route should report as a client error, not a 500. */
+const HEX24 = /^[0-9a-fA-F]{24}$/;
+
+/** A rejected administration request the route should report as a client error, not a 500. */
 export class InviteConflictError extends Error {
   constructor(
     message: string,
-    public status: 409 | 400 = 409,
+    public status: 400 | 404 | 409 | 503 = 409,
   ) {
     super(message);
     this.name = "InviteConflictError";
   }
 }
+
+export type MembershipRole = "admin" | "member";
+
+export type MembershipCommand = { kind: "role"; role: MembershipRole } | { kind: "remove" };
 
 export type WorkspaceMemberView = {
   _id: string;
@@ -24,131 +52,416 @@ export type WorkspaceMemberView = {
   active: boolean;
 };
 
-export async function inviteMember(
-  workspaceId: string,
-  invitedEmail: string,
-  role: "admin" | "member" = "member",
-): Promise<DbMembership> {
-  const memberships = await getMembershipsCollection();
-  // Gate creation only, so admins can still sign in and cancel duplicate pending invites.
-  try {
-    await memberships.createIndex(
-      { workspaceId: 1, invitedEmail: 1 },
-      { unique: true, partialFilterExpression: { status: "pending" } },
-    );
-  } catch (cause) {
-    throw new Error(
-      "Required pending-invite unique index could not be created. Invite creation is blocked; cancel duplicate pending invites or resolve the index error, then retry.",
-      { cause },
-    );
-  }
+/** Canonical lowercase 24-hex id, or null. Prevents case-alias split locks. */
+function canonicalId(value: unknown): string | null {
+  if (typeof value !== "string" || !HEX24.test(value)) return null;
+  return value.toLowerCase();
+}
+
+function nextRevision(membership: DbMembership): number {
+  return (membership._mutation?.revision ?? 0) + 1;
+}
+
+/**
+ * Re-read under the workspace lock: the actor must still be an enabled user with an active
+ * admin membership in an existing workspace. A stale outer session check is not authority.
+ */
+async function requireEnabledAdmin(actorId: string, workspaceId: string): Promise<void> {
   const users = await getUsersCollection();
-  const email = normalizeEmail(invitedEmail);
-
-  const pending = await memberships.findOne({
-    workspaceId: new ObjectId(workspaceId),
-    invitedEmail: email,
-    status: "pending",
-  });
-  if (pending) {
-    throw new InviteConflictError("An invite is already pending for this email");
+  const actor = await users.findOne({ _id: new ObjectId(actorId) });
+  if (!actor || actor.active === false) {
+    throw new AuthorizationError("Admin access required");
   }
-
-  const existingUser = await users.findOne({ email });
-  if (existingUser) {
-    const active = await memberships.findOne({
-      workspaceId: new ObjectId(workspaceId),
-      userId: existingUser._id,
-      status: "active",
-    });
-    if (active) {
-      throw new InviteConflictError("User is already a member of this workspace");
-    }
+  const workspaces = await getWorkspacesCollection();
+  if (!(await workspaces.findOne({ _id: new ObjectId(workspaceId) }))) {
+    throw new AuthorizationError("Admin access required");
   }
+  // Effective authority only: a staged promotion is still its previous role until complete.
+  const membership = await getMembership(actorId, workspaceId);
+  if (membership?.role !== "admin") {
+    throw new AuthorizationError("Admin access required");
+  }
+}
 
-  const membership: DbMembership = {
-    _id: new ObjectId(),
-    userId: null,
-    workspaceId: new ObjectId(workspaceId),
-    role,
-    invitedEmail: email,
-    status: "pending",
+/** Active admins joined to existing, enabled users. Pending/disabled/orphan rows never count. */
+async function countUsableAdmins(
+  workspaceId: string,
+  excludeMembershipId?: ObjectId,
+): Promise<number> {
+  const memberships = await getMembershipsCollection();
+  const users = await getUsersCollection();
+  const admins = await memberships
+    .find({ workspaceId: new ObjectId(workspaceId), role: "admin", status: "active" })
+    .toArray();
+
+  let count = 0;
+  for (const membership of admins) {
+    if (excludeMembershipId && membership._id.equals(excludeMembershipId)) continue;
+    if (!membership.userId) continue;
+    const authority = await effectiveMembershipAuthority(membership);
+    // A promoted admin does not count until its granting operation is complete, and a
+    // missing grant receipt fails closed instead of crediting last-admin survival.
+    if (!authority || authority.status !== "active" || authority.role !== "admin") continue;
+    const user = await users.findOne({ _id: membership.userId });
+    if (user && user.active !== false) count += 1;
+  }
+  return count;
+}
+
+/** Active admins whose account is still enabled — used to prevent locking a workspace out. */
+export async function countActiveAdmins(workspaceId: string): Promise<number> {
+  return countUsableAdmins(workspaceId);
+}
+
+function assertUsableAdminSurvives(
+  target: DbMembership,
+  action: "demote" | "remove",
+  survivors: number,
+): void {
+  if (target.status !== "active" || target.role !== "admin" || !target.userId) return;
+  if (survivors > 0) return;
+  throw new InviteConflictError(`Cannot ${action} the last admin of this workspace`, 400);
+}
+
+/** Seal the exact after image, apply/verify it, and commit exactly one success audit. */
+async function runMembershipMutation(args: {
+  operationId: string;
+  actorId: string;
+  workspaceId: string;
+  action: "membership.role_change" | "membership.remove" | "membership.invite";
+  targetId: string;
+  before: DbMembership | null;
+  after: DbMembership;
+  expectedRevision: number | null;
+  nextRevision: number;
+  kind: "insert" | "replace";
+  effect: "grant" | "revoke" | "neutral";
+  request: Request;
+}): Promise<void> {
+  const intent: MutationIntent = {
+    operationId: args.operationId,
+    actorId: args.actorId,
+    workspaceId: args.workspaceId,
+    action: args.action,
+    targetId: args.targetId,
+    expectedRevision: args.expectedRevision,
     createdAt: new Date(),
-    updatedAt: new Date(),
   };
+  const ip = getTrustedClientIp(args.request);
+  const step: Step = {
+    index: 0,
+    target: {
+      kind: "mongo",
+      collection: "memberships",
+      id: { type: "oid", value: args.targetId },
+    },
+    expectedRevision: args.expectedRevision,
+    nextRevision: args.nextRevision,
+    beforeDigest:
+      args.before === null ? null : digestValue(args.before as unknown as Record<string, unknown>),
+    afterDigest: digestValue(args.after as unknown as Record<string, unknown>),
+    before: args.before,
+    after: args.after,
+    kind: args.kind,
+    effect: args.effect,
+  };
+  const plan: MongoPlan = {
+    v: 1,
+    rootOperationId: args.operationId,
+    lockRefs: [
+      {
+        kind: "mongo",
+        key: `workspace:${args.workspaceId}`,
+        ownerToken: args.operationId,
+        operationId: args.operationId,
+      },
+    ],
+    sink: "mongo",
+    deploymentId: process.env.LIVEMAID_DEPLOYMENT_ID ?? "livemaid",
+    storeId: "mongo",
+    kind: "membership",
+    audit: {
+      id: crypto.createHash("sha256").update(args.operationId).digest("hex").slice(0, 24),
+      ipHash: ip ? hashIp(ip) : null,
+      metadata: {
+        action: args.action,
+        rootOperationId: args.operationId,
+      },
+      planDigest: "",
+    },
+    backend: "mongo",
+    steps: [step],
+  };
+  plan.audit.planDigest = computePlanDigest(plan);
+  await prepareAuditedMutation(intent, plan);
+  await runAuditedMutation(intent, async (operationId) => {
+    await applyPreparedMutation(operationId);
+  });
+}
 
-  try {
-    await memberships.insertOne(membership);
-  } catch (error) {
-    if (error instanceof MongoServerError && error.code === 11000) {
+const UNKNOWN_OUTCOME = "Workspace administration outcome is unknown; retry after reconciliation";
+
+/**
+ * After the writing marker no failure may surface as a policy denial or a rollback claim: the
+ * business write or its audit may still land, so only the contract's opaque 503 is honest.
+ */
+function retainedOutcome(error: unknown): Error {
+  // Durable journal outcomes already carry the exact 503 body (and operationId). Let
+  // handleRouteError render them instead of flattening them into an opaque error without an id.
+  if (
+    error instanceof MutationPendingError ||
+    error instanceof MutationConflictError ||
+    error instanceof MutationUnavailableError
+  ) {
+    return error;
+  }
+  if (error instanceof InviteConflictError && error.status === 503) return error;
+  return new InviteConflictError(UNKNOWN_OUTCOME, 503);
+}
+
+/**
+ * The only writer for an existing membership. Every admission check (actor, workspace, scoped
+ * target, surviving usable admins) runs before `markWriteStarted`; the business change is one
+ * conditional write and the success audit is written exactly once inside the lock.
+ */
+export async function mutateMembership(args: {
+  actorId: string;
+  workspaceId: string;
+  membershipId: string;
+  command: MembershipCommand;
+  request: Request;
+}): Promise<{ changed: boolean; membershipId: string }> {
+  const actorId = canonicalId(args.actorId);
+  const workspaceId = canonicalId(args.workspaceId);
+  if (!actorId || !workspaceId) throw new AuthorizationError("Admin access required");
+
+  const command = args.command;
+  if (command?.kind === "role") {
+    if (command.role !== "admin" && command.role !== "member") {
+      throw new InviteConflictError("role must be admin or member", 400);
+    }
+  } else if (command?.kind !== "remove") {
+    throw new InviteConflictError("Unsupported membership command", 400);
+  }
+
+  return withSecurityLock(`workspace:${workspaceId}`, async (lock) => {
+    await requireEnabledAdmin(actorId, workspaceId);
+
+    const membershipId = canonicalId(args.membershipId);
+    if (!membershipId) throw new InviteConflictError("Invalid membership id", 400);
+
+    const memberships = await getMembershipsCollection();
+    const target = await memberships.findOne({
+      _id: new ObjectId(membershipId),
+      workspaceId: new ObjectId(workspaceId),
+      // Removed tombstones are permanent and can never be re-administered.
+      status: { $in: ["active", "pending"] },
+    });
+    if (!target) throw new InviteConflictError("Membership not found", 404);
+
+    // Finish a prior staged grant for this row before deciding the next command; the row's
+    // effective authority already reflects the applied image.
+    if (target._grant?.operationId) {
+      try {
+        await completeAuditedMutation(target._grant.operationId);
+      } catch (error) {
+        throw retainedOutcome(error);
+      }
+    }
+
+    if (command.kind === "role") {
+      if (target.role === command.role) {
+        // Durable no-op: no marker, no updatedAt change, no success audit.
+        return { changed: false, membershipId };
+      }
+      const survivors = await countUsableAdmins(workspaceId, target._id);
+      assertUsableAdminSurvives(target, "demote", survivors);
+
+      try {
+        await lock.markWriteStarted();
+        const now = new Date();
+        const next = nextRevision(target);
+        const after: DbMembership = {
+          ...target,
+          role: command.role,
+          updatedAt: now,
+          _mutation: { revision: next, operationId: lock.operationId },
+        };
+        if (command.role === "admin") {
+          // Staged promotion: effective readers keep the previous role until this completes.
+          after._grant = {
+            operationId: lock.operationId,
+            previousRole: target.role,
+            previousStatus: target.status as "active" | "pending",
+          };
+        } else {
+          delete after._grant;
+        }
+        await runMembershipMutation({
+          operationId: lock.operationId,
+          actorId,
+          workspaceId,
+          action: "membership.role_change",
+          targetId: membershipId,
+          before: target,
+          after,
+          expectedRevision: target._mutation?.revision ?? null,
+          nextRevision: next,
+          kind: "replace",
+          effect: command.role === "admin" ? "grant" : "revoke",
+          request: args.request,
+        });
+      } catch (error) {
+        throw retainedOutcome(error);
+      }
+      return { changed: true, membershipId };
+    }
+
+    const survivors = await countUsableAdmins(workspaceId, target._id);
+    assertUsableAdminSurvives(target, "remove", survivors);
+
+    try {
+      await lock.markWriteStarted();
+      const now = new Date();
+      const next = nextRevision(target);
+      const after: DbMembership = {
+        ...target,
+        status: "removed",
+        removedAt: now,
+        updatedAt: now,
+        _mutation: { revision: next, operationId: lock.operationId },
+      };
+      delete after._grant;
+      await runMembershipMutation({
+        operationId: lock.operationId,
+        actorId,
+        workspaceId,
+        action: "membership.remove",
+        targetId: membershipId,
+        before: target,
+        after,
+        expectedRevision: target._mutation?.revision ?? null,
+        nextRevision: next,
+        kind: "replace",
+        effect: "revoke",
+        request: args.request,
+      });
+    } catch (error) {
+      throw retainedOutcome(error);
+    }
+    return { changed: true, membershipId };
+  });
+}
+
+export async function inviteMember(args: {
+  actorId: string;
+  workspaceId: string;
+  invitedEmail: string;
+  role: MembershipRole;
+  request: Request;
+}): Promise<DbMembership> {
+  const actorId = canonicalId(args.actorId);
+  const workspaceId = canonicalId(args.workspaceId);
+  if (!actorId || !workspaceId) throw new AuthorizationError("Admin access required");
+  if (args.role !== "admin" && args.role !== "member") {
+    throw new InviteConflictError("role must be admin or member", 400);
+  }
+  const email = normalizeEmail(args.invitedEmail);
+
+  return withSecurityLock(`workspace:${workspaceId}`, async (lock) => {
+    await requireEnabledAdmin(actorId, workspaceId);
+
+    const memberships = await getMembershipsCollection();
+    // Gate creation only, so admins can still sign in and cancel duplicate pending invites.
+    try {
+      await memberships.createIndex(
+        { workspaceId: 1, invitedEmail: 1 },
+        { unique: true, partialFilterExpression: { status: "pending" } },
+      );
+    } catch (cause) {
+      throw new Error(
+        "Required pending-invite unique index could not be created. Invite creation is blocked; cancel duplicate pending invites or resolve the index error, then retry.",
+        { cause },
+      );
+    }
+
+    const pending = await memberships.findOne({
+      workspaceId: new ObjectId(workspaceId),
+      invitedEmail: email,
+      status: "pending",
+    });
+    if (pending) {
       throw new InviteConflictError("An invite is already pending for this email");
     }
-    throw error;
-  }
-  return membership;
-}
 
-export async function acceptInviteByEmail(user: DbUser): Promise<DbMembership | null> {
-  const memberships = await getMembershipsCollection();
-  const email = normalizeEmail(user.email);
+    const users = await getUsersCollection();
+    const existingUser = await users.findOne({ email });
+    if (existingUser) {
+      const active = await memberships.findOne({
+        workspaceId: new ObjectId(workspaceId),
+        userId: existingUser._id,
+        status: "active",
+      });
+      if (active) {
+        throw new InviteConflictError("User is already a member of this workspace");
+      }
+    }
 
-  const pending = await memberships.findOne({
-    invitedEmail: email,
-    status: "pending",
-  });
-  if (!pending) {
-    return null;
-  }
+    try {
+      await lock.markWriteStarted();
+      const membership: DbMembership = {
+        _id: new ObjectId(),
+        userId: null,
+        workspaceId: new ObjectId(workspaceId),
+        role: args.role,
+        invitedEmail: email,
+        status: "pending",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        _mutation: { revision: 1, operationId: lock.operationId },
+      };
 
-  try {
-    await memberships.updateOne(
-      { _id: pending._id, status: "pending" },
-      {
-        $set: {
-          userId: user._id,
-          status: "active",
-          updatedAt: new Date(),
-        },
-      },
-    );
-  } catch (error) {
-    if (!(error instanceof MongoServerError && error.code === 11000)) throw error;
-  }
-
-  // Another login or provisioning may have won. Never manufacture an accepted invite.
-  return memberships.findOne({
-    userId: user._id,
-    workspaceId: pending.workspaceId,
-    status: "active",
-  });
-}
-
-// DbMembership.status is typed as "active" | "pending", so a soft-delete via
-// "inactive" would violate the schema. We hard-delete memberships on removal;
-// the audit log retains the history of the action.
-export async function removeMember(workspaceId: string, membershipId: string): Promise<void> {
-  const memberships = await getMembershipsCollection();
-  await memberships.deleteOne({
-    _id: new ObjectId(membershipId),
-    workspaceId: new ObjectId(workspaceId),
+      await runMembershipMutation({
+        operationId: lock.operationId,
+        actorId,
+        workspaceId,
+        action: "membership.invite",
+        targetId: membership._id.toHexString(),
+        before: null,
+        after: membership,
+        expectedRevision: null,
+        nextRevision: 1,
+        kind: "insert",
+        effect: "neutral",
+        request: args.request,
+      });
+      return membership;
+    } catch (error) {
+      throw retainedOutcome(error);
+    }
   });
 }
 
-export async function updateMemberRole(
-  workspaceId: string,
-  membershipId: string,
-  role: "admin" | "member",
-): Promise<void> {
-  const memberships = await getMembershipsCollection();
-  await memberships.updateOne(
-    { _id: new ObjectId(membershipId), workspaceId: new ObjectId(workspaceId) },
-    { $set: { role, updatedAt: new Date() } },
-  );
-}
-
-export async function setUserActive(userId: string, active: boolean): Promise<void> {
-  const users = await getUsersCollection();
-  await users.updateOne({ _id: new ObjectId(userId) }, { $set: { active, updatedAt: new Date() } });
+async function toMemberView(
+  row: DbMembership & { user?: DbUser[] },
+): Promise<WorkspaceMemberView | null> {
+  const user = row.user?.[0] ?? null;
+  // A staged grant exposes only its previous role until the grant operation completes.
+  let role: "admin" | "member" = row.role;
+  if (row._grant && row.status === "active") {
+    const authority = await effectiveMembershipAuthority(row);
+    if (!authority || authority.status !== "active") return null;
+    role = authority.role;
+  }
+  return {
+    _id: row._id.toString(),
+    userId: row.userId?.toString() ?? null,
+    invitedEmail: row.invitedEmail,
+    role,
+    status: row.status === "pending" ? "pending" : "active",
+    email: user?.email ?? row.invitedEmail ?? "",
+    active: user ? user.active !== false : true,
+  };
 }
 
 export async function getWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberView[]> {
@@ -166,63 +479,64 @@ export async function getWorkspaceMembers(workspaceId: string): Promise<Workspac
     ])
     .toArray();
 
-  return rows.map((row) => {
-    const user = row.user?.[0] ?? null;
-    return {
-      _id: row._id.toString(),
-      userId: row.userId?.toString() ?? null,
-      invitedEmail: row.invitedEmail,
-      role: row.role,
-      status: row.status,
-      email: user?.email ?? row.invitedEmail ?? "",
-      active: user ? user.active !== false : true,
-    };
-  });
+  const views = await Promise.all(rows.map(toMemberView));
+  return views.filter((view): view is WorkspaceMemberView => view !== null);
 }
 
 /**
- * Prevents locking a workspace out: the last active admin may not be demoted, removed or
- * deactivated. Throws InviteConflictError(400) so the route reports a client error.
+ * Bounded member list: count + stable page are computed in Mongo, and the users lookup runs only
+ * for the selected rows (never the whole workspace). `_id` is the stable member ordering.
  */
-export async function assertNotLastAdmin(
+export async function getWorkspaceMembersPage(
   workspaceId: string,
-  memberId: string,
-  action: "demote" | "remove" | "deactivate",
-): Promise<void> {
-  if (!ObjectId.isValid(workspaceId) || !ObjectId.isValid(memberId)) return;
+  limit: number,
+  offset: number,
+  after?: string,
+): Promise<{ members: WorkspaceMemberView[]; total: number; anchorMissing: boolean }> {
   const memberships = await getMembershipsCollection();
-  const target = await memberships.findOne({
-    _id: new ObjectId(memberId),
+  const match = {
     workspaceId: new ObjectId(workspaceId),
-  });
-  if (target?.role !== "admin" || target.status !== "active" || !target.userId) return;
-  // A deactivated admin is not counted as active, so removing/demoting it cannot lock anyone out.
-  if (target.userId) {
-    const users = await getUsersCollection();
-    const targetUser = await users.findOne({ _id: target.userId });
-    if (!targetUser || targetUser.active === false) return;
-  }
-  if ((await countActiveAdmins(workspaceId)) > 1) return;
-  throw new InviteConflictError(`Cannot ${action} the last admin of this workspace`, 400);
-}
+    status: { $in: ["active", "pending"] as const },
+  };
 
-/** Active admins whose account is still enabled — used to prevent locking a workspace out. */
-export async function countActiveAdmins(workspaceId: string): Promise<number> {
-  const memberships = await getMembershipsCollection();
-  const users = await getUsersCollection();
-  const admins = await memberships
-    .find({
-      workspaceId: new ObjectId(workspaceId),
-      role: "admin",
-      status: "active",
-    })
+  let anchorId: ObjectId | undefined;
+  if (after !== undefined) {
+    if (!HEX24.test(after)) return { members: [], total: 0, anchorMissing: true };
+    anchorId = new ObjectId(after);
+    const anchor = await memberships.findOne(
+      { ...match, _id: anchorId },
+      { projection: { _id: 1 } },
+    );
+    if (!anchor) {
+      return { members: [], total: await memberships.countDocuments(match), anchorMissing: true };
+    }
+  }
+
+  const [page] = await memberships
+    .aggregate<{
+      metadata: Array<{ total: number }>;
+      rows: Array<DbMembership & { user?: DbUser[] }>;
+    }>([
+      { $match: match as never },
+      { $sort: { _id: 1 } },
+      {
+        $facet: {
+          metadata: [{ $count: "total" }],
+          rows: [
+            ...(anchorId ? [{ $match: { _id: { $gt: anchorId } } }] : [{ $skip: offset }]),
+            { $limit: limit },
+            { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "user" } },
+          ],
+        },
+      },
+    ])
     .toArray();
 
-  let count = 0;
-  for (const membership of admins) {
-    if (!membership.userId) continue;
-    const user = await users.findOne({ _id: membership.userId });
-    if (user && user.active !== false) count += 1;
-  }
-  return count;
+  const total = page?.metadata[0]?.total ?? 0;
+  const views = await Promise.all((page?.rows ?? []).map(toMemberView));
+  return {
+    members: views.filter((view): view is WorkspaceMemberView => view !== null),
+    total,
+    anchorMissing: false,
+  };
 }

@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -24,6 +25,10 @@ const DATA_DIR = path.join(process.cwd(), process.env.DEMO_MODE === "true" ? "de
 
 async function seedFlowchart(request: APIRequestContext, code: string) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Subgraph title editing (#36)", type: "flowchart", code },
   });
   if (res.ok()) return (await res.json()) as { id: string };
@@ -60,7 +65,14 @@ async function seedFlowchart(request: APIRequestContext, code: string) {
 }
 
 async function removeSeed(request: APIRequestContext, id: string) {
-  await request.delete(`/api/diagrams/${id}`).catch(() => {});
+  await request
+    .delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    })
+    .catch(() => {});
   rmSync(path.join(DATA_DIR, `${id}.json`), { force: true });
 }
 

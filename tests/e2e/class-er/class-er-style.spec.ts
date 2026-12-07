@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Issue #31: unify the node style popover. Class + ER diagrams must NOT offer a Border
 // (stroke-dasharray) line-style section (Mermaid doesn't support it), and the swatch rows must
@@ -18,6 +19,10 @@ async function openEditor(
   opts: { name: string; type: string; code: string },
 ) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: opts.name, type: opts.type, code: opts.code },
   });
   expect(res.ok()).toBeTruthy();
@@ -172,7 +177,12 @@ test.describe("class + er unified style popover (issue #31)", () => {
       .poll(async () => readDiagramCode(request, id), { timeout: 10000 })
       .not.toContain("style Animal");
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("er style popover: no Border section, strong/light swatches, transparent fill, reset removes line", async ({
@@ -252,6 +262,11 @@ test.describe("class + er unified style popover (issue #31)", () => {
       .poll(async () => readDiagramCode(request, id), { timeout: 10000 })
       .not.toContain("style ORDER");
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 });

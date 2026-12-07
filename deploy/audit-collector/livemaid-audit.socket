@@ -1,0 +1,15 @@
+[Unit]
+Description=LiveMaid audit collector Unix socket (root/systemd-owned)
+Documentation=file:///opt/livemaid/reference/architecture/audit-local-collector.md
+Before=livemaid.service
+
+[Socket]
+ListenStream=/run/livemaid-audit/collector.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=livemaid-audit
+DirectoryMode=0750
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

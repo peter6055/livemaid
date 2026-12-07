@@ -1,8 +1,13 @@
 import Link from "next/link";
 import { ShieldAlert } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
+import { getPageSession } from "@/lib/auth/pageAccess";
 
-export default function RestrictedPage() {
+export default async function RestrictedPage() {
+  // An explicit denial target is still a protected page: it requires current authority
+  // before rendering, independent of the proxy.
+  await getPageSession("/restricted");
+
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <header className="border-b border-border bg-background/95 backdrop-blur">

@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { apiFetch } from "@/lib/api/client";
+import {
+  captureClientLifetime,
+  invalidateClientIdentity,
+  installClientIdentity,
+  type ClientLifetime,
+} from "@/lib/clientIdentity";
 
 const assign = vi.fn();
 
@@ -105,5 +111,72 @@ describe("apiFetch", () => {
     expect(res.status).toBe(200);
     expect(assign).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledWith("http://localhost/api/diagrams", init);
+  });
+
+  it("fences a stale captured lifetime before any fetch", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    installClientIdentity({ deploymentId: "dep", userId: "a", workspaceId: "ws" }, "workspace");
+    const stale = captureClientLifetime();
+    invalidateClientIdentity("identity");
+
+    await expect(
+      apiFetch("http://localhost/api/diagrams/1", undefined, stale ?? undefined),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends the captured owner header, never a newly-current owner", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("{}", { status: 200 }),
+    );
+    vi.stubGlobal("window", {
+      __APP_BASE__: "/livemaid",
+      location: {
+        assign,
+        pathname: "/dashboard",
+        search: "",
+        href: "https://example.test/dashboard",
+      },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    installClientIdentity({ deploymentId: "dep", userId: "a", workspaceId: "ws" }, "workspace");
+    const lifetime = captureClientLifetime() as ClientLifetime;
+
+    await apiFetch("http://localhost/api/diagrams/1", undefined, lifetime);
+
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    const headers = new Headers(init.headers);
+    expect(headers.get("x-livemaid-owner")).toBe(lifetime.ownerKey);
+  });
+
+  it("does not navigate the new owner on a stale 401", async () => {
+    let release!: (response: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    vi.stubGlobal("window", {
+      __APP_BASE__: "/livemaid",
+      location: {
+        assign,
+        pathname: "/dashboard",
+        search: "",
+        href: "https://example.test/dashboard",
+      },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    installClientIdentity({ deploymentId: "dep", userId: "a", workspaceId: "ws" }, "workspace");
+    const lifetime = captureClientLifetime() as ClientLifetime;
+
+    const pending = apiFetch("http://localhost/api/diagrams/1", undefined, lifetime);
+    invalidateClientIdentity("identity");
+    release(new Response(null, { status: 401 }));
+
+    const res = await pending;
+    expect(res.status).toBe(401);
+    expect(assign).not.toHaveBeenCalled();
   });
 });

@@ -1,21 +1,35 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextResponse, NextRequest } from "next/server";
 
-type AuthHandler = (req: unknown) => Response | Promise<Response>;
-
+// The proxy now validates the Cookie header through the cookie-only boundary instead of the
+// Auth.js middleware wrapper; the unit seam returns the session that request carries.
+vi.mock("@/lib/auth/sessionBoundary", () => ({
+  getValidatedSession: vi.fn(async (headers: Headers) => {
+    const id = headers.get("x-test-user-id");
+    if (!id) return null;
+    return {
+      user: {
+        id,
+        workspaceId: headers.get("x-test-workspace-id") ?? undefined,
+        role: headers.get("x-test-role") ?? undefined,
+      },
+      expires: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+  }),
+}));
 vi.mock("@/lib/auth", () => ({
-  // Behaves like Auth.js: unauthenticated requests get the sign-in redirect,
-  // authenticated ones reach the proxy handler with `req.auth` populated.
-  auth: vi.fn(
-    (handler: AuthHandler) => (req: { auth?: { user?: { id?: string } } }) =>
-      req.auth?.user?.id
-        ? Promise.resolve(handler(req))
-        : Promise.resolve(NextResponse.redirect(new URL("http://localhost/login"))),
-  ),
   isAuthEnabled: vi.fn(),
   isMember: vi.fn(() => Promise.resolve(true)),
   isAdmin: vi.fn(() => Promise.resolve(true)),
   isUserActive: vi.fn(() => Promise.resolve(true)),
+}));
+
+vi.mock("@/lib/security/rateLimitRequest", () => ({
+  // These suites exercise proxy auth/authority, not the rate limiter; keep them independent
+  // of a running counter backend.
+  assertPreAuthRateLimit: vi.fn(async () => {}),
+  rateLimitResponseFor: vi.fn(() => null),
+  setTrustedClientIpResolver: vi.fn(),
 }));
 
 import middleware from "@/proxy";
@@ -30,21 +44,24 @@ function authEnabledFromEnv(): boolean {
   );
 }
 
-function makeRequest(pathname: string, auth?: Record<string, unknown>): NextRequest {
-  const request = new NextRequest(`http://localhost:3434${pathname}`, {
-    headers: {
-      host: "localhost:3434",
-      "x-forwarded-proto": "http",
-    },
-  });
-  if (auth) {
-    (request as unknown as { auth: unknown }).auth = auth;
+function makeRequest(pathname: string, session?: Record<string, unknown>): NextRequest {
+  const headers: Record<string, string> = {
+    host: "localhost:3434",
+    "x-forwarded-proto": "http",
+  };
+  const user = session?.user as { id?: string; workspaceId?: string; role?: string } | undefined;
+  if (user?.id) {
+    headers["x-test-user-id"] = user.id;
+    if (user.workspaceId) headers["x-test-workspace-id"] = user.workspaceId;
+    if (user.role) headers["x-test-role"] = user.role;
   }
-  return request;
+  return new NextRequest(`http://localhost:3434${pathname}`, { headers });
 }
 
 function enableAuth(): void {
   process.env.AUTH_SECRET = "test-secret";
+  // The proxy derives the namespaced session cookie from the canonical deployment URL.
+  process.env.BASE_URL = "http://localhost:3434";
   process.env.AUTH_OIDC_ISSUER = "https://idp.example.com";
   process.env.AUTH_OIDC_CLIENT_ID = "test-client-id";
   process.env.AUTH_OIDC_CLIENT_SECRET = "test-client-secret";
@@ -55,6 +72,7 @@ function enableAuth(): void {
 }
 
 function clearAuthEnv(): void {
+  delete process.env.BASE_URL;
   delete process.env.DEMO_MODE;
   delete process.env.AUTH_SECRET;
   delete process.env.AUTH_OIDC_ISSUER;
@@ -76,14 +94,14 @@ describe("middleware", () => {
   afterEach(clearAuthEnv);
 
   it("allows public paths without a session", async () => {
-    const response = (await middleware(makeRequest("/login"), {} as never)) as Response;
+    const response = (await middleware(makeRequest("/login"))) as Response;
     expect(response.status).toBe(200);
     expect(response.headers.get("location")).toBeNull();
   });
 
   it("redirects unauthenticated users to /login when auth is configured", async () => {
     enableAuth();
-    const response = (await middleware(makeRequest("/editor/abc"), {} as never)) as Response;
+    const response = (await middleware(makeRequest("/editor/abc"))) as Response;
     expect(response.status).toBeGreaterThanOrEqual(300);
     expect(response.status).toBeLessThan(400);
     const location = response.headers.get("location") ?? "";
@@ -101,7 +119,6 @@ describe("middleware", () => {
         makeRequest(pathname, {
           user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
         }),
-        {} as never,
       )) as Response;
 
       const location = response.headers.get("location") ?? "";
@@ -117,7 +134,6 @@ describe("middleware", () => {
       makeRequest("/workspace/ws-mine/settings", {
         user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
       }),
-      {} as never,
     )) as Response;
 
     expect(response.status).toBe(200);
@@ -131,7 +147,6 @@ describe("middleware", () => {
       makeRequest("/workspace/ws-mine", {
         user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
       }),
-      {} as never,
     )) as Response;
 
     expect(response.status).toBe(200);
@@ -146,11 +161,11 @@ describe("middleware", () => {
       makeRequest("/workspace/ws-mine", {
         user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
       }),
-      {} as never,
     )) as Response;
 
     expect(response.headers.get("location") ?? "").toContain("/login");
-    expect(response.headers.get("set-cookie") ?? "").toContain("next-auth.session-token=");
+    expect(response.headers.get("set-cookie") ?? "").toContain("livemaid.");
+    expect(response.headers.get("set-cookie") ?? "").toContain(".session-token=");
     expect(response.headers.get("set-cookie") ?? "").toContain("Max-Age=0");
   });
 
@@ -162,7 +177,6 @@ describe("middleware", () => {
       makeRequest("/workspace/ws-mine", {
         user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
       }),
-      {} as never,
     )) as Response;
 
     expect(response.headers.get("location") ?? "").toContain("/login");
@@ -177,7 +191,6 @@ describe("middleware", () => {
       makeRequest("/api/diagrams", {
         user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
       }),
-      {} as never,
     )) as Response;
 
     expect(response.status).toBe(401);
@@ -193,7 +206,6 @@ describe("middleware", () => {
       makeRequest("/workspace/ws-mine", {
         user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
       }),
-      {} as never,
     )) as Response;
 
     expect(response.status).toBe(503);
@@ -202,13 +214,13 @@ describe("middleware", () => {
 
   it("bypasses auth when DEMO_MODE is true", async () => {
     process.env.DEMO_MODE = "true";
-    const response = (await middleware(makeRequest("/editor/abc"), {} as never)) as Response;
+    const response = (await middleware(makeRequest("/editor/abc"))) as Response;
     expect(response.status).toBe(200);
     expect(response.headers.get("location")).toBeNull();
   });
 
   it("bypasses auth when workspaces are not requested (standalone)", async () => {
-    const response = (await middleware(makeRequest("/editor/abc"), {} as never)) as Response;
+    const response = (await middleware(makeRequest("/editor/abc"))) as Response;
     expect(response.status).toBe(200);
     expect(response.headers.get("location")).toBeNull();
   });
@@ -219,15 +231,15 @@ describe("middleware", () => {
     vi.mocked(isAuthEnabled).mockResolvedValue(true);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const page = (await middleware(makeRequest("/editor/abc"), {} as never)) as Response;
+    const page = (await middleware(makeRequest("/editor/abc"))) as Response;
     expect(page.status).toBe(503);
     expect(await page.text()).toContain("Database unavailable");
 
-    const api = (await middleware(makeRequest("/api/diagrams"), {} as never)) as Response;
+    const api = (await middleware(makeRequest("/api/diagrams"))) as Response;
     expect(api.status).toBe(503);
 
     // Container probes must still be answerable while the config is broken.
-    const health = (await middleware(makeRequest("/health"), {} as never)) as Response;
+    const health = (await middleware(makeRequest("/health"))) as Response;
     expect(health.status).toBe(200);
 
     expect(logged).toHaveBeenCalled();
@@ -237,7 +249,7 @@ describe("middleware", () => {
   it("shows an error screen instead of bypassing auth when the auth state cannot be determined", async () => {
     vi.mocked(isAuthEnabled).mockRejectedValueOnce(new Error("Mongo unreachable"));
 
-    const response = (await middleware(makeRequest("/editor/abc"), {} as never)) as Response;
+    const response = (await middleware(makeRequest("/editor/abc"))) as Response;
 
     expect(response.status).toBe(503);
     expect(response.headers.get("content-type")).toContain("text/html");

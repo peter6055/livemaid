@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the LiveMaid audit verifier every 60s and once daily
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+OnCalendar=*-*-* 00:10:00
+AccuracySec=5s
+Persistent=true
+Unit=livemaid-audit-verify.service
+
+[Install]
+WantedBy=timers.target

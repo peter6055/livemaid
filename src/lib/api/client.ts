@@ -1,5 +1,6 @@
 import { appUrl, currentAppPath } from "./url";
 import { loginPath } from "@/lib/auth/redirects";
+import { isCurrentClientLifetime, type ClientLifetime } from "@/lib/clientIdentity";
 
 declare global {
   interface Window {
@@ -7,15 +8,51 @@ declare global {
   }
 }
 
+function combineSignals(a: AbortSignal, b: AbortSignal | null | undefined): AbortSignal {
+  if (!b) return a;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([a, b]);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (a.aborted || b.aborted) controller.abort();
+  a.addEventListener("abort", abort, { once: true });
+  b.addEventListener("abort", abort, { once: true });
+  return controller.signal;
+}
+
 /**
  * Fetch wrapper for LiveMaid API routes, applying the session policy once:
  * - 401: no valid session (expired or cleared) → ask the user to sign in again.
  * - 403: signed in, but the token does not grant this workspace → restricted page.
  * - anything else: returned to the caller untouched.
+ *
+ * When a captured `ClientLifetime` is supplied it fences BOTH sides: nothing is fetched after the
+ * owner/generation changed, the exact captured owner header is sent (never a newly-current owner),
+ * and a stale response cannot perform the 401/403 navigation on behalf of the next owner.
  */
-export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
-  const response = await fetch(input, init);
+export async function apiFetch(
+  input: string,
+  init?: RequestInit,
+  lifetime?: ClientLifetime,
+): Promise<Response> {
+  let requestInit = init;
+  if (lifetime) {
+    if (!isCurrentClientLifetime(lifetime)) {
+      throw new DOMException("Client identity changed", "AbortError");
+    }
+    const headers = new Headers(init?.headers);
+    headers.set("x-livemaid-owner", lifetime.ownerKey);
+    requestInit = {
+      ...init,
+      headers,
+      signal: combineSignals(lifetime.signal, init?.signal),
+    };
+  }
+
+  const response = await fetch(input, requestInit);
   if (typeof window === "undefined") return response;
+
+  // A response that arrived after the owner/generation changed must not navigate the new owner.
+  if (lifetime && !isCurrentClientLifetime(lifetime)) return response;
 
   if (response.status === 401) {
     redirectTo(loginPath(currentAppPath(), "expired"));

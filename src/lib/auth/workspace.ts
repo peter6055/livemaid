@@ -1,76 +1,15 @@
 import { ObjectId } from "mongodb";
-import type { DbUser, DbWorkspace, DbMembership } from "@/lib/db/collections";
+import type { DbWorkspace, DbMembership } from "@/lib/db/collections";
 import {
-  getUsersCollection,
   getWorkspacesCollection,
   getMembershipsCollection,
+  type DbUser,
 } from "@/lib/db/collections";
-
-export interface OidcProfile {
-  sub: string;
-  email?: string;
-  name?: string;
-  image?: string;
-}
+import { withSecurityLock } from "./securityLock";
+import { effectiveMembershipAuthority } from "./mutationVisibility";
 
 export function normalizeEmail(email: string): string {
   return email.toLowerCase().trim();
-}
-
-export async function findOrCreateUser(
-  profile: OidcProfile,
-  linkedUserId?: string,
-): Promise<DbUser> {
-  if (!profile.email?.trim()) {
-    throw new Error("OIDC profile is missing email");
-  }
-
-  const email = normalizeEmail(profile.email);
-  const users = await getUsersCollection();
-  const now = new Date();
-
-  const existing = await users.findOne(
-    linkedUserId ? { _id: new ObjectId(linkedUserId) } : { email },
-  );
-  if (linkedUserId && !existing) {
-    throw new Error("Linked OIDC user no longer exists");
-  }
-  if (existing) {
-    if (existing.active === false) return existing;
-    const updates: Partial<DbUser> = { updatedAt: now };
-    if (existing.email !== email) {
-      const emailOwner = await users.findOne({ email });
-      if (emailOwner && !emailOwner._id.equals(existing._id)) {
-        throw new Error("OIDC email belongs to another user");
-      }
-      updates.email = email;
-    }
-    if (profile.name !== undefined && profile.name !== existing.name) {
-      updates.name = profile.name;
-    }
-    if (profile.image !== undefined && profile.image !== existing.image) {
-      updates.image = profile.image;
-    }
-
-    if (Object.keys(updates).length > 1) {
-      await users.updateOne({ _id: existing._id }, { $set: updates });
-      return { ...existing, ...updates };
-    }
-
-    return existing;
-  }
-
-  const user: DbUser = {
-    _id: new ObjectId(),
-    email,
-    name: profile.name,
-    image: profile.image,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  await users.insertOne(user);
-  return user;
 }
 
 export async function createDefaultWorkspace(
@@ -146,38 +85,50 @@ export async function getActiveWorkspace(
 
   const workspace = row?.workspace[0];
   if (!row || !workspace) return null;
-  return { workspace, membership: row };
+  // Only effective authority may seed a workspace selection/session: a staged promotion is
+  // still its previous role, and a removed/staged row without prior authority is invisible.
+  const authority = await effectiveMembershipAuthority(row);
+  if (!authority || authority.status !== "active") return null;
+  return {
+    workspace,
+    membership: { ...row, role: authority.role, status: "active" },
+  };
 }
 
 export async function ensureDefaultWorkspace(
   user: DbUser,
 ): Promise<{ user: DbUser; workspace: DbWorkspace; membership: DbMembership }> {
-  const existing = await getActiveWorkspace(user._id);
-  if (existing) {
-    return { user, ...existing };
-  }
+  // The bootstrap writer serializes with the identity resolver's `auth:bootstrap` lock so two
+  // first logins cannot both decide the deployment is empty.
+  return withSecurityLock("auth:bootstrap", async (lock) => {
+    const existing = await getActiveWorkspace(user._id);
+    if (existing) {
+      return { user, ...existing };
+    }
 
-  // getActiveWorkspace returns null for both "no membership" and "membership
-  // without a workspace"; only the latter must fail instead of creating one.
-  const memberships = await getMembershipsCollection();
-  const danglingMembership = await memberships.findOne({
-    userId: user._id,
-    status: "active",
+    // getActiveWorkspace returns null for both "no membership" and "membership
+    // without a workspace"; only the latter must fail instead of creating one.
+    const memberships = await getMembershipsCollection();
+    const danglingMembership = await memberships.findOne({
+      userId: user._id,
+      status: "active",
+    });
+    if (danglingMembership) {
+      throw new Error("Membership references a missing workspace");
+    }
+
+    // Invite-only while the deployment has a single workspace (multi-workspace
+    // support will replace this gate with explicit create/join). Creating one here
+    // would make every OIDC account an admin of its own workspace, with
+    // system-wide visibility.
+    const workspaces = await getWorkspacesCollection();
+    if (await workspaces.findOne({})) {
+      throw new Error("Workspace already exists; an invite is required");
+    }
+
+    await lock.markWriteStarted();
+    const workspace = await createDefaultWorkspace(user._id);
+    const membership = await createAdminMembership(user._id, workspace._id);
+    return { user, workspace, membership };
   });
-  if (danglingMembership) {
-    throw new Error("Membership references a missing workspace");
-  }
-
-  // Invite-only while the deployment has a single workspace (multi-workspace
-  // support will replace this gate with explicit create/join). Creating one here
-  // would make every OIDC account an admin of its own workspace, with
-  // system-wide visibility.
-  const workspaces = await getWorkspacesCollection();
-  if (await workspaces.findOne({})) {
-    throw new Error("Workspace already exists; an invite is required");
-  }
-
-  const workspace = await createDefaultWorkspace(user._id);
-  const membership = await createAdminMembership(user._id, workspace._id);
-  return { user, workspace, membership };
 }

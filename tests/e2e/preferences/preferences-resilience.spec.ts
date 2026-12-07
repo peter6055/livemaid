@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
+import { getDeploymentId } from "../../../src/lib/auth/deploymentIdentity";
 
 // PR-03 / PR-04: the preferences provider must keep working without MongoDB (503) and must replay a
 // failed write from its pending outbox on the next change.
@@ -10,6 +12,12 @@ const DEFAULTS = {
   usageAnalytics: false,
   debugReporting: false,
 };
+
+/** v2 user-projected preference cache key (#243). */
+function preferenceCacheKey(): string {
+  const ownerKey = JSON.stringify([getDeploymentId(), "local", null]);
+  return `livemaid:preferences:v2:${encodeURIComponent(ownerKey)}`;
+}
 
 async function stubPreferencesGet(page: import("@playwright/test").Page, stored = true) {
   await page.route(/\/api\/preferences$/, async (route) => {
@@ -39,6 +47,10 @@ test.describe("preferences resilience", () => {
       route.fulfill({ status: 503, contentType: "application/json", body: "{}" }),
     );
     const seeded = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: { name: "No Mongo prefs", type: "flowchart", code: "flowchart TD\n A-->B" },
     });
     expect(seeded.ok()).toBeTruthy();
@@ -52,13 +64,19 @@ test.describe("preferences resilience", () => {
       await openSettings(page);
       await page.getByText("Dark", { exact: true }).click();
       await expect(page.locator("html")).toHaveClass(/dark/);
-      const cached = await page.evaluate(() =>
-        JSON.parse(localStorage.getItem("livemaid:preferences:local") || "{}"),
+      const cached = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) || "{}").patch ?? {},
+        preferenceCacheKey(),
       );
       expect(cached.theme).toBe("dark");
       await page.screenshot({ path: info.outputPath("offline-preferences.png") });
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -83,6 +101,7 @@ test.describe("preferences resilience", () => {
       timeout: 30000,
     });
     await openSettings(page);
+    await page.getByRole("button", { name: "Privacy" }).click();
 
     await page.getByRole("switch", { name: "Usage data" }).click();
     await expect.poll(() => patches.length, { timeout: 10000 }).toBeGreaterThanOrEqual(1);

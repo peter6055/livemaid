@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Timeline title: ER-style title toggle + click-to-edit, syncing with Mermaid source.
 const SEED_CODE = `timeline
@@ -18,6 +19,10 @@ let DIAGRAM_ID = "";
 
 test.beforeEach(async ({ request }) => {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Timeline Title", type: "timeline", code: SEED_CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -26,7 +31,12 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   if (DIAGRAM_ID) {
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   }
 });
 
@@ -128,8 +138,17 @@ test.describe("timeline title toggle", () => {
     request,
   }) => {
     // Replace the seeded diagram with a title-less one.
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: { name: "Timeline Title", type: "timeline", code: SEED_CODE_NO_TITLE },
     });
     DIAGRAM_ID = (await res.json()).id;

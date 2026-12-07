@@ -1,10 +1,15 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 async function seedMindmap(
   request: import("@playwright/test").APIRequestContext,
   code: string,
 ): Promise<string> {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Mindmap Double-Click Edit", type: "mindmap", code },
   });
   expect(res.ok()).toBeTruthy();

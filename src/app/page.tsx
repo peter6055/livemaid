@@ -1,4 +1,5 @@
-import { auth, isAuthEnabled } from "@/lib/auth";
+import { isAuthEnabled } from "@/lib/auth";
+import { getPageSession } from "@/lib/auth/pageAccess";
 import Dashboard from "@/components/Dashboard";
 import { connection } from "next/server";
 import { isDemoMode, getDisplayVersion, getRawVersion } from "@/lib/env";
@@ -15,7 +16,9 @@ export default async function Home() {
   const displayVersion = getDisplayVersion();
   const authEnabled = await isAuthEnabled();
 
-  const session = authEnabled ? await auth() : null;
+  // Admission happens before any dashboard data is read; anonymous requests are
+  // redirected to canonical login (without a return target for the root page).
+  const session = await getPageSession("/");
   const redirectPath = getHomeRedirect(session, isDemo, authEnabled);
   if (redirectPath) {
     redirect(redirectPath);

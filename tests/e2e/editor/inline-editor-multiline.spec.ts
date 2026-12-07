@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Regression cover for: flowchart inline editor clips earlier lines after
 // multiple line breaks (livemaid-project#44).
@@ -9,6 +10,10 @@ let DIAGRAM_ID = "";
 
 test.beforeEach(async ({ request }) => {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Seed Multiline Probe", type: "flowchart", code: SEED_CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -17,7 +22,12 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   if (DIAGRAM_ID) {
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   }
 });
 

@@ -24,8 +24,8 @@ export default async function LoginPage({
     Array.isArray(redirectParam) ? redirectParam[0] : redirectParam,
   );
   // Already signed in: skip the form and continue where they were headed.
-  // A partial auth config throws instead of returning a session; stay on the form.
-  const alreadySignedIn = getLoginRedirect(await auth().catch(() => null), true, redirectTarget);
+  // A dependency failure throws; it never degrades to an anonymous form.
+  const alreadySignedIn = getLoginRedirect(await auth(), true, redirectTarget);
   if (alreadySignedIn) redirect(alreadySignedIn);
   const accessDenied = error === "AccessDenied";
   const sessionExpired = reason === "expired";

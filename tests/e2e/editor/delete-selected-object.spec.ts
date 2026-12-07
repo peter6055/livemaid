@@ -1,7 +1,12 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 async function seedFlowchart(request: APIRequestContext, code: string) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Delete focus bug (#32)", type: "flowchart", code },
   });
   expect(res.ok()).toBeTruthy();
@@ -61,7 +66,12 @@ test.describe("Delete selected canvas object (Issue #32)", () => {
       // The node should no longer render
       await expect(svg.locator("g.node").filter({ hasText: "B" })).toHaveCount(0);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -91,7 +101,12 @@ test.describe("Delete selected canvas object (Issue #32)", () => {
       expect(code).toContain("A");
       expect(code).toContain("B");
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -125,7 +140,12 @@ test.describe("Delete selected canvas object (Issue #32)", () => {
       expect(after).toContain("A");
       expect(after).toContain("B");
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

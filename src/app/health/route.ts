@@ -1,17 +1,21 @@
-import { NextResponse } from "next/server";
-import { isAuthConfigurationComplete, isAuthEnabled } from "@/lib/auth/appConfig";
+import { getReadiness } from "@/lib/health/readiness";
+import { PRIVATE_API_CACHE_CONTROL, mergeVaryCookie } from "@/lib/security/apiCache";
 
-// Liveness/readiness probe for containers and orchestrators. Public (the proxy allowlists it).
+// Public readiness probe for containers/orchestrators (the proxy allowlists it). The exact
+// status/body pairing is owned by getReadiness; nothing here may catch a failure into 200.
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-export async function GET() {
-  let authEnabled = false;
-  let authConfigured = false;
-  try {
-    authEnabled = await isAuthEnabled();
-    authConfigured = isAuthConfigurationComplete();
-  } catch {
-    // Configuration lookup failure is not a liveness failure; report it as a flag instead.
-  }
-  return NextResponse.json({ status: "ok", authEnabled, authConfigured }, { status: 200 });
+function respond(result: Awaited<ReturnType<typeof getReadiness>>): Response {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": PRIVATE_API_CACHE_CONTROL,
+  });
+  mergeVaryCookie(headers);
+  if (result.httpStatus === 503) headers.set("retry-after", "5");
+  return new Response(JSON.stringify(result.body), { status: result.httpStatus, headers });
+}
+
+export async function GET(): Promise<Response> {
+  return respond(await getReadiness());
 }

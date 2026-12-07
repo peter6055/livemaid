@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Offline editing with sync-on-reconnect (peter6055/livemaid-project#27).
 // Uses the REAL API — no route mocking — because the conflict scenario needs the
@@ -12,6 +13,10 @@ let DIAGRAM_ID = "";
 
 test.beforeEach(async ({ request }) => {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      ...standaloneOwnerHeader(),
+    },
     data: { name: "Offline Spec", type: "flowchart", code: SEED_CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -20,7 +25,12 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   if (DIAGRAM_ID) {
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        ...standaloneOwnerHeader(),
+      },
+    });
   }
 });
 
@@ -45,7 +55,11 @@ async function replaceCode(page: import("@playwright/test").Page, code: string) 
 function offlineEditCount(page: import("@playwright/test").Page, diagramId: string) {
   return page.evaluate(
     (id) =>
-      Object.keys(localStorage).filter((k) => k.startsWith(`livemaid:offline-edit:${id}`)).length,
+      Object.keys(localStorage).filter(
+        (k) =>
+          (k.startsWith("livemaid:offline-edit:v2:") && k.endsWith(`:${id}`)) ||
+          k === `livemaid:offline-edit:${id}`,
+      ).length,
     diagramId,
   );
 }
@@ -115,6 +129,10 @@ test.describe("offline editing (#27)", () => {
 
     // The server moves on while we are offline (node-side request is unaffected).
     const put = await request.put(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        ...standaloneOwnerHeader(),
+      },
       data: { code: SERVER_CODE },
     });
     expect(put.ok()).toBeTruthy();

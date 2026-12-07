@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 async function getEditorValue(page: Page) {
   return page.evaluate(() => {
@@ -14,6 +15,10 @@ async function getEditorValue(page: Page) {
 test.describe("Flowchart + button shape picker (issue #33)", () => {
   test("clicking + opens shape picker without creating a node", async ({ page, request }) => {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Plus Shape Picker Open",
         type: "flowchart",
@@ -48,7 +53,12 @@ test.describe("Flowchart + button shape picker (issue #33)", () => {
       await expect(picker).toBeVisible({ timeout: 10000 });
       await expect(page.locator("svg[id^='mermaid-svg']", { hasText: /New Node/ })).toHaveCount(0);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -57,6 +67,10 @@ test.describe("Flowchart + button shape picker (issue #33)", () => {
     request,
   }) => {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Plus Shape Picker Select",
         type: "flowchart",
@@ -102,12 +116,21 @@ test.describe("Flowchart + button shape picker (issue #33)", () => {
       const code = await getEditorValue(page);
       expect(code).toContain("((New Node))");
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
   test("cancelling the picker creates no node", async ({ page, request }) => {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Plus Shape Picker Cancel",
         type: "flowchart",
@@ -149,7 +172,12 @@ test.describe("Flowchart + button shape picker (issue #33)", () => {
         page.locator("svg[id^='mermaid-svg'] g.node", { hasText: /New Node/ }),
       ).toHaveCount(0);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

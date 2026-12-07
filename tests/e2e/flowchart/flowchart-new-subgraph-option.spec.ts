@@ -1,7 +1,12 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 async function seedFlowchart(request: APIRequestContext, name: string, code: string) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name, type: "flowchart", code },
   });
   expect(res.ok()).toBeTruthy();
@@ -62,7 +67,12 @@ test.describe("Create shape inside a new subgraph (issue #42)", () => {
       expect(code).toContain("A --> n1[New Node]");
       expect(code).not.toContain("subgraph sub");
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -103,7 +113,12 @@ test.describe("Create shape inside a new subgraph (issue #42)", () => {
       await expect(svg.locator("g.cluster")).toHaveCount(1);
       await expect(svg.locator("g.node", { hasText: "New Node" })).toHaveCount(1);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -134,7 +149,12 @@ test.describe("Create shape inside a new subgraph (issue #42)", () => {
       await expect(svg.locator("g.cluster")).toHaveCount(1);
       await expect(svg.locator("g.node", { hasText: "New Node" })).toHaveCount(1);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -159,7 +179,12 @@ test.describe("Create shape inside a new subgraph (issue #42)", () => {
       expect(code).toContain("A --> A1[New Node]");
       expect(code).not.toContain("subgraph sub");
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -187,7 +212,12 @@ test.describe("Create shape inside a new subgraph (issue #42)", () => {
       await page.waitForTimeout(500);
       expect(await getEditorValue(page)).toContain('subgraph sub1["Untitled subgraph"]');
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -223,7 +253,12 @@ test.describe("Create shape inside a new subgraph (issue #42)", () => {
       expect(code).toContain('A1@{ shape: cloud, label: "New Node" }');
       expect(code).toContain("A --> A1");
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // ED/ER/CL: double-click entry must not lose the second click when the first click triggers a
 // selection re-render. A "slow" double-click (600 ms between presses) still opens the editor, and a
@@ -9,6 +10,10 @@ test.describe("double-click editing", () => {
     request,
   }) => {
     const created = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Slow double-click",
         type: "erDiagram",
@@ -39,12 +44,21 @@ test.describe("double-click editing", () => {
       await page.mouse.click(x, y);
       await expect(page.locator("[data-er-property-panel]")).toBeVisible({ timeout: 10000 });
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
   test("a slow double-click on a class opens the property panel", async ({ page, request }) => {
     const created = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Slow class double-click",
         type: "classDiagram",
@@ -71,7 +85,12 @@ test.describe("double-click editing", () => {
       await page.mouse.click(x, y);
       await expect(page.locator("[data-class-property-panel]")).toBeVisible({ timeout: 10000 });
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

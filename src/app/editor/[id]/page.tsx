@@ -1,6 +1,7 @@
 import LiveMaidEditor from "@/components/LiveMaidEditor";
 import { connection } from "next/server";
-import { auth, isAuthEnabled } from "@/lib/auth";
+import { isAuthEnabled } from "@/lib/auth";
+import { getPageSession } from "@/lib/auth/pageAccess";
 import { isDemoMode } from "@/lib/env";
 import { redirect } from "next/navigation";
 import { getEditorRedirect } from "@/lib/auth/redirects";
@@ -12,7 +13,7 @@ export default async function EditorPage({ params }: { params: Promise<{ id: str
   const isDemo = isDemoMode();
   const authEnabled = await isAuthEnabled();
 
-  const session = authEnabled ? await auth() : null;
+  const session = await getPageSession(`/editor/${encodeURIComponent(id)}`);
   const redirectPath = getEditorRedirect(session, isDemo, authEnabled, id);
   if (redirectPath) {
     redirect(redirectPath);

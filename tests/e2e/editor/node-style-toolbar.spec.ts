@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Flowchart styling is the reference. Class diagrams get the same `style <id>`
 // popover; sequence/timeline must not offer B/I/align (those types render labels
@@ -16,6 +17,10 @@ async function openEditor(
   opts: { name: string; type: string; code: string },
 ) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: opts.name, type: opts.type, code: opts.code },
   });
   expect(res.ok()).toBeTruthy();
@@ -90,7 +95,12 @@ test.describe("node style toolbar", () => {
       .poll(async () => readDiagramCode(request, id), { timeout: 10000 })
       .not.toContain("style Animal");
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("state toolbar reads classDef/class styles and reset removes the assignment", async ({
@@ -154,7 +164,12 @@ test.describe("node style toolbar", () => {
     const finalCode = await readDiagramCode(request, id);
     expect(finalCode).not.toContain("style Still");
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("state composite toolbar offers the style bar (regression: composites were excluded)", async ({
@@ -192,7 +207,12 @@ test.describe("node style toolbar", () => {
     // Shape morphing is state-nodes-only and must NOT appear for a composite.
     await expect(toolbar.locator('button[title="Change shape"]')).toHaveCount(0);
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("double-clicking a nested node inside a composite selects the node, not the composite", async ({
@@ -235,7 +255,12 @@ test.describe("node style toolbar", () => {
     // ...and must NOT be misidentified as the composite (which never shows "Change shape").
     await expect(toolbar.locator('button[title="Delete composite"]')).toHaveCount(0);
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("double-clicking empty space inside a composite selects the composite", async ({
@@ -279,7 +304,12 @@ test.describe("node style toolbar", () => {
     await expect(toolbar.locator('button[title="Delete composite"]')).toBeVisible();
     await expect(toolbar.locator('button[title="Change shape"]')).toHaveCount(0);
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("double-clicking a composite title enters inline edit mode", async ({ page, request }) => {
@@ -316,7 +346,12 @@ test.describe("node style toolbar", () => {
     await expect(page.locator("[data-class-text-editor] textarea")).toHaveValue("parent_1");
 
     await page.keyboard.press("Escape");
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("sequence inline editor has no B/I/align toolbar", async ({ page, request }) => {
@@ -342,7 +377,12 @@ test.describe("node style toolbar", () => {
     );
 
     await page.keyboard.press("Escape");
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("timeline rename editor has no B/I/align toolbar", async ({ page, request }) => {
@@ -373,7 +413,12 @@ test.describe("node style toolbar", () => {
     );
 
     await page.keyboard.press("Escape");
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 
   test("flowchart inline editor still offers B/I/align and bold survives save", async ({
@@ -400,6 +445,11 @@ test.describe("node style toolbar", () => {
     await expect(page.locator('[data-inline-editor][contenteditable="true"]')).toHaveCount(0);
     await expect(svg.locator("b", { hasText: "Start" })).toBeVisible({ timeout: 15000 });
 
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   });
 });

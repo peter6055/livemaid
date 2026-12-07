@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // ST-01/ST-02: a composite's toolbar exposes the concurrency divider action and it edits the code.
 const CODE = [
@@ -13,6 +14,10 @@ const CODE = [
 
 async function open(page: Page, request: APIRequestContext) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "State divider", type: "stateDiagram", code: CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -49,6 +54,11 @@ test("composite toolbar adds a concurrency divider", async ({ page, request }) =
       })
       .toMatch(/^\s*--\s*$/m);
   } finally {
-    await request.delete(`/api/diagrams/${id}`);
+    await request.delete(`/api/diagrams/${id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   }
 });

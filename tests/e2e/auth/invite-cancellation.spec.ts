@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
-import { seedWorkspace, signInAs } from "./auth-helpers";
+import { seedWorkspace, signInAs, authBaseUrl } from "./auth-helpers";
 
 test.describe("pending invitation cancellation", () => {
   for (const { role, viewport } of [
@@ -114,7 +114,9 @@ test.describe("pending invitation cancellation", () => {
       const ownRow = settings.getByTestId("member-row").filter({ hasText: admin.email });
       await expect(ownRow.getByText("Protected", { exact: true })).toBeVisible();
       await expect(ownRow.getByRole("button", { name: /^Remove / })).toHaveCount(0);
-      const protectedRemoval = await page.request.delete(`${membersUrl}/${members[0]._id}`);
+      const protectedRemoval = await page.request.delete(`${membersUrl}/${members[0]._id}`, {
+        headers: { Origin: new URL(authBaseUrl()).origin },
+      });
       expect(protectedRemoval.status()).toBe(400);
       await page.screenshot({ path: testInfo.outputPath(`${role}-canceled.png`) });
     });
@@ -128,8 +130,12 @@ test.describe("pending invitation cancellation", () => {
     const membersUrl = `/api/workspace/${admin.workspaceId}/members`;
     const email = `race-${randomUUID()}@example.test`;
     const responses = await Promise.all([
-      page.request.post(membersUrl, { data: { email, role: "member" } }),
       page.request.post(membersUrl, {
+        headers: { Origin: new URL(authBaseUrl()).origin },
+        data: { email, role: "member" },
+      }),
+      page.request.post(membersUrl, {
+        headers: { Origin: new URL(authBaseUrl()).origin },
         data: { email: ` ${email.toUpperCase()} `, role: "member" },
       }),
     ]);

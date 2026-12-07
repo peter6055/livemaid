@@ -15,6 +15,8 @@ export default async function globalSetup() {
   const tsconfigSnapshot = readFileSync(tsconfigPath, "utf8");
   const baseURL = `http://localhost:${port}`;
   process.env.PLAYWRIGHT_BASE_URL = baseURL;
+  // Custom mutations require the exact canonical origin in every mode, standalone included.
+  process.env.BASE_URL = baseURL;
   process.env.NEXT_TEST_DIST_DIR = distDir;
   process.env.LIVEMAID_DATA_DIR = dataDir;
   console.log(`[globalSetup] Starting test dev server on ${baseURL}`);
@@ -27,15 +29,15 @@ export default async function globalSetup() {
       detached: true,
       env: {
         ...process.env,
-        BASE_URL: "",
+        BASE_URL: baseURL,
         AUTH_URL: "",
         WORKSPACES_ENABLED: "false",
         AUTH_OIDC_ISSUER: "",
         AUTH_OIDC_CLIENT_ID: "",
         AUTH_OIDC_CLIENT_SECRET: "",
-        // Force the test database: a shell configured for the real one must never
-        // receive preference writes from tests.
-        MONGODB_URI: "mongodb://localhost:27017/livemaid_test",
+        // Force an isolated test database: a shell configured for the real one must never
+        // receive preference writes from tests. Callers may override with an owned *_e2e_auth DB.
+        MONGODB_URI: process.env.MONGODB_URI ?? "mongodb://localhost:27017/livemaid_test",
         NEXT_TEST_DIST_DIR: distDir,
         LIVEMAID_DATA_DIR: dataDir,
       },

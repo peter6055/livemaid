@@ -27,6 +27,10 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
+    // Scope to the JS/TS file types eslint-config-next applies the react-hooks plugin to.
+    // Without this, non-React files (e.g. the mermaid build scripts) reference a rule from a
+    // plugin that is not in scope for them.
+    files: ["**/*.{js,jsx,ts,tsx}"],
     rules: {
       // The React Compiler-era rules shipped with eslint-plugin-react-hooks v6
       // (enabled transitively by eslint-config-next 16) flag a number of

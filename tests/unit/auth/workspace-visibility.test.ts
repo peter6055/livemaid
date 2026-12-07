@@ -13,75 +13,183 @@ vi.mock("@/lib/auth", () => ({
 import {
   assertDiagramAccess,
   assertFolderAccess,
+  canAccessResource,
   filterVisibleResources,
   getVisibilityScope,
   RouteAuthError,
   type VisibilityScope,
 } from "@/lib/auth/routeAuth";
 
-const session = {
-  user: { id: "user-1", email: "member@example.com", workspaceId: "ws-1", role: "member" },
-} as unknown as Parameters<typeof getVisibilityScope>[0];
+const WS1 = "6b0035ed9681f63044d91917";
+const WS2 = "6af948aebc57a59c868280b9";
 
-const member: VisibilityScope = { userId: "user-1", role: "member" };
-const admin: VisibilityScope = { userId: "admin-1", role: "admin" };
+type SessionInput = Parameters<typeof getVisibilityScope>[0];
 
-const mine = { id: "mine", createdBy: "user-1" };
-const otherMember = { id: "other-member", createdBy: "user-2" };
-const noCreator = { id: "legacy", createdBy: undefined };
-const resources = [mine, otherMember, noCreator];
-const adminResources = [{ id: "admin-own", createdBy: "admin-1" }, ...resources];
+function sessionFor(
+  workspaceId: string | undefined,
+  role: "admin" | "member" | undefined = "member",
+) {
+  return {
+    user: { id: "user-1", email: "member@example.com", workspaceId, role },
+  } as unknown as SessionInput;
+}
 
-describe("diagram and folder visibility", () => {
+const member: VisibilityScope = { userId: "user-1", workspaceId: WS1, role: "member" };
+const admin: VisibilityScope = { userId: "admin-1", workspaceId: WS1, role: "admin" };
+
+const mine = { id: "mine", createdBy: "user-1", workspaceId: WS1 };
+const foreignWorkspace = { id: "foreign", createdBy: "user-1", workspaceId: WS2 };
+const otherMember = { id: "other", createdBy: "user-2", workspaceId: WS1 };
+const legacyMine = { id: "legacy-mine", workspaceId: WS1 };
+const legacyForeign = { id: "legacy-foreign", workspaceId: WS2 };
+
+describe("workspace/creator visibility predicate", () => {
   beforeEach(() => requireMemberRole.mockReset());
 
-  it("shows an admin their own records plus standalone-created (creator-less) ones", () => {
-    expect(filterVisibleResources(adminResources, admin)).toEqual([
-      adminResources[0], // admin's own
-      noCreator, // created in standalone mode
-    ]);
+  it("requires exact workspace equality before anything else", () => {
+    // Same creator, different workspace: the workspace boundary wins.
+    expect(canAccessResource(member, foreignWorkspace)).toBe(false);
+    expect(canAccessResource(admin, foreignWorkspace)).toBe(false);
+    // No workspace metadata is never access, even for the creator.
+    expect(canAccessResource(member, { createdBy: "user-1" })).toBe(false);
+    expect(canAccessResource(admin, { createdBy: "user-1" })).toBe(false);
+    expect(canAccessResource(member, { createdBy: "user-1", workspaceId: "" })).toBe(false);
+    // Stored metadata is not case-folded into access.
+    expect(canAccessResource(member, { createdBy: "user-1", workspaceId: WS1.toUpperCase() })).toBe(
+      false,
+    );
   });
 
-  it("shows a member only the records they created", () => {
+  it("grants the creator their records in their workspace only", () => {
+    expect(canAccessResource(member, mine)).toBe(true);
+    expect(canAccessResource(member, otherMember)).toBe(false);
+    expect(canAccessResource(admin, otherMember)).toBe(false);
+  });
+
+  it("grants an admin creator-less records only in the same workspace", () => {
+    expect(canAccessResource(admin, legacyMine)).toBe(true);
+    expect(canAccessResource(admin, { createdBy: null, workspaceId: WS1 })).toBe(true);
+    expect(canAccessResource(admin, legacyForeign)).toBe(false);
+    expect(canAccessResource(member, legacyMine)).toBe(false);
+    expect(canAccessResource(member, { createdBy: null, workspaceId: WS1 })).toBe(false);
+  });
+
+  it("never treats a non-null malformed creator as legacy", () => {
+    for (const createdBy of [
+      "",
+      "   ",
+      " user-1",
+      "user-1 ",
+      "\tuser-1\n",
+      "USER-1",
+      "0",
+      0,
+      42,
+      false,
+      true,
+      NaN,
+      {},
+      [],
+    ]) {
+      expect(canAccessResource(admin, { createdBy, workspaceId: WS1 })).toBe(false);
+    }
+    // Positive control: the exact creator id still matches.
+    expect(canAccessResource(member, { createdBy: "user-1", workspaceId: WS1 })).toBe(true);
+  });
+
+  it("denies when the scope itself is not valid", () => {
+    expect(canAccessResource({ userId: "", workspaceId: WS1, role: "admin" }, mine)).toBe(false);
+    expect(canAccessResource({ userId: "user-1", workspaceId: "", role: "member" }, mine)).toBe(
+      false,
+    );
+    expect(
+      canAccessResource(
+        { userId: "user-1", workspaceId: WS1, role: "owner" } as unknown as VisibilityScope,
+        mine,
+      ),
+    ).toBe(false);
+    expect(canAccessResource(undefined as unknown as VisibilityScope, mine)).toBe(false);
+  });
+
+  it("filters without reordering and drops foreign/legacy records", () => {
+    const adminOwn = { id: "admin-own", createdBy: "admin-1", workspaceId: WS1 };
+    const resources = [otherMember, foreignWorkspace, mine, legacyForeign, adminOwn, legacyMine];
     expect(filterVisibleResources(resources, member)).toEqual([mine]);
+    expect(filterVisibleResources(resources, admin)).toEqual([adminOwn, legacyMine]);
   });
 
-  it("hides another member's records even in the same workspace", () => {
-    expect(filterVisibleResources(resources, member)).not.toContainEqual(otherMember);
-  });
-
-  it("shows creator-less standalone records to an admin only, never to a member", () => {
-    expect(filterVisibleResources([noCreator], member)).toEqual([]);
-    expect(filterVisibleResources([noCreator], admin)).toEqual([noCreator]);
-  });
-
-  it("lets an admin read and write their own and standalone-created records", () => {
-    for (const resource of [adminResources[0], noCreator]) {
-      expect(() => assertDiagramAccess(admin, resource)).not.toThrow();
-      expect(() => assertFolderAccess(admin, resource)).not.toThrow();
+  it("uses the generic 404 for denied diagram and folder assertions", () => {
+    try {
+      assertDiagramAccess(member, otherMember);
+      throw new Error("expected denial");
+    } catch (error) {
+      expect(error).toBeInstanceOf(RouteAuthError);
+      expect(error).toMatchObject({ status: 404, message: "Diagram not found" });
     }
-  });
-
-  it("hides another member's records from an admin too", () => {
-    expect(() => assertDiagramAccess(admin, otherMember)).toThrow(RouteAuthError);
-    expect(() => assertFolderAccess(admin, otherMember)).toThrow(RouteAuthError);
-  });
-
-  it("lets a member read and write only their own records", () => {
+    try {
+      assertFolderAccess(member, legacyMine);
+      throw new Error("expected denial");
+    } catch (error) {
+      expect(error).toBeInstanceOf(RouteAuthError);
+      expect(error).toMatchObject({ status: 404, message: "Folder not found" });
+    }
     expect(() => assertDiagramAccess(member, mine)).not.toThrow();
-    expect(() => assertFolderAccess(member, mine)).not.toThrow();
+    expect(() => assertFolderAccess(admin, legacyMine)).not.toThrow();
+  });
+});
 
-    for (const resource of [otherMember, noCreator]) {
-      expect(() => assertDiagramAccess(member, resource)).toThrow(RouteAuthError);
-      expect(() => assertFolderAccess(member, resource)).toThrow(RouteAuthError);
-    }
+describe("scope building", () => {
+  beforeEach(() => requireMemberRole.mockReset());
+
+  it("builds a scope from the signed-in user, their workspace and current DB role", async () => {
+    requireMemberRole.mockResolvedValue("admin");
+    await expect(getVisibilityScope(sessionFor(WS1), WS1)).resolves.toEqual({
+      userId: "user-1",
+      workspaceId: WS1,
+      role: "admin",
+    });
+    expect(requireMemberRole).toHaveBeenCalledWith("user-1", WS1);
   });
 
-  it("builds a scope from the signed-in user and their workspace role", async () => {
+  it("uses the current DB role, not the token role", async () => {
     requireMemberRole.mockResolvedValue("member");
-    expect(await getVisibilityScope(session, "ws-1")).toEqual({ userId: "user-1", role: "member" });
-
+    await expect(getVisibilityScope(sessionFor(WS1, "admin"), WS1)).resolves.toMatchObject({
+      role: "member",
+    });
     requireMemberRole.mockResolvedValue("admin");
-    expect(await getVisibilityScope(session, "ws-1")).toEqual({ userId: "user-1", role: "admin" });
+    await expect(getVisibilityScope(sessionFor(WS1, "member"), WS1)).resolves.toMatchObject({
+      role: "admin",
+    });
+  });
+
+  it("denies a missing or invalid selected session workspace with 401", async () => {
+    for (const workspaceId of [undefined, "", "ws-1"]) {
+      await expect(getVisibilityScope(sessionFor(workspaceId), WS1)).rejects.toMatchObject({
+        status: 401,
+      });
+    }
+    expect(requireMemberRole).not.toHaveBeenCalled();
+  });
+
+  it("denies an invalid requested workspace with 403", async () => {
+    for (const requested of ["", "ws-1", undefined as unknown as string]) {
+      await expect(getVisibilityScope(sessionFor(WS1), requested)).rejects.toMatchObject({
+        status: 403,
+      });
+    }
+    expect(requireMemberRole).not.toHaveBeenCalled();
+  });
+
+  it("denies a requested workspace that differs from the selected one with 403", async () => {
+    await expect(getVisibilityScope(sessionFor(WS1), WS2)).rejects.toMatchObject({ status: 403 });
+    expect(requireMemberRole).not.toHaveBeenCalled();
+  });
+
+  it("canonicalises requested workspace casing before comparing", async () => {
+    requireMemberRole.mockResolvedValue("member");
+    await expect(getVisibilityScope(sessionFor(WS1), WS1.toUpperCase())).resolves.toMatchObject({
+      workspaceId: WS1,
+    });
+    expect(requireMemberRole).toHaveBeenCalledWith("user-1", WS1);
   });
 });

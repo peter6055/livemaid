@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // FC-07: edge style dropdowns close after a pick, and toggling animation keeps the edge selected
 // (the toolbar must not disappear mid-edit).
@@ -8,6 +9,10 @@ test.describe("edge toolbar interactions", () => {
     request: import("@playwright/test").APIRequestContext,
   ) {
     const created = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Edge toolbar",
         type: "flowchart",
@@ -43,7 +48,12 @@ test.describe("edge toolbar interactions", () => {
       await expect.poll(code, { timeout: 10000 }).not.toMatch(/animate: true/);
       await expect(toggle).toBeVisible({ timeout: 10000 });
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -57,7 +67,12 @@ test.describe("edge toolbar interactions", () => {
       await expect(menu).toBeHidden({ timeout: 5000 });
       await expect(page.getByTitle("Toggle Animation")).toBeVisible();
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

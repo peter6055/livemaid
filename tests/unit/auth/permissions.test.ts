@@ -57,7 +57,16 @@ vi.mock("@/lib/db/collections", async () => {
     };
   }
 
+  const journals = new Map<string, Record<string, unknown>>();
+  const journalCollection = {
+    async findOne(filter: Record<string, unknown>) {
+      return journals.get(String(filter._id)) ?? null;
+    },
+  };
+
   return {
+    __seedJournal: (id: string, record: Record<string, unknown>) => journals.set(id, record),
+    getMutationJournalCollection: () => Promise.resolve(journalCollection),
     getUsersCollection: () =>
       Promise.resolve(createCollection(users) as unknown as import("mongodb").Collection<DbUser>),
     getWorkspacesCollection: () =>
@@ -81,6 +90,7 @@ import {
   AuthorizationError,
 } from "@/lib/auth/permissions";
 import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
+import { MutationAuthorityUnavailableError } from "@/lib/auth/mutationVisibility";
 
 async function seedMembership(role: "admin" | "member", status: "active" | "pending") {
   const memberships = await getMembershipsCollection();
@@ -190,5 +200,84 @@ describe("permissions", () => {
   it("requireMember resolves for members", async () => {
     const { userId, workspaceId } = await seedMembership("member", "active");
     await expect(requireMember(userId, workspaceId)).resolves.toBeUndefined();
+  });
+
+  it("a promoted admin keeps member authority until its grant operation completes", async () => {
+    const memberships = await getMembershipsCollection();
+    const users = await getUsersCollection();
+    const user = {
+      _id: new ObjectId(),
+      email: "pending@example.com",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    await users.insertOne(user as never);
+    const workspaceId = new ObjectId();
+    const membership: DbMembership = {
+      _id: new ObjectId(),
+      userId: user._id,
+      workspaceId,
+      role: "admin",
+      invitedEmail: null,
+      status: "active",
+      _grant: { operationId: "grant-op", previousRole: "member", previousStatus: "active" },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    await memberships.insertOne(membership);
+
+    const collections = (await import("@/lib/db/collections")) as unknown as {
+      __seedJournal: (id: string, record: Record<string, unknown>) => void;
+    };
+    collections.__seedJournal("grant-op", { _id: "grant-op", state: "applied" });
+
+    const pending = await getMembership(user._id.toHexString(), workspaceId.toHexString());
+    expect(pending?.role).toBe("member");
+
+    collections.__seedJournal("grant-op", {
+      _id: "grant-op",
+      state: "complete",
+      auditReceipt: { operationId: "grant-op" },
+    });
+    const complete = await getMembership(user._id.toHexString(), workspaceId.toHexString());
+    expect(complete?.role).toBe("admin");
+  });
+
+  it("fails closed when a staged grant references missing proof", async () => {
+    const memberships = await getMembershipsCollection();
+    const userId = new ObjectId();
+    const workspaceId = new ObjectId();
+    await memberships.insertOne({
+      _id: new ObjectId(),
+      userId,
+      workspaceId,
+      role: "admin",
+      invitedEmail: null,
+      status: "active",
+      _grant: { operationId: "missing-op", previousRole: "member", previousStatus: "active" },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await expect(
+      getMembership(userId.toHexString(), workspaceId.toHexString()),
+    ).rejects.toBeInstanceOf(MutationAuthorityUnavailableError);
+  });
+
+  it("never returns a removed tombstone as authority", async () => {
+    const memberships = await getMembershipsCollection();
+    const userId = new ObjectId();
+    const workspaceId = new ObjectId();
+    await memberships.insertOne({
+      _id: new ObjectId(),
+      userId,
+      workspaceId,
+      role: "member",
+      invitedEmail: null,
+      status: "removed",
+      removedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    expect(await getMembership(userId.toHexString(), workspaceId.toHexString())).toBeNull();
   });
 });

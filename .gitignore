@@ -67,3 +67,10 @@ data/
 
 # local test-server build artifacts
 tmp/
+
+# Generated HTML reports for the dedicated auth/security/oidc/deploy configs
+playwright-report-*/
+
+# Generated single-script Mermaid renderer artifact (built by
+# scripts/build-mermaid-renderer.mjs from next.config / tests)
+/public/renderer/

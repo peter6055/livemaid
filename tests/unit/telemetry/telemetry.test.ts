@@ -88,27 +88,23 @@ describe("sanitizer", () => {
 describe("noopAdapter", () => {
   const adapter = createNoopAdapter();
 
-  it("captureError does not throw", () => {
-    expect(() => adapter.captureError(new Error("test"))).not.toThrow();
-  });
-
-  it("captureMessage returns undefined", () => {
-    expect(adapter.captureMessage("test", "info")).toBeUndefined();
-  });
-
-  it("addBreadcrumb does not throw", () => {
-    expect(() => adapter.addBreadcrumb({ category: "test", message: "test" })).not.toThrow();
-  });
-
-  it("setUser does not throw", () => {
-    expect(() => adapter.setUser({ id: "test" })).not.toThrow();
-  });
-
-  it("setTags does not throw", () => {
-    expect(() => adapter.setTags({ key: "value" })).not.toThrow();
+  it("drops every event", () => {
+    expect(
+      adapter.send({ eventClass: "usage", name: "diagram_loaded", properties: {} }),
+    ).toBeUndefined();
+    expect(
+      adapter.send({ eventClass: "debug", name: "unhandled_failure", properties: {} }),
+    ).toBeUndefined();
   });
 
   it("flush resolves", async () => {
     await expect(adapter.flush()).resolves.toBeUndefined();
+  });
+
+  it("dispose is idempotent", () => {
+    expect(() => {
+      adapter.dispose();
+      adapter.dispose();
+    }).not.toThrow();
   });
 });

@@ -4,7 +4,11 @@ import { ensureIndexes, IndexInitializationError } from "@/lib/db/indexes";
 
 type IndexCall = {
   keys: Record<string, 1>;
-  options?: { unique?: boolean; partialFilterExpression?: Record<string, unknown> };
+  options?: {
+    unique?: boolean;
+    partialFilterExpression?: Record<string, unknown>;
+    name?: string;
+  };
 };
 
 /** Fake Db that records createIndex calls per collection name. */
@@ -15,7 +19,11 @@ function makeDb(failOn?: string) {
       return {
         async createIndex(
           keys: Record<string, 1>,
-          options?: { unique?: boolean; partialFilterExpression?: Record<string, unknown> },
+          options?: {
+            unique?: boolean;
+            partialFilterExpression?: Record<string, unknown>;
+            name?: string;
+          },
         ) {
           const id = `${name}:${Object.keys(keys).join(",")}`;
           if (id === failOn) {
@@ -33,6 +41,34 @@ function makeDb(failOn?: string) {
 const ACTIVE_MEMBERSHIP = {
   keys: { userId: 1, workspaceId: 1 },
   options: { unique: true, partialFilterExpression: { status: "active" } },
+};
+
+const ACCOUNT_SUBJECT = {
+  keys: { provider: 1, providerAccountId: 1 },
+  options: { unique: true, name: "account_subject_unique" },
+};
+
+const AUDIT_OPERATION_UNIQUE = {
+  keys: { operationId: 1 },
+  options: {
+    unique: true,
+    name: "audit_operation_unique",
+    partialFilterExpression: { operationId: { $type: "string" } },
+  },
+};
+
+const AUDIT_EXPIRY_TTL = {
+  keys: { expiresAt: 1 },
+  options: { expireAfterSeconds: 0, name: "audit_expiry_ttl" },
+};
+
+const AUDIT_WORKSPACE_SEQUENCE_UNIQUE = {
+  keys: { workspaceId: 1, sequence: 1 },
+  options: {
+    unique: true,
+    name: "audit_workspace_sequence_unique",
+    partialFilterExpression: { sequence: { $exists: true } },
+  },
 };
 
 describe("ensureIndexes", () => {
@@ -56,12 +92,30 @@ describe("ensureIndexes", () => {
     );
     expect(calls.memberships).toHaveLength(4);
     expect(calls.accounts).toEqual(
-      expect.arrayContaining([
-        { keys: { provider: 1, providerAccountId: 1 }, options: undefined },
-        { keys: { userId: 1 }, options: undefined },
-      ]),
+      expect.arrayContaining([ACCOUNT_SUBJECT, { keys: { userId: 1 }, options: undefined }]),
     );
     expect(calls.accounts).toHaveLength(2);
+    expect(calls.auditLogs).toEqual(
+      expect.arrayContaining([
+        AUDIT_OPERATION_UNIQUE,
+        AUDIT_EXPIRY_TTL,
+        AUDIT_WORKSPACE_SEQUENCE_UNIQUE,
+      ]),
+    );
+    expect(calls.auditLogs).toHaveLength(3);
+    expect(calls.rateLimitBuckets).toEqual([
+      { keys: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } },
+    ]);
+  });
+
+  it("fails closed when the required rate-limit TTL index cannot be created", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db } = makeDb("rateLimitBuckets:expiresAt");
+
+    const failure = await ensureIndexes(db).catch((reason: unknown) => reason);
+
+    expect(failure).toBeInstanceOf(IndexInitializationError);
+    expect((failure as Error).message).toContain("rateLimitBuckets");
   });
 
   it("rejects with IndexInitializationError when the unique email index fails", async () => {
@@ -93,6 +147,36 @@ describe("ensureIndexes", () => {
     expect(error).toHaveBeenCalled();
   });
 
+  it("fails closed when the unique audit operation index cannot be created", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db } = makeDb("auditLogs:operationId");
+
+    const failure = await ensureIndexes(db).catch((reason: unknown) => reason);
+
+    expect(failure).toBeInstanceOf(IndexInitializationError);
+    expect((failure as Error).message).toContain("auditLogs");
+  });
+
+  it("fails closed when the audit 90-day TTL index cannot be created", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db } = makeDb("auditLogs:expiresAt");
+
+    const failure = await ensureIndexes(db).catch((reason: unknown) => reason);
+
+    expect(failure).toBeInstanceOf(IndexInitializationError);
+    expect((failure as Error).message).toContain("auditLogs");
+  });
+
+  it("fails closed when the audit workspace sequence uniqueness cannot be created", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db } = makeDb("auditLogs:workspaceId,sequence");
+
+    const failure = await ensureIndexes(db).catch((reason: unknown) => reason);
+
+    expect(failure).toBeInstanceOf(IndexInitializationError);
+    expect((failure as Error).message).toContain("auditLogs");
+  });
+
   it("resolves false and logs when only an optional index fails", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { db, calls } = makeDb("memberships:invitedEmail,status");
@@ -105,5 +189,18 @@ describe("ensureIndexes", () => {
     expect(calls.accounts).toHaveLength(2);
     expect(error).toHaveBeenCalledTimes(1);
     expect(String(error.mock.calls[0][0])).toContain("memberships");
+  });
+
+  it("fails closed when the required unique account subject index cannot be created", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db, calls } = makeDb("accounts:provider,providerAccountId");
+
+    const failure = await ensureIndexes(db).catch((reason: unknown) => reason);
+
+    expect(failure).toBeInstanceOf(IndexInitializationError);
+    expect((failure as Error).message).toContain("accounts");
+    // The legacy non-unique index is never declared as a fallback.
+    expect(calls.accounts).toEqual([{ keys: { userId: 1 }, options: undefined }]);
+    expect(error).toHaveBeenCalled();
   });
 });

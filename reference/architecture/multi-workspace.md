@@ -20,8 +20,9 @@
 - **No schema migration and no record movement.** A staff portal provisions `memberships` rows; it
   never moves diagrams, folders, or audits.
 - **Three decisions are load-bearing — keep them:** (1) the server always pins `workspaceId` from the
-  session, never the request body; (2) membership is keyed by `(user, workspace)`; (3) visibility is
-  per **creator**, not per workspace, so joining a workspace never exposes a colleague's work.
+  session, never the request body; (2) membership is keyed by `(user, workspace)`; (3) visibility
+  requires **both** the record's `workspaceId` **and** its `createdBy`, so joining a workspace never
+  exposes a colleague's work — and workspace-less legacy is never adopted into a workspace.
 - **Sharing is a separate future feature** (a `shares`/ACL seam). Do not smuggle it into membership.
 
 ## 1. Today's design (single-workspace MVP)
@@ -33,7 +34,12 @@
 - First OIDC login bootstraps one workspace + admin membership; every later account is invite-only
   (`ensureDefaultWorkspace` refuses when any workspace exists).
 - Invites are `memberships` rows with `status: "pending"`, `userId: null`, normalized `invitedEmail`.
-  Acceptance binds by normalized email (`acceptInviteByEmail`).
+  A verified first login claims the exact selected pending membership under the workspace lock;
+  an existing linked subject keeps its current active role instead of consuming a redundant invite.
+- Every admin membership writer (`inviteMember`, `mutateMembership`) uses the same canonical
+  `workspace:<24-hex>` durable lock as the identity-owned invite claim, so an invite, role change,
+  removal/cancellation and first-login claim cannot interleave. Last-admin checks re-read the actor,
+  workspace, scoped target and usable survivor count after the lock is held.
 
 ### 1.2 Data model (all of it already multi-workspace-friendly)
 
@@ -46,7 +52,7 @@
 | `userPreferences` | `_id` = owner id (`local` in standalone), theme/view/sort/folder/consent                  | per user, not per workspace (a product decision to revisit later) |
 
 Diagrams and folders live on the storage adapter (file system today, MongoDB later) and carry
-`workspaceId` + `createdBy`; **ownership, not membership, is the visibility key**.
+`workspaceId` + `createdBy`; **workspace and creator together are the visibility key**, not membership.
 
 ### 1.3 Session and routing
 
@@ -60,9 +66,15 @@ Diagrams and folders live on the storage adapter (file system today, MongoDB lat
 
 ### 1.4 Visibility rule (unchanged by multi-workspace)
 
-`src/lib/auth/routeAuth.ts`: everyone sees records with `createdBy === self`; an admin additionally
-sees creator-less records (legacy/standalone data). Another member's records stay private, even from
-an admin. Writing pins `createdBy` and `workspaceId` server-side; both are immutable on update.
+`src/lib/auth/visibility.ts` (pure) with `src/lib/auth/routeAuth.ts` building the scope: everyone sees
+only records where `workspaceId` equals the selected session workspace **and** `createdBy === self`;
+an admin additionally sees genuinely creator-less records (`createdBy` absent or `null`) in that same
+workspace (legacy/standalone data that already carries it). Another member's records stay private,
+even from an admin. A record with no `workspaceId`, or a malformed non-null `createdBy`, is never
+access — the workspace check runs first. Parsing keeps malformed non-null creators as an invalid marker
+(non-strings become `""`) rather than dropping them to missing, so normalization never turns them into
+legacy. Writing pins `createdBy` and `workspaceId` server-side; both
+are immutable on update.
 
 ### 1.5 What the release fix set already hardened (P0 done)
 
@@ -70,8 +82,9 @@ These were release-test findings; they are prerequisites for multi-workspace and
 working tree:
 
 - `workspaceId` from a request body is ignored on diagram/folder create (session wins).
-- `folderId` / `parentId` must exist and be visible to the caller; the folder delete cascade is
-  owner-scoped.
+- `folderId` / `parentId` must exist and be visible to the caller; the folder delete cascade reparents
+  only the root's authorized live direct children into an authorized live destination (or `null` root)
+  and rejects the whole operation with a generic 409 when any child or destination is forbidden.
 - Diagram `PUT` only accepts mutable fields; ownership/workspace are pinned.
 - `/settings` admits active members. General and Members are read-only for non-admins; mutations
   remain admin-only, with the API checking the role against MongoDB.
@@ -147,18 +160,18 @@ re-provisioning bug surfaces as a logged `createIndex`/write error instead of si
 
 ## 3. Gap matrix: today → target
 
-| #   | Assumption in code today                                          | Target                                                      | Change type             | Where                                   |
-| --- | ----------------------------------------------------------------- | ----------------------------------------------------------- | ----------------------- | --------------------------------------- |
-| 1   | JWT has exactly one `workspaceId`/`role`                          | same, re-issued on switch                                   | code (action)           | `src/lib/auth/config.ts` (jwt callback) |
-| 2   | `getActiveWorkspace` returns first active membership (`$limit 1`) | deterministic last-used workspace                           | code                    | `src/lib/auth/workspace.ts`             |
-| 3   | "workspace exists → deny bootstrap"                               | explicit policy (bootstrap greenfield / staff provisioning) | code                    | `ensureDefaultWorkspace`                |
-| 4   | `acceptInviteByEmail` accepts the first pending invite globally   | accept for a specific workspace; list pending invites       | code                    | `src/lib/auth/invites.ts`               |
-| 5   | No switcher                                                       | account-menu switcher + `switchWorkspace`                   | code (UI + action)      | `SettingsDialog` / header menu          |
-| 6   | Visibility predicate filters in memory after loading all records  | unchanged; push into the Mongo query when the adapter lands | code (adapter only)     | `routeAuth` + `storageMongoAdapter`     |
-| 7   | Audit rows stamp the session workspace                            | unchanged                                                   | none                    | `src/lib/auth/audit.ts`                 |
-| 8   | Routes workspace-addressed; body `workspaceId` ignored            | unchanged                                                   | none (already hardened) | `src/app/api/**`, `src/proxy.ts`        |
-| 9   | Members API per workspace; unique `(userId, workspaceId)`         | unchanged; provisioning = upsert                            | none                    | `src/lib/db/indexes.ts`, members API    |
-| 10  | Settings admin-only for writes; member read-only view             | unchanged                                                   | none (P0 done)          | `SettingsDialog`, `src/proxy.ts`        |
+| #   | Assumption in code today                                                | Target                                                             | Change type             | Where                                   |
+| --- | ----------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------- | --------------------------------------- |
+| 1   | JWT has exactly one `workspaceId`/`role`                                | same, re-issued on switch                                          | code (action)           | `src/lib/auth/config.ts` (jwt callback) |
+| 2   | `getActiveWorkspace` returns first active membership (`$limit 1`)       | deterministic last-used workspace                                  | code                    | `src/lib/auth/workspace.ts`             |
+| 3   | "workspace exists → deny bootstrap"                                     | explicit policy (bootstrap greenfield / staff provisioning)        | code                    | `ensureDefaultWorkspace`                |
+| 4   | Accepting the first pending invite globally by email                    | claim the exact selected pending membership for a verified subject | code                    | `src/lib/auth/oidcIdentity.ts`          |
+| 5   | No switcher                                                             | account-menu switcher + `switchWorkspace`                          | code (UI + action)      | `SettingsDialog` / header menu          |
+| 6   | Workspace+creator predicate filters in memory after loading all records | unchanged; push into the Mongo query when the adapter lands        | code (adapter only)     | `visibility.ts` + `storageMongoAdapter` |
+| 7   | Audit rows stamp the session workspace                                  | unchanged                                                          | none                    | `src/lib/auth/audit.ts`                 |
+| 8   | Routes workspace-addressed; body `workspaceId` ignored                  | unchanged                                                          | none (already hardened) | `src/app/api/**`, `src/proxy.ts`        |
+| 9   | Members API per workspace; unique `(userId, workspaceId)`               | unchanged; provisioning = upsert                                   | none                    | `src/lib/db/indexes.ts`, members API    |
+| 10  | Settings admin-only for writes; member read-only view                   | unchanged                                                          | none (P0 done)          | `SettingsDialog`, `src/proxy.ts`        |
 
 ## 4. Diagram sharing (future, explicitly separate)
 
@@ -190,21 +203,24 @@ new migration burden**, but it fixes the indexes and the predicate placement:
 - Diagram documents already hold `workspaceId` + `createdBy`; the Mongo adapter must index
   `{workspaceId: 1, createdBy: 1, deletedAt: 1, updatedAt: -1}` and `{workspaceId: 1, folderId: 1}` so
   "my diagrams in this workspace" stays a covered query.
-- Keep the ownership predicate in `routeAuth` (pure, shared with the FS backend). When record counts
-  grow, push the same predicate into the query
-  (`{$or: [{createdBy: userId}, {createdBy: null, role: admin}]}`) inside the adapter — semantics must
-  not drift.
+- Keep the workspace+creator predicate in the pure leaf (`src/lib/auth/visibility.ts`, re-exported by
+  `routeAuth`). When record counts grow, push the same predicate into the query
+  (`{workspaceId: sessionWorkspace, $or: [{createdBy: userId}, ...(admin ? [{createdBy: null}] : [])]}`)
+  inside the adapter — semantics must not drift, and records with no `workspaceId` must stay excluded.
 - The `versions` collection (migration §4) keys on `diagramId` only; it inherits scoping through the
   diagram and needs no `workspaceId`.
-- The folder cascade becomes two `updateMany` scoped by the caller predicate, inside a transaction —
-  the FS adapter already accepts that predicate (P0).
+- The folder cascade becomes one complete destination/direct-child preflight followed by two scoped
+  `updateMany`, inside a transaction — the FS adapter already accepts the caller predicate and rejects
+  an incomplete cascade (P0).
 - No backfill: existing rows keep their current `workspaceId`/`createdBy`.
 
 ## 7. Invariants and anti-patterns
 
-- **Workspace membership never implies access to another member's diagrams.** Keep `createdBy` as the
-  visibility key; admins add only creator-less records.
-- **Never trust a client-provided `workspaceId`** on data routes; the session is the only source.
+- **Workspace membership never implies access to another member's diagrams.** The visibility key is
+  `workspaceId` **and** `createdBy`; admins add only creator-less records already inside that
+  workspace, and a missing `workspaceId` never grants access.
+- **Never trust a client-provided `workspaceId`** on data routes; the session is the only source. A
+  list `?workspaceId=` may repeat the selected workspace but a mismatch is a 403.
 - **Never auto-provision a workspace on login** once multi-workspace ships (except the greenfield
   bootstrap path).
 - **Do not cache membership/role decisions** beyond a request; the proxy re-check is what makes token
@@ -230,7 +246,8 @@ new migration burden**, but it fixes the indexes and the predicate placement:
 | `src/lib/auth/config.ts`                | provider, JWT/session callbacks, bootstrap policy                 | token re-issue + workspace claims    |
 | `src/lib/auth/workspace.ts`             | `getActiveWorkspace`, `ensureDefaultWorkspace`                    | deterministic selection, policy gate |
 | `src/lib/auth/invites.ts`               | invite/accept/remove/role, last-admin guard                       | per-workspace accept, provisioning   |
-| `src/lib/auth/routeAuth.ts`             | visibility scope, `assert*Access`, 403 header                     | none (reuse for sharing)             |
+| `src/lib/auth/visibility.ts`            | pure workspace+creator predicate (no I/O)                         | none (shared with store + routes)    |
+| `src/lib/auth/routeAuth.ts`             | session scope build, `assert*Access`, 403 header                  | none (reuse for sharing)             |
 | `src/lib/auth/permissions.ts`           | `isMember`/`isAdmin`/`requireMemberRole`                          | none                                 |
 | `src/proxy.ts`                          | route protection, membership gate, revocation, base-path          | none                                 |
 | `src/app/api/workspace/[id]/members/**` | member list/invite/role/remove                                    | provisioning upserts                 |

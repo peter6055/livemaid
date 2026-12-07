@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { encode } from "@auth/core/jwt";
+import { encodeSessionToken } from "../../../src/lib/auth/sessionToken";
 import { MongoClient, ObjectId } from "mongodb";
 import type { APIRequestContext, Page } from "@playwright/test";
+import { getDeploymentId } from "../../../src/lib/auth/deploymentIdentity";
+import { getCookiePolicy } from "../../../src/lib/auth/cookiePolicy";
+import { workspaceOwnerHeader } from "../../setup/owner-request";
+
+// Must match SESSION_TTL_SECONDS in src/lib/auth/sessionState.ts.
+const SESSION_TTL_SECONDS = 86_400;
 
 // playwright-core no longer exports a `Playwright` interface; this is the worker fixture.
 type Playwright = typeof import("playwright-core");
 
-const SESSION_COOKIE = "next-auth.session-token";
 const E2E_DB_SUFFIX = "_e2e_auth";
 
 export interface SeededWorkspace {
@@ -14,6 +19,7 @@ export interface SeededWorkspace {
   workspaceId: string;
   email: string;
   role: "admin" | "member";
+  sessionEpoch: number;
 }
 
 export interface SeedWorkspaceOptions {
@@ -68,6 +74,11 @@ export async function seedWorkspace(options: SeedWorkspaceOptions = {}): Promise
       );
     }
 
+    // Each test case starts in a fresh rate-limit window: direct-mode requests share the
+    // `unknown` bucket, so accumulated counters from earlier cases would otherwise 429 unrelated
+    // assertions. This is test isolation, not budget tuning or an enforcement bypass.
+    await db.collection("rateLimitBuckets").deleteMany({});
+
     const now = new Date();
     const userId = new ObjectId();
     const workspaceId = options.workspaceId ? new ObjectId(options.workspaceId) : new ObjectId();
@@ -82,9 +93,15 @@ export async function seedWorkspace(options: SeedWorkspaceOptions = {}): Promise
       });
     }
 
-    await db
-      .collection("users")
-      .insertOne({ _id: userId, email, name, active, createdAt: now, updatedAt: now });
+    await db.collection("users").insertOne({
+      _id: userId,
+      email,
+      name,
+      active,
+      sessionEpoch: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
 
     await db.collection("memberships").insertOne({
       _id: new ObjectId(),
@@ -102,36 +119,49 @@ export async function seedWorkspace(options: SeedWorkspaceOptions = {}): Promise
       workspaceId: workspaceId.toHexString(),
       email,
       role,
+      sessionEpoch: 0,
     };
   } finally {
     await client.close();
   }
 }
 
-export async function signSessionToken(seeded: SeededWorkspace): Promise<string> {
-  return encode({
+export async function signSessionToken(
+  seeded: SeededWorkspace,
+  baseUrl: string = authBaseUrl(),
+): Promise<string> {
+  const sessionStartedAt = Math.floor(Date.now() / 1000);
+  return encodeSessionToken({
     secret: authSecret(),
-    salt: SESSION_COOKIE,
+    salt: getCookiePolicy(baseUrl).sessionName,
     token: {
       sub: seeded.userId,
       email: seeded.email,
       name: seeded.email,
       workspaceId: seeded.workspaceId,
       role: seeded.role,
+      sessionEpoch: seeded.sessionEpoch,
+      sessionStartedAt,
+      sessionExpiresAt: sessionStartedAt + SESSION_TTL_SECONDS,
+      sessionRenewedAt: sessionStartedAt,
+      // The claim must name the deployment that will validate the token.
+      deploymentId: getDeploymentId(baseUrl),
     },
-    maxAge: 60 * 60,
+    maxAge: SESSION_TTL_SECONDS,
   });
 }
 
 export async function signInAs(page: Page, seeded: SeededWorkspace): Promise<void> {
-  const value = await signSessionToken(seeded);
+  const baseUrl = authBaseUrl();
+  const policy = getCookiePolicy(baseUrl);
+  const value = await signSessionToken(seeded, baseUrl);
   await page.context().addCookies([
     {
-      name: SESSION_COOKIE,
+      name: policy.sessionName,
       value,
-      url: `${authBaseUrl()}/`,
+      url: `${baseUrl}/`,
       httpOnly: true,
-      secure: false,
+      secure: policy.secure,
       sameSite: "Lax",
     },
   ]);
@@ -141,19 +171,27 @@ export async function signedApi(
   playwright: Playwright,
   seeded: SeededWorkspace,
 ): Promise<APIRequestContext> {
-  const value = await signSessionToken(seeded);
+  const baseUrl = authBaseUrl();
+  const policy = getCookiePolicy(baseUrl);
+  const value = await signSessionToken(seeded, baseUrl);
   return playwright.request.newContext({
     baseURL: authBaseUrl(),
+    // APIRequestContext does not add an Origin; custom mutations require the exact app origin.
+    // The captured owner precondition is also required on every diagram/folder mutation.
+    extraHTTPHeaders: {
+      Origin: new URL(authBaseUrl()).origin,
+      ...workspaceOwnerHeader(seeded.userId, seeded.workspaceId, getDeploymentId(authBaseUrl())),
+    },
     storageState: {
       cookies: [
         {
-          name: SESSION_COOKIE,
+          name: policy.sessionName,
           value,
-          domain: new URL(authBaseUrl()).hostname,
-          path: "/",
+          domain: new URL(baseUrl).hostname,
+          path: policy.path,
           expires: -1,
           httpOnly: true,
-          secure: false,
+          secure: policy.secure,
           sameSite: "Lax",
         },
       ],
@@ -174,4 +212,25 @@ export async function createDiagram(
     throw new Error(`POST /api/diagrams failed (${res.status()}): ${await res.text()}`);
   }
   return (await res.json()) as Record<string, unknown> & { id: string };
+}
+
+/**
+ * Test isolation for long matrix cases: direct-mode clients share one rate-limit bucket, so a
+ * single case that deliberately makes more than one category's per-actor allowance must start a
+ * fresh window. This never changes production budgets or bypasses a limit assertion.
+ */
+export async function resetRateLimitBuckets(): Promise<void> {
+  const uri = process.env.MONGODB_URI;
+  if (!uri) throw new Error("MONGODB_URI must be set for the security harness");
+  const client = new MongoClient(uri);
+  try {
+    await client.connect();
+    const db = client.db();
+    if (!db.databaseName.endsWith(E2E_DB_SUFFIX)) {
+      throw new Error(`Refusing to reset rate limits outside ${E2E_DB_SUFFIX}`);
+    }
+    await db.collection("rateLimitBuckets").deleteMany({});
+  } finally {
+    await client.close();
+  }
 }

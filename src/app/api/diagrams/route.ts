@@ -1,163 +1,280 @@
+import { beginSecurityEventContext, finalizeRouteError } from "@/lib/security/securityEventContext";
 import { NextResponse } from "next/server";
-import {
-  getDiagram,
-  getDiagrams,
-  getFolder,
-  saveDiagram,
-  DiagramDocument,
-} from "@/lib/api/storage";
+import { withStoreMutation, DiagramDocument } from "@/lib/api/storage";
 import { nanoid } from "nanoid";
 import {
   getDiagramCatalogItem,
   getDiagramTemplate,
   isCreatableDiagramType,
 } from "@/lib/diagrams/catalog";
-import { isAuthEnabled, writeAuditLog } from "@/lib/auth";
+import { isAuthEnabled, reconcileOrThrow } from "@/lib/auth";
 import { isDemoMode } from "@/lib/env";
 import {
   assertFolderAccess,
-  filterVisibleResources,
+  canAccessResource,
   getRequiredSession,
   getUserWorkspaceId,
-  handleRouteError,
   getVisibilityScope,
+  type VisibilityScope,
 } from "@/lib/auth/routeAuth";
+import {
+  assertClientOwner,
+  clientOwnerFromSession,
+  getClientOwner,
+  handleClientRouteError,
+  requireMutationOwner,
+} from "@/lib/auth/clientOwner";
+import { assertTrustedMutationOrigin } from "@/lib/auth/requestBoundary";
+import { readJsonObject } from "@/lib/api/requestBody";
+import { readResourceReference } from "@/lib/api/resourceReference";
+import { BoundedTop, readPagination, collectWithinBudget } from "@/lib/api/pagination";
+import {
+  MAX_LIST_RESPONSE_BYTES,
+  MAX_PAGINATION_OFFSET,
+  MAX_SEARCH_LENGTH,
+  NEXT_AFTER_HEADER,
+  NEXT_OFFSET_HEADER,
+} from "@/lib/api/limits";
+import { isHistoryCodeWithinLimits } from "@/lib/api/diagramHistory";
+import { RouteAuthError } from "@/lib/auth/routeAuth";
+import { assertActorRateLimit } from "@/lib/security/rateLimitRequest";
+import { withPrivateApiResponse } from "@/lib/security/apiCache";
 
-export async function GET(request: Request) {
+type DiagramMeta = { id: string; updatedAt: string; name: string };
+
+const compareDiagrams = (a: DiagramMeta, b: DiagramMeta): number => {
+  const byTime = b.updatedAt.localeCompare(a.updatedAt);
+  return byTime !== 0 ? byTime : a.id.localeCompare(b.id);
+};
+const diagramIsBetter = (a: DiagramMeta, b: DiagramMeta) => compareDiagrams(a, b) < 0;
+
+async function handleGet(request: Request) {
+  const context = beginSecurityEventContext(request, "diagram");
   try {
     const { searchParams } = new URL(request.url);
-    const limitStr = searchParams.get("limit");
-    const offsetStr = searchParams.get("offset");
     const search = searchParams.get("search");
     const requestedWorkspaceId = searchParams.get("workspaceId") ?? undefined;
 
-    let diagrams = await getDiagrams();
     const authEnabled = await isAuthEnabled();
-
+    const requestOwner = await getClientOwner();
+    assertClientOwner(request, requestOwner, false);
     if (!isDemoMode() && authEnabled) {
       const session = await getRequiredSession();
-      const workspaceId = requestedWorkspaceId ?? getUserWorkspaceId(session);
-      if (!workspaceId) {
-        return NextResponse.json({ items: [], total: 0 });
-      }
-      const scope = await getVisibilityScope(session, workspaceId);
-      diagrams = filterVisibleResources(diagrams, scope);
+      await getVisibilityScope(session, requestedWorkspaceId ?? getUserWorkspaceId(session) ?? "");
+    }
+    // server-validated identity budget before the list scan; actor only (no IP re-spend).
+    if (requestOwner) {
+      await assertActorRateLimit("list", {
+        userId: requestOwner.userId,
+        workspaceId: requestOwner.workspaceId,
+      });
     }
 
-    if (search) {
-      const lowerSearch = search.toLowerCase();
-      diagrams = diagrams.filter((d) =>
-        typeof d.name === "string" ? d.name.toLowerCase().includes(lowerSearch) : false,
+    if (search !== null && [...search].length > MAX_SEARCH_LENGTH) {
+      throw new RouteAuthError("Invalid search", 400);
+    }
+    const pagination = readPagination(searchParams);
+    const lowerSearch = search ? search.toLowerCase() : null;
+
+    return await withStoreMutation(async (store) => {
+      // The bounded list is an external reader: recover any applied-pending operation before
+      // exposing the snapshot. Writers stay fast; only readers pay the recovery check.
+      await reconcileOrThrow();
+      // Revalidate the session/scope inside the held section, like every other bounded list.
+      let fresh: VisibilityScope | undefined;
+      if (!isDemoMode() && (await isAuthEnabled())) {
+        const session = await getRequiredSession();
+        fresh = await getVisibilityScope(
+          session,
+          requestedWorkspaceId ?? getUserWorkspaceId(session) ?? "",
+        );
+      }
+
+      const matches = async (visit: (meta: DiagramMeta) => void) => {
+        await store.scanDiagrams((document) => {
+          if (document.deletedAt) return;
+          if (fresh && !canAccessResource(fresh, document)) return;
+          if (lowerSearch && !document.name.toLowerCase().includes(lowerSearch)) return;
+          visit({ id: document.id, updatedAt: document.updatedAt, name: document.name });
+        });
+      };
+
+      let total = 0;
+      let start: number;
+      let window: DiagramMeta[];
+      let candidateCount: number;
+
+      if (pagination.after !== undefined) {
+        // Position token: find the anchor's place in the authorized order, then page strictly after.
+        let anchor: DiagramMeta | null = null;
+        await matches((meta) => {
+          total += 1;
+          if (meta.id === pagination.after) anchor = meta;
+        });
+        if (!anchor) throw new RouteAuthError("list_changed", 409);
+        const anchorMeta = anchor;
+        const following = new BoundedTop<DiagramMeta>(pagination.limit, diagramIsBetter);
+        let followingCount = 0;
+        await matches((meta) => {
+          if (compareDiagrams(meta, anchorMeta) <= 0) return;
+          followingCount += 1;
+          following.offer(meta);
+        });
+        window = following.values().sort(compareDiagrams).slice(0, pagination.limit);
+        start = 0;
+        candidateCount = followingCount;
+      } else {
+        // Retain only the first offset+limit candidates; the full collection is never materialized.
+        const top = new BoundedTop<DiagramMeta>(
+          pagination.offset + pagination.limit,
+          diagramIsBetter,
+        );
+        await matches((meta) => {
+          total += 1;
+          top.offer(meta);
+        });
+        const ordered = top.values().sort(compareDiagrams);
+        window = ordered.slice(pagination.offset, pagination.offset + pagination.limit);
+        start = pagination.offset;
+        candidateCount = total;
+      }
+
+      async function* loadWindow() {
+        for (const entry of window) {
+          const document = await store.getDiagram(entry.id);
+          if (document && !document.deletedAt) yield document;
+        }
+      }
+
+      const page = await collectWithinBudget(loadWindow(), MAX_LIST_RESPONSE_BYTES, (items) =>
+        JSON.stringify({ items, total }),
       );
-    }
-
-    const total = diagrams.length;
-
-    if (limitStr !== null && offsetStr !== null) {
-      const limit = Number(limitStr);
-      const offset = Number(offsetStr);
-      if (!Number.isInteger(limit) || !Number.isInteger(offset) || limit < 0 || offset < 0) {
-        return NextResponse.json({ error: "Invalid limit or offset" }, { status: 400 });
+      if (page.oversized) {
+        throw new RouteAuthError("Diagram too large", 413);
       }
-      diagrams = diagrams.slice(offset, offset + limit);
-    }
 
-    return NextResponse.json({ items: diagrams, total });
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      const emitted = page.items.length;
+      if (emitted < window.length || start + emitted < candidateCount) {
+        const last = page.items.at(-1);
+        if (pagination.after !== undefined || start + emitted > MAX_PAGINATION_OFFSET) {
+          if (last) headers[NEXT_AFTER_HEADER] = last.id;
+        } else {
+          headers[NEXT_OFFSET_HEADER] = String(start + emitted);
+        }
+      }
+      return new NextResponse(page.body, { status: 200, headers });
+    });
   } catch (error) {
-    return handleRouteError(error);
+    return finalizeRouteError(error, context, handleClientRouteError);
   }
 }
 
-export async function POST(request: Request) {
-  if (isDemoMode()) {
-    return NextResponse.json(
-      { error: "Demo mode: creating diagrams is disabled" },
-      { status: 403 },
-    );
-  }
-
+async function handlePost(request: Request) {
+  const context = beginSecurityEventContext(request, "diagram");
   try {
-    const authEnabled = await isAuthEnabled();
-    let workspaceId: string | undefined;
+    // Intent validation precedes demo handling, body parsing, locks and any business effect.
+    assertTrustedMutationOrigin(request);
 
-    let createdBy: string | undefined;
-    if (authEnabled) {
-      const session = await getRequiredSession();
-      const sessionWorkspaceId = getUserWorkspaceId(session);
-      if (!sessionWorkspaceId) {
-        return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
-      }
-      workspaceId = sessionWorkspaceId;
-      createdBy = session.user.id;
-      const { requireMember } = await import("@/lib/auth");
-      await requireMember(session.user.id, workspaceId);
+    if (isDemoMode()) {
+      return NextResponse.json(
+        { error: "Demo mode: creating diagrams is disabled" },
+        { status: 403 },
+      );
     }
 
-    const body = await request.json();
+    const owner = await requireMutationOwner(request);
+    if (owner) {
+      await assertActorRateLimit("write", {
+        userId: owner.userId,
+        workspaceId: owner.workspaceId,
+      });
+    }
 
+    const body = await readJsonObject(request);
     const template =
       typeof body.templateId === "string" ? getDiagramTemplate(body.templateId) : null;
     const requestedType =
       template?.type ?? (typeof body.type === "string" ? body.type : "flowchart");
     const name = typeof body.name === "string" ? body.name.trim() : "";
     const code = body.code;
-    const folderId = typeof body.folderId === "string" ? body.folderId : null;
+    // A supplied folder reference is either omitted/null (workspace root) or a well-formed id.
+    // Reject a malformed/overlong value as 400 before the lookup, matching PUT; only a valid-but-
+    // absent id becomes the concealed 404.
+    const folderId = readResourceReference(body, "folderId") ?? null;
 
     if (!name) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
     }
-
-    // A folder may only be set if it exists and the caller can see it.
-    if (folderId && authEnabled) {
-      const session = await getRequiredSession();
-      const scope = await getVisibilityScope(session, workspaceId!);
-      const folder = await getFolder(folderId);
-      if (!folder) {
-        return NextResponse.json({ error: "Folder not found" }, { status: 400 });
-      }
-      assertFolderAccess(scope, folder);
-    }
-
     if (!isCreatableDiagramType(requestedType)) {
       return NextResponse.json({ error: "Unsupported diagram type" }, { status: 400 });
+    }
+    if (typeof code === "string" && !isHistoryCodeWithinLimits(code)) {
+      return NextResponse.json({ error: "Diagram code is too large" }, { status: 400 });
     }
 
     const catalogItem = getDiagramCatalogItem(requestedType);
     const finalCode = typeof code === "string" ? code : (template?.code ?? catalogItem.defaultCode);
-    const now = new Date().toISOString();
 
-    const newDiagram: DiagramDocument = {
-      id: nanoid(),
-      name,
-      createdAt: now,
-      updatedAt: now,
-      deletedAt: null,
-      code: finalCode,
-      type: requestedType,
-      folderId,
-      workspaceId,
-      createdBy,
-      starred: false,
-      starredAt: null,
-      subPages: [],
-      comments: [],
-      versionHistory: [],
-    };
+    return await withStoreMutation(async (store) => {
+      // Fresh admission: the session, epoch and current DB role/workspace are revalidated inside
+      // the same critical section as the reference check and the write.
+      const authEnabled = await isAuthEnabled();
+      let scope: VisibilityScope | undefined;
+      let freshOwner: Awaited<ReturnType<typeof getClientOwner>> = null;
+      if (authEnabled) {
+        const session = await getRequiredSession();
+        scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
+        freshOwner = clientOwnerFromSession(session);
+      } else {
+        freshOwner = await getClientOwner();
+      }
+      // Fresh authority/owner recheck after acquisition, before the reference read/write.
+      assertClientOwner(request, freshOwner, true);
+      // A folder may only be set if it exists and the caller can see it. Absent and foreign
+      // folders are the same 404 so the reference cannot be used as an existence probe.
+      if (folderId) {
+        const folder = await store.getFolder(folderId);
+        if (!folder) {
+          throw new RouteAuthError("Folder not found", 404, "resource_unavailable");
+        }
+        if (scope) assertFolderAccess(scope, folder);
+      }
 
-    await saveDiagram(newDiagram);
+      const now = new Date().toISOString();
+      const newDiagram: DiagramDocument = {
+        id: nanoid(),
+        name,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        code: finalCode,
+        type: requestedType,
+        folderId,
+        workspaceId: scope?.workspaceId,
+        createdBy: scope?.userId,
+        starred: false,
+        starredAt: null,
+        subPages: [],
+        comments: [],
+        versionHistory: [],
+      };
 
-    if (authEnabled && workspaceId) {
-      const session = await getRequiredSession();
-      await writeAuditLog({
-        actorId: session.user.id,
-        workspaceId,
+      // The store seals the exact after image (with its operation marker) before any file is
+      // written, then applies it and commits exactly one success audit before answering 201.
+      await store.createDiagram(newDiagram, {
+        actorId: scope?.userId ?? freshOwner?.userId ?? "local",
+        workspaceId: scope?.workspaceId,
         action: "diagram.create",
         targetId: newDiagram.id,
         request,
       });
-    }
-    return NextResponse.json(newDiagram, { status: 201 });
+      return NextResponse.json(newDiagram, { status: 201 });
+    });
   } catch (error) {
-    return handleRouteError(error);
+    return finalizeRouteError(error, context, handleClientRouteError);
   }
 }
+
+export const GET = withPrivateApiResponse(handleGet);
+export const POST = withPrivateApiResponse(handlePost);

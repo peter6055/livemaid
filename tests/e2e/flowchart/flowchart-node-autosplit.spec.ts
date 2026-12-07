@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // Issue #47 (follow-up to #35): dragging an edge-bearing declared node
 // (`A[X] --> B`) into a subgraph must auto-split — bare edge stays at its
@@ -25,6 +26,10 @@ test.describe("flowchart node autosplit drag (issue #47)", () => {
     code: string,
   ): Promise<string> {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: { name: "Seed Flowchart Autosplit Case", type: "flowchart", code },
     });
     expect(res.ok()).toBeTruthy();
@@ -177,7 +182,12 @@ test.describe("flowchart node autosplit drag (issue #47)", () => {
       await page.waitForTimeout(2000);
       expect(normalize(await getEditorValue(page))).toBe(saved);
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -197,7 +207,12 @@ test.describe("flowchart node autosplit drag (issue #47)", () => {
       await page.waitForTimeout(1500);
       expect(normalize(await getApiCode(page, id))).toBe(normalize(EDGE_ONLY_SEED));
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

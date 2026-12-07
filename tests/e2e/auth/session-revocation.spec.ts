@@ -1,9 +1,13 @@
 import { test, expect } from "@playwright/test";
 import { MongoClient, ObjectId } from "mongodb";
 import { authBaseUrl, seedWorkspace, signInAs, signSessionToken } from "./auth-helpers";
+import { getCookiePolicy } from "../../../src/lib/auth/cookiePolicy";
 
-const sessionCookie = "next-auth.session-token";
-const sessionCookiePattern = /^next-auth\.session-token(?:\.\d+)?$/;
+const policy = getCookiePolicy(authBaseUrl());
+const sessionCookie = policy.sessionName;
+const sessionCookiePattern = new RegExp(
+  `^${sessionCookie.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\.\\d+)?$`,
+);
 type Revocation = "deactivated user" | "deleted user" | "removed membership";
 
 async function revoke(userId: string, reason: Revocation) {

@@ -1,0 +1,116 @@
+# Disposable cookie-isolation fixture (#247). Two independently keyed LiveMaid deployments,
+# two sibling TLS hostnames on the SAME host, each behind its own ingress bound to a distinct
+# loopback address. The application services publish nothing; only the ingresses publish 443.
+#
+# Invoked by tests/setup/cookie-isolation-harness.mjs, which owns certs, secrets and teardown.
+# Do not reuse this file for a real deployment.
+name: livemaid-cookie-isolation
+
+services:
+  app-a:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        BASE_URL: https://a.livemaid.test
+    expose:
+      - "3000"
+    volumes:
+      # Independent generated AUTH_SECRET, data and backup volumes per trust domain.
+      - app-a-data:/app/data
+      - app-a-backups:/app/backups
+    environment:
+      - NODE_ENV=production
+      - BASE_URL=https://a.livemaid.test
+      - WORKSPACES_ENABLED=true
+      - MONGODB_URI=${LIVEMAID_E2E_MONGO_A:?set LIVEMAID_E2E_MONGO_A}
+      - AUTH_OIDC_ISSUER=${LIVEMAID_E2E_OIDC_ISSUER:?set LIVEMAID_E2E_OIDC_ISSUER}
+      - AUTH_OIDC_CLIENT_ID=${LIVEMAID_E2E_OIDC_CLIENT_ID:?set LIVEMAID_E2E_OIDC_CLIENT_ID}
+      - AUTH_OIDC_CLIENT_SECRET=${LIVEMAID_E2E_OIDC_CLIENT_SECRET:?set LIVEMAID_E2E_OIDC_CLIENT_SECRET}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - a-internal
+      - egress
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: "no"
+
+  app-b:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        BASE_URL: https://b.livemaid.test
+    expose:
+      - "3000"
+    volumes:
+      - app-b-data:/app/data
+      - app-b-backups:/app/backups
+    environment:
+      - NODE_ENV=production
+      - BASE_URL=https://b.livemaid.test
+      - WORKSPACES_ENABLED=true
+      - MONGODB_URI=${LIVEMAID_E2E_MONGO_B:?set LIVEMAID_E2E_MONGO_B}
+      - AUTH_OIDC_ISSUER=${LIVEMAID_E2E_OIDC_ISSUER:?set LIVEMAID_E2E_OIDC_ISSUER}
+      - AUTH_OIDC_CLIENT_ID=${LIVEMAID_E2E_OIDC_CLIENT_ID:?set LIVEMAID_E2E_OIDC_CLIENT_ID}
+      - AUTH_OIDC_CLIENT_SECRET=${LIVEMAID_E2E_OIDC_CLIENT_SECRET:?set LIVEMAID_E2E_OIDC_CLIENT_SECRET}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - b-internal
+      - egress
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: "no"
+
+  ingress-a:
+    image: nginx:1.27-alpine
+    depends_on:
+      app-a:
+        condition: service_healthy
+    ports:
+      - "${LIVEMAID_E2E_A_ADDRESS:-127.0.0.2}:443:443"
+    environment:
+      - LIVEMAID_SERVER_NAME=a.livemaid.test
+      - LIVEMAID_UPSTREAM=app-a:3000
+    volumes:
+      - ../../deploy/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${LIVEMAID_E2E_TLS_DIR:?set LIVEMAID_E2E_TLS_DIR}:/etc/livemaid/tls:ro
+    networks:
+      - a-internal
+    restart: "no"
+
+  ingress-b:
+    image: nginx:1.27-alpine
+    depends_on:
+      app-b:
+        condition: service_healthy
+    ports:
+      - "${LIVEMAID_E2E_B_ADDRESS:-127.0.0.3}:443:443"
+    environment:
+      - LIVEMAID_SERVER_NAME=b.livemaid.test
+      - LIVEMAID_UPSTREAM=app-b:3000
+    volumes:
+      - ../../deploy/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${LIVEMAID_E2E_TLS_DIR:?set LIVEMAID_E2E_TLS_DIR}:/etc/livemaid/tls:ro
+    networks:
+      - b-internal
+    restart: "no"
+
+networks:
+  a-internal:
+  b-internal:
+  egress:
+
+volumes:
+  app-a-data:
+  app-a-backups:
+  app-b-data:
+  app-b-backups:

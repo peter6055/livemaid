@@ -4,6 +4,13 @@ import { getTelemetry } from "@/lib/telemetry";
 import { broadcastDashboardRefresh } from "@/lib/dashboardSync";
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
+import { fetchAllPages } from "@/lib/api/listClient";
+import {
+  captureClientLifetime,
+  isCurrentClientLifetime,
+  type ClientLifetime,
+} from "@/lib/clientIdentity";
+import { saveDuplicateSnapshot } from "@/lib/api/duplicateSnapshot";
 import { useEditorState } from "@/hooks/useEditorState";
 import { useCanvasInteraction } from "@/hooks/useCanvasInteraction";
 import {
@@ -207,7 +214,7 @@ import { format } from "date-fns";
 
 const DEFAULT_HISTORY_PREVIEW_SCALE = 2;
 import { Star } from "lucide-react";
-import mermaid from "mermaid";
+import { nextMermaidRenderId, renderSafeMermaid } from "@/lib/mermaid-client";
 import type { VersionHistoryEntry, Folder } from "@/lib/api/storage";
 import { nanoid } from "nanoid";
 import type { MonacoCodeEditor, ConfirmOptions } from "@/lib/diagrams/types";
@@ -287,6 +294,7 @@ export function LiveMaidEditor({
     isBlankDiagram,
     renderIdRef,
     handleCodeChange,
+    rollbackToCode,
     hasUnsavedChangesRef,
     isOffline,
     offlinePending,
@@ -479,20 +487,28 @@ export function LiveMaidEditor({
   // Load folders so the header breadcrumb can show the diagram's folder path.
   useEffect(() => {
     let cancelled = false;
+    const lifetime = captureClientLifetime();
     const foldersUrl = workspaceId
       ? appUrl(`/api/folders?workspaceId=${encodeURIComponent(workspaceId)}`)
       : appUrl("/api/folders");
-    apiFetch(foldersUrl)
-      .then((res) => (res.ok ? res.json() : []))
+    fetchAllPages<Folder>(
+      foldersUrl,
+      (body) => {
+        if (!Array.isArray(body)) throw new Error("Invalid folder list");
+        return body as Folder[];
+      },
+      lifetime?.signal,
+    )
       .then((data) => {
-        if (!cancelled) setFolders(Array.isArray(data) ? data : []);
+        if (cancelled) return;
+        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
+        setFolders(data);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [workspaceId]);
-
   const handleShapeCommentPlace = useCallback(
     (
       nodeId: string,
@@ -2555,6 +2571,8 @@ export function LiveMaidEditor({
     async (composer: NonNullable<typeof commentComposer>, content: string) => {
       const trimmed = content.trim();
       if (!trimmed) return;
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       const tempCommentId = `temp-comment-${nanoid()}`;
       const tempMessageId = `temp-message-${nanoid()}`;
       const now = new Date().toISOString();
@@ -2582,16 +2600,22 @@ export function LiveMaidEditor({
       setCommentComposer(null);
       setActiveCommentId(tempCommentId);
       try {
-        const response = await apiFetch(appUrl(`/api/diagrams/${documentId}/comments`), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            content: trimmed,
-            anchor: composer.anchor,
-          }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              content: trimmed,
+              anchor: composer.anchor,
+            }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to create comment");
         const created = (await response.json()) as DiagramComment;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!created) throw new Error("Failed to create comment");
         replaceCommentInDoc(tempCommentId, created);
         setActiveCommentId(created.id);
@@ -2602,6 +2626,7 @@ export function LiveMaidEditor({
           },
         });
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         setDoc((prev) =>
           prev
             ? {
@@ -2702,6 +2727,8 @@ export function LiveMaidEditor({
     async (commentId: string) => {
       const content = (commentReplyDrafts[commentId] ?? "").trim();
       if (!content) return;
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       const originalComment = doc?.comments.find((comment) => comment.id === commentId);
       if (!originalComment) return;
       const tempMessageId = `temp-message-${nanoid()}`;
@@ -2723,20 +2750,27 @@ export function LiveMaidEditor({
       replaceCommentInDoc(commentId, optimisticComment);
       setCommentReplyDrafts((current) => ({ ...current, [commentId]: "" }));
       try {
-        const response = await apiFetch(appUrl(`/api/diagrams/${documentId}/comments`), {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            commentId,
-            content,
-          }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              commentId,
+              content,
+            }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to update comment");
         const updated = (await response.json()) as DiagramComment | null;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!updated) throw new Error("Failed to update comment");
         replaceCommentInDoc(commentId, updated);
         toast.success("Reply added");
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         replaceCommentInDoc(commentId, originalComment);
         setCommentReplyDrafts((current) => ({ ...current, [commentId]: previousDraft }));
         toast.error("Failed to add reply");
@@ -2747,18 +2781,27 @@ export function LiveMaidEditor({
 
   const toggleCommentResolved = useCallback(
     async (commentId: string, resolved: boolean) => {
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       try {
-        const response = await apiFetch(appUrl(`/api/diagrams/${documentId}/comments`), {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ commentId, resolved }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ commentId, resolved }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to update comment");
         const updated = (await response.json()) as DiagramComment | null;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (updated) {
           replaceCommentInDoc(commentId, updated);
         }
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         toast.error("Failed to update comment");
       }
     },
@@ -2767,18 +2810,27 @@ export function LiveMaidEditor({
 
   const toggleCommentStar = useCallback(
     async (commentId: string, starred: boolean) => {
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       try {
-        const response = await apiFetch(appUrl(`/api/diagrams/${documentId}/comments`), {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ commentId, starred }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ commentId, starred }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to update comment");
         const updated = (await response.json()) as DiagramComment | null;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (updated) {
           replaceCommentInDoc(commentId, updated);
         }
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         toast.error("Failed to update comment");
       }
     },
@@ -2793,48 +2845,79 @@ export function LiveMaidEditor({
     }
   }, []);
 
-  const persistHistoryEntries = useCallback(
-    async (updatedHistory: VersionHistoryEntry[]) => {
-      if (!doc) return;
+  const historyPatchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-      try {
-        const response = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ versionHistory: updatedHistory }),
-        });
+  const persistHistoryPatch = useCallback(
+    (patch: { id: string; label?: string | null; starred?: boolean }) => {
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
 
-        if (!response.ok) {
-          throw new Error("Failed to update version history");
+      // Serialize per-owner metadata sends so two rapid edits cannot race; the server remains the
+      // authority for ids/code/timestamps and only merges the supplied fields.
+      historyPatchQueueRef.current = historyPatchQueueRef.current.then(async () => {
+        if (!isCurrentClientLifetime(lifetime)) return;
+        try {
+          const response = await apiFetch(
+            appUrl(`/api/diagrams/${documentId}`),
+            {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ historyPatch: patch }),
+            },
+            lifetime,
+          );
+
+          if (!isCurrentClientLifetime(lifetime)) return;
+          if (!response.ok) {
+            throw new Error("Failed to update version history");
+          }
+
+          const updated = (await response.json()) as { versionHistory?: VersionHistoryEntry[] };
+          if (!isCurrentClientLifetime(lifetime)) return;
+          // Merge only the acknowledged snapshot array; unsaved code/name/document fields stay.
+          setDoc((current) =>
+            current
+              ? { ...current, versionHistory: updated.versionHistory ?? current.versionHistory }
+              : current,
+          );
+          setHistoryDrafts((current) => {
+            const next = { ...current };
+            (updated.versionHistory ?? []).forEach((version, index) => {
+              if (next[version.id] === undefined) {
+                next[version.id] = defaultHistoryLabel(version, index);
+              }
+            });
+            return next;
+          });
+        } catch (error) {
+          if (!isCurrentClientLifetime(lifetime)) return;
+          toast.error("Failed to update version history");
         }
-
-        const updatedDoc = await response.json();
-        setDoc(updatedDoc);
-        setHistoryDrafts(
-          Object.fromEntries(
-            (updatedDoc.versionHistory ?? []).map((version: VersionHistoryEntry, index: number) => [
-              version.id,
-              defaultHistoryLabel(version, index),
-            ]),
-          ),
-        );
-      } catch (error) {
-        toast.error("Failed to update version history");
-      }
+      });
     },
-    [defaultHistoryLabel, doc, documentId, setDoc],
+    [defaultHistoryLabel, documentId, setDoc],
   );
 
   const handleRollbackToVersion = useCallback(
-    (versionCode: string) => {
-      setIsHistoryOpen(false);
-      setPreviewVersionId(null);
-      handleCodeChange(versionCode);
-      toast.success("Rolled back successfully", {
-        description: "The diagram has been restored to the selected version.",
-      });
+    async (versionCode: string) => {
+      const outcome = await rollbackToCode(versionCode);
+      if (outcome === "saved") {
+        setIsHistoryOpen(false);
+        setPreviewVersionId(null);
+        toast.success("Rolled back successfully", {
+          description: "The diagram has been restored to the selected version.",
+        });
+        return;
+      }
+      // A cancelled/denied owner redirects or tears down; every other outcome is a real failure.
+      if (outcome === "cancelled") return;
+      toast.error(
+        outcome === "conflict"
+          ? "Rollback conflict: the server changed, so nothing was overwritten"
+          : "Failed to roll back",
+      );
     },
-    [handleCodeChange],
+    [rollbackToCode],
   );
 
   useEffect(() => {
@@ -2852,14 +2935,7 @@ export function LiveMaidEditor({
     const renderPreview = async () => {
       try {
         setPreviewParseError(null);
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: "default",
-          securityLevel: "loose",
-          flowchart: { htmlLabels: true },
-        });
-        await mermaid.parse(previewVersion.code, { suppressErrors: true });
-        const { svg } = await mermaid.render(`history-preview-${Date.now()}`, previewVersion.code);
+        const { svg } = await renderSafeMermaid(nextMermaidRenderId(), previewVersion.code);
         if (!cancelled) {
           setPreviewSvgContent(svg);
         }
@@ -2885,30 +2961,30 @@ export function LiveMaidEditor({
       if (!doc) return;
 
       const trimmedLabel = label.trim();
-      const updatedHistory = (doc.versionHistory ?? []).map((version) =>
-        version.id === versionId ? { ...version, label: trimmedLabel || undefined } : version,
-      );
+      if (trimmedLabel.length > 256) {
+        toast.error("Version name is too long");
+        return;
+      }
 
       setHistoryDrafts((current) => ({
         ...current,
         [versionId]: trimmedLabel || current[versionId] || "",
       }));
-      void persistHistoryEntries(updatedHistory);
+      // Empty/null clears the server label; only the label field is sent.
+      void persistHistoryPatch({ id: versionId, label: trimmedLabel || null });
     },
-    [doc, persistHistoryEntries],
+    [doc, persistHistoryPatch],
   );
 
   const handleToggleHistoryStar = useCallback(
     (versionId: string) => {
       if (!doc) return;
-
-      const updatedHistory = (doc.versionHistory ?? []).map((version) =>
-        version.id === versionId ? { ...version, starred: !version.starred } : version,
-      );
-
-      void persistHistoryEntries(updatedHistory);
+      const version = (doc.versionHistory ?? []).find((entry) => entry.id === versionId);
+      if (!version) return;
+      // Only the star flag is sent; the server derives the timestamp.
+      void persistHistoryPatch({ id: versionId, starred: !version.starred });
     },
-    [doc, persistHistoryEntries],
+    [doc, persistHistoryPatch],
   );
 
   const handleFontChange = (font: (typeof FONT_OPTIONS)[0]) => {
@@ -3298,9 +3374,9 @@ export function LiveMaidEditor({
     let latestEditingText = inlineInputRef.current?.innerHTML ?? editingText;
 
     // Sanitize before anything is written back into the diagram source: the
-    // label is rendered as live HTML by Mermaid (securityLevel: "loose",
-    // htmlLabels: true), so scripts, iframes, event-handler attributes and
-    // other active/disallowed content must never be stored.
+    // label is rendered as HTML by Mermaid (htmlLabels: true, strict security),
+    // so scripts, iframes, event-handler attributes and other active/disallowed
+    // content must never be stored.
     latestEditingText = sanitizeHtml(latestEditingText);
 
     // The browser auto-closes unclosed HTML tags (e.g. <div>...) when set as innerHTML.
@@ -4350,6 +4426,8 @@ export function LiveMaidEditor({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return null;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return null;
     if (!doc) return null;
 
     const token =
@@ -4357,20 +4435,20 @@ export function LiveMaidEditor({
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-    window.localStorage.setItem(
-      `livemaid:duplicate:${token}`,
-      JSON.stringify({
-        name: `${doc.name} (Copy)`,
-        code,
-        type: doc.type,
-        folderId: doc.folderId ?? null,
-      }),
-    );
+    const saved = saveDuplicateSnapshot(lifetime.owner, doc.id, token, {
+      name: `${doc.name} (Copy)`,
+      code,
+      type: doc.type,
+      folderId: doc.folderId ?? null,
+    });
 
+    // If storage was unavailable, navigate without a token: the page copies the live source
+    // instead of erroring on an absent snapshot.
+    const tokenQuery = saved ? `?token=${encodeURIComponent(token)}` : "";
     return appUrl(
       workspaceId
-        ? `/workspace/${workspaceId}/editor/${doc.id}/duplicate?token=${encodeURIComponent(token)}`
-        : `/editor/${doc.id}/duplicate?token=${encodeURIComponent(token)}`,
+        ? `/workspace/${workspaceId}/editor/${doc.id}/duplicate${tokenQuery}`
+        : `/editor/${doc.id}/duplicate${tokenQuery}`,
     );
   };
 
@@ -4380,21 +4458,29 @@ export function LiveMaidEditor({
       return;
     }
     if (!payload.name.trim()) return;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await apiFetch(appUrl("/api/diagrams"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: payload.name,
-          type: payload.type,
-          templateId: payload.templateId,
-          code: payload.code,
-          folderId: doc?.folderId ?? null,
-          ...(workspaceId && { workspaceId }),
-        }),
-      });
+      const res = await apiFetch(
+        appUrl("/api/diagrams"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: payload.name,
+            type: payload.type,
+            templateId: payload.templateId,
+            code: payload.code,
+            folderId: doc?.folderId ?? null,
+            ...(workspaceId && { workspaceId }),
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (res.ok) {
         const newDiagram = await res.json();
+        if (!isCurrentClientLifetime(lifetime)) return;
         setIsNewDiagramOpen(false);
         // Notify any open Dashboard tabs that the file list should refresh.
         broadcastDashboardRefresh();
@@ -4406,6 +4492,7 @@ export function LiveMaidEditor({
         toast.error("Failed to create diagram");
       }
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to create diagram");
     }
   };
@@ -4424,12 +4511,19 @@ export function LiveMaidEditor({
     const trimmed = name.trim();
     if (!trimmed) return false;
     if (trimmed === doc?.name) return true;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return false;
     try {
-      const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${documentId}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: trimmed }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return false;
       if (res.ok) {
         setDoc((prev) => (prev ? { ...prev, name: trimmed } : prev));
         toast.success("Diagram renamed");
@@ -4438,6 +4532,7 @@ export function LiveMaidEditor({
       toast.error("Failed to rename");
       return false;
     } catch (e) {
+      if (!isCurrentClientLifetime(lifetime)) return false;
       toast.error("Failed to rename");
       return false;
     }
@@ -4449,6 +4544,8 @@ export function LiveMaidEditor({
       message: "Export triggered",
       data: { format: exportFormat, background: exportBg },
     });
+    const lifetime = captureClientLifetime();
+    const exportLive = () => !lifetime || isCurrentClientLifetime(lifetime);
 
     let finalSvgContent = svgContent;
 
@@ -4459,6 +4556,7 @@ export function LiveMaidEditor({
     }
 
     if (exportFormat === "SVG") {
+      if (!exportLive()) return;
       const blob = new Blob([finalSvgContent], { type: "image/svg+xml" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -4497,11 +4595,13 @@ export function LiveMaidEditor({
           },
         });
 
+        if (!exportLive()) return;
         const a = document.createElement("a");
         a.href = dataUrl;
         a.download = `${doc?.name || "diagram"}.png`;
         a.click();
       } catch (err) {
+        if (!exportLive()) return;
         console.error("PNG export error", err);
         getTelemetry()?.captureError(err instanceof Error ? err : new Error("PNG export failed"), {
           format: exportFormat,
@@ -4509,6 +4609,7 @@ export function LiveMaidEditor({
         toast.error("Failed to export PNG");
       }
     } else if (exportFormat === "MMD") {
+      if (!exportLive()) return;
       const blob = new Blob([code], { type: "text/plain" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");

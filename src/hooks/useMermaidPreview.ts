@@ -1,17 +1,18 @@
 import { getTelemetry } from "@/lib/telemetry";
 import { useEffect, useState } from "react";
-import mermaid from "mermaid";
-import { ensureMermaidInitialized } from "@/lib/mermaid-client";
+import {
+  MERMAID_POLICY_VERSION,
+  nextMermaidRenderId,
+  renderSafeMermaid,
+} from "@/lib/mermaid-client";
 
 const svgCache = new Map<string, string>();
 const MAX_CACHE = 200;
 
-function codeHash(code: string): string {
-  let hash = 0;
-  for (let i = 0; i < code.length; i++) {
-    hash = ((hash << 5) - hash + code.charCodeAt(i)) | 0;
-  }
-  return hash.toString(36);
+function cacheKey(id: string, code: string): string {
+  // Exact source + owner id + policy version. A hash collision must never serve
+  // a different diagram's (or a pre-hardening) SVG.
+  return `${MERMAID_POLICY_VERSION}\u0000${id}\u0000${code}`;
 }
 
 export function clearMermaidCache() {
@@ -31,8 +32,8 @@ export function useMermaidPreview(code: string | undefined, id: string) {
       return;
     }
 
-    const cacheKey = `${id}_${codeHash(code)}`;
-    const cached = svgCache.get(cacheKey);
+    const key = cacheKey(id, code);
+    const cached = svgCache.get(key);
     if (cached) {
       setSvg(cached);
       setLoading(false);
@@ -46,14 +47,12 @@ export function useMermaidPreview(code: string | undefined, id: string) {
       setLoading(true);
       setError(null);
       try {
-        await ensureMermaidInitialized();
-        await mermaid.parse(code, { suppressErrors: true });
-        const { svg: renderedSvg } = await mermaid.render(`preview-${id}`, code);
+        const { svg: renderedSvg } = await renderSafeMermaid(nextMermaidRenderId(), code);
         if (svgCache.size >= MAX_CACHE) {
           const firstKey = svgCache.keys().next().value;
           if (firstKey !== undefined) svgCache.delete(firstKey);
         }
-        svgCache.set(cacheKey, renderedSvg);
+        svgCache.set(key, renderedSvg);
         if (!cancelled) {
           setSvg(renderedSvg);
           setError(null);

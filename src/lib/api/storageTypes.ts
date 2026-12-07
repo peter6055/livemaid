@@ -8,6 +8,11 @@
 // localized change.
 
 import { buildSequenceMessageAnchor } from "@/lib/diagrams/sequence/commentAnchor";
+import type { VisibilityScope } from "@/lib/auth/visibility";
+import type { AuditAction } from "@/lib/auth/audit";
+import { MAX_FILE_ID_LENGTH } from "./limits";
+
+export { MAX_FILE_ID_LENGTH };
 
 export interface DiagramDocument {
   id: string;
@@ -95,6 +100,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+// Parsed ownership is kept as-is: strings byte-for-byte, nullish as missing. Any other non-null value
+// becomes the "" invalid marker instead of undefined, so a malformed record can never turn into the
+// creator-less legacy shape the admin exception accepts.
+function normalizeCreatedBy(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return value;
+  return "";
+}
+
 // Mermaid sequence-diagram statement keywords that are not message lines.
 const SEQUENCE_KEYWORDS = [
   "sequenceDiagram",
@@ -123,7 +137,9 @@ const SEQUENCE_KEYWORDS = [
 
 // Coerce an arbitrary parsed record into a fully-formed DiagramDocument with safe defaults. Backend-
 // agnostic so both the FS adapter and a future Mongo adapter hydrate documents identically.
-export function normalizeDiagramDocument(raw: Partial<DiagramDocument>): DiagramDocument {
+export function normalizeDiagramDocument(
+  raw: Omit<Partial<DiagramDocument>, "createdBy"> & { createdBy?: unknown },
+): DiagramDocument {
   const sequenceMessageEntries = String(raw.code || "")
     .split("\n")
     .map((line, index) => ({ index, line }))
@@ -267,7 +283,7 @@ export function normalizeDiagramDocument(raw: Partial<DiagramDocument>): Diagram
     type: raw.type || "flowchart",
     folderId: typeof raw.folderId === "string" ? raw.folderId : null,
     workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : undefined,
-    createdBy: typeof raw.createdBy === "string" ? raw.createdBy : undefined,
+    createdBy: normalizeCreatedBy(raw.createdBy),
     starred: Boolean(raw.starred),
     starredAt: typeof raw.starredAt === "string" ? raw.starredAt : null,
     subPages: Array.isArray(raw.subPages) ? raw.subPages : [],
@@ -276,13 +292,15 @@ export function normalizeDiagramDocument(raw: Partial<DiagramDocument>): Diagram
   };
 }
 
-export function normalizeFolder(raw: Partial<Folder>): Folder {
+export function normalizeFolder(
+  raw: Omit<Partial<Folder>, "createdBy"> & { createdBy?: unknown },
+): Folder {
   return {
     id: raw.id || "",
     name: raw.name || "Untitled Folder",
     parentId: typeof raw.parentId === "string" ? raw.parentId : null,
     workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : undefined,
-    createdBy: typeof raw.createdBy === "string" ? raw.createdBy : undefined,
+    createdBy: normalizeCreatedBy(raw.createdBy),
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),
     deletedAt: typeof raw.deletedAt === "string" ? raw.deletedAt : null,
@@ -291,20 +309,100 @@ export function normalizeFolder(raw: Partial<Folder>): Folder {
   };
 }
 
-// The persistence contract. Every storage backend (file system today, MongoDB later) implements
-// exactly these methods. Reads exclude soft-deleted records; writes are no-ops in demo mode; folder
-// deletion reparents contents so nothing is orphaned. Keeping this surface minimal is deliberate —
-// it is the entire API the rest of the app depends on.
-export interface StorageAdapter {
-  // Diagrams
+// A body-supplied reference to an existing record. A syntactically valid id is looked up (an absent
+// one stays a concealed 404); empty/overlong/non-alphanumeric values are a malformed request (400).
+export function isValidFileId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_FILE_ID_LENGTH &&
+    !/[^a-zA-Z0-9_-]/.test(value)
+  );
+}
+
+export type StorageMutationErrorCode = "not_found" | "already_exists" | "unavailable";
+
+// The one persistence error the routes map to HTTP. `unavailable` means the mutation outcome is
+// unknown (or the lock is held); it is never reported as success or as a policy denial.
+export class StorageMutationError extends Error {
+  readonly code: StorageMutationErrorCode;
+  constructor(code: StorageMutationErrorCode, message = code) {
+    super(message);
+    this.name = "StorageMutationError";
+    this.code = code;
+  }
+}
+
+// An authorized save whose `expectedCode` no longer matches. It carries the current document so
+// the route can return the normal 409 conflict body without a second unlocked read.
+export class DiagramConflictError extends Error {
+  readonly current: DiagramDocument;
+  constructor(current: DiagramDocument) {
+    super("Diagram code changed");
+    this.name = "DiagramConflictError";
+    this.current = current;
+  }
+}
+
+export type DiagramMutation<T> = (current: DiagramDocument) => {
+  document: DiagramDocument;
+  result: T;
+};
+export type FolderMutation<T> = (current: Folder) => { document: Folder; result: T };
+
+// The success audit a route wants recorded for one admitted mutation. The store seals it into
+// the durable plan before the target write and commits exactly one row for the operation.
+export type StorageAuditIntent = {
+  actorId: string;
+  workspaceId?: string;
+  action: AuditAction;
+  targetId: string;
+  request?: Request;
+};
+
+// Callback-scoped handle. The lock is already held; these methods never reacquire and are invalid
+// once the callback settles. `markWriteStarted` records the admitting→writing phase change for the
+// lock owner. Passing an audit intent makes the mutation journaled (#255): the exact after image is
+// sealed before publication and one success audit is committed before the method resolves.
+export interface StorageMutation {
+  readonly operationId: string;
+  markWriteStarted(): Promise<void>;
   getDiagrams(): Promise<DiagramDocument[]>;
   getDiagram(id: string): Promise<DiagramDocument | null>;
-  saveDiagram(doc: DiagramDocument): Promise<void>;
-  deleteDiagram(id: string): Promise<boolean>;
-
-  // Folders
   getFolders(): Promise<Folder[]>;
   getFolder(id: string): Promise<Folder | null>;
-  saveFolder(folder: Folder): Promise<void>;
-  deleteFolderCascade(id: string): Promise<boolean>;
+  scanDiagrams(visitor: (document: DiagramDocument) => void): Promise<void>;
+  scanFolders(visitor: (folder: Folder) => void): Promise<void>;
+  createDiagram(document: DiagramDocument, audit?: StorageAuditIntent): Promise<void>;
+  createFolder(folder: Folder, audit?: StorageAuditIntent): Promise<void>;
+  mutateDiagram<T>(id: string, mutate: DiagramMutation<T>, audit?: StorageAuditIntent): Promise<T>;
+  mutateFolder<T>(id: string, mutate: FolderMutation<T>, audit?: StorageAuditIntent): Promise<T>;
+  deleteFolderCascade(
+    id: string,
+    scope: VisibilityScope | null,
+    audit?: StorageAuditIntent,
+  ): Promise<boolean>;
+  /**
+   * Additive #251 counter transition on the already-held data-root lock. Runs the same pure
+   * bounded transition as the standalone decision path; no second lock acquisition, no audit.
+   */
+  consumeRateLimitBucket(
+    input: import("@/lib/security/rateLimitPolicy").RateLimitInput,
+  ): Promise<import("@/lib/security/rateLimitPolicy").RateDecision>;
+}
+
+// The persistence contract. Every storage backend (file system today, MongoDB later) implements
+// exactly these methods. Reads exclude soft-deleted records; writes are no-ops in demo mode; folder
+// deletion reparents a root's authorized live direct children to its parent and soft-deletes the
+// root, rejecting the whole operation when any child or the destination is outside the caller's
+// scope. Every multi-record/reference-checked mutation runs inside one store-wide critical section.
+export interface StorageAdapter {
+  // Reads (unlocked; #255 owns the read/journal boundary).
+  getDiagrams(): Promise<DiagramDocument[]>;
+  getDiagram(id: string): Promise<DiagramDocument | null>;
+  getFolders(): Promise<Folder[]>;
+  getFolder(id: string): Promise<Folder | null>;
+
+  // Cross-process, store-wide exclusive mutation section.
+  withStoreMutation<T>(operation: (store: StorageMutation) => Promise<T>): Promise<T>;
 }

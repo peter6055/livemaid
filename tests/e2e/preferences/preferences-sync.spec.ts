@@ -1,18 +1,36 @@
 import { expect, test as base, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
+import { getDeploymentId } from "../../../src/lib/auth/deploymentIdentity";
 import { PREFERENCE_DEFAULTS, type UserPreferences } from "../../../src/lib/preferences/core";
+
+/** v2 user-projected preference cache key (#243). */
+const OWNER_KEY = () => JSON.stringify([getDeploymentId(), "local", null]);
+const CACHE_KEY = () => `livemaid:preferences:v2:${encodeURIComponent(OWNER_KEY())}`;
 
 const test = base.extend<{ folders: { saved: string; selected: string } }>({
   folders: async ({ request }, provide) => {
     const ids: string[] = [];
     try {
       for (const name of ["Saved preference folder", "Selected preference folder"]) {
-        const response = await request.post("/api/folders", { data: { name } });
+        const response = await request.post("/api/folders", {
+          headers: {
+            ...standaloneOwnerHeader(),
+            Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+          },
+          data: { name },
+        });
         expect(response.ok()).toBeTruthy();
         ids.push((await response.json()).id);
       }
       await provide({ saved: ids[0], selected: ids[1] });
     } finally {
-      for (const id of ids) await request.delete(`/api/folders/${id}`);
+      for (const id of ids)
+        await request.delete(`/api/folders/${id}`, {
+          headers: {
+            ...standaloneOwnerHeader(),
+            Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+          },
+        });
     }
   },
 });
@@ -49,14 +67,19 @@ test.describe("dashboard preference synchronization", () => {
       folders,
     }, info) => {
       if (cache !== "empty") {
+        const ownerKey = OWNER_KEY();
         await page.addInitScript(
-          (folder) => {
+          ({ storageKey, envelopeOwnerKey, folder }) => {
             localStorage.setItem(
-              "livemaid:preferences:local",
-              JSON.stringify({ currentFolderId: folder }),
+              storageKey,
+              JSON.stringify({ ownerKey: envelopeOwnerKey, patch: { currentFolderId: folder } }),
             );
           },
-          cache === "another folder" ? folders.selected : "deleted-folder",
+          {
+            storageKey: CACHE_KEY(),
+            envelopeOwnerKey: ownerKey,
+            folder: cache === "another folder" ? folders.selected : "deleted-folder",
+          },
         );
       }
       const server = await preferencesServer(page, {

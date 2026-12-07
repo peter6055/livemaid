@@ -80,6 +80,43 @@ vi.mock("@/lib/db/collections", async () => {
     };
   }
 
+  const locks: Record<string, unknown>[] = [];
+  const lockCollection = {
+    async insertOne(doc: Record<string, unknown>) {
+      if (locks.some((lock) => lock._id === doc._id)) {
+        throw Object.assign(new Error("duplicate key"), { code: 11000 });
+      }
+      locks.push(doc);
+      return { acknowledged: true, insertedId: doc._id };
+    },
+    async findOne(filter: Record<string, unknown>) {
+      return locks.find((lock) => lock._id === filter._id) ?? null;
+    },
+    async updateOne(filter: Record<string, unknown>, update: { $set: Record<string, unknown> }) {
+      const lock = locks.find(
+        (candidate) =>
+          candidate._id === filter._id &&
+          (filter.ownerToken === undefined || candidate.ownerToken === filter.ownerToken) &&
+          (filter.operationId === undefined || candidate.operationId === filter.operationId) &&
+          (filter.phase === undefined || candidate.phase === filter.phase),
+      );
+      if (!lock) return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+      Object.assign(lock, update.$set);
+      return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+    },
+    async deleteOne(filter: Record<string, unknown>) {
+      const index = locks.findIndex(
+        (candidate) =>
+          candidate._id === filter._id &&
+          (filter.ownerToken === undefined || candidate.ownerToken === filter.ownerToken) &&
+          (filter.operationId === undefined || candidate.operationId === filter.operationId),
+      );
+      if (index < 0) return { acknowledged: true, deletedCount: 0 };
+      locks.splice(index, 1);
+      return { acknowledged: true, deletedCount: 1 };
+    },
+  };
+
   return {
     getUsersCollection: () =>
       Promise.resolve(createCollection(users) as unknown as import("mongodb").Collection<DbUser>),
@@ -91,12 +128,12 @@ vi.mock("@/lib/db/collections", async () => {
       Promise.resolve(
         createCollection(memberships) as unknown as import("mongodb").Collection<DbMembership>,
       ),
+    getSecurityLocksCollection: () => Promise.resolve(lockCollection),
   };
 });
 
 import {
   normalizeEmail,
-  findOrCreateUser,
   ensureDefaultWorkspace,
   getActiveWorkspace,
   createAdminMembership,
@@ -107,6 +144,16 @@ import {
   getWorkspacesCollection,
   getMembershipsCollection,
 } from "@/lib/db/collections";
+
+function seedUser(email: string, name?: string): DbUser {
+  return {
+    _id: new ObjectId(),
+    email,
+    name,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+}
 
 describe("workspace", () => {
   beforeEach(async () => {
@@ -119,30 +166,9 @@ describe("workspace", () => {
     expect(normalizeEmail("  Test.User@EXAMPLE.COM  ")).toBe("test.user@example.com");
   });
 
-  it("creates a user on first call and updates the same user on second call", async () => {
-    const profile = {
-      sub: "auth-workspace-1",
-      email: "workspace-new@example.com",
-      name: "New User",
-    };
-
-    const first = await findOrCreateUser(profile);
-    expect(first.email).toBe("workspace-new@example.com");
-    expect(first.name).toBe("New User");
-    expect(first._id).toBeDefined();
-
-    const second = await findOrCreateUser({ ...profile, name: "Updated Name" });
-    expect(second._id.toString()).toBe(first._id.toString());
-    expect(second.email).toBe("workspace-new@example.com");
-    expect(second.name).toBe("Updated Name");
-  });
-
   it("creates a default workspace and admin membership on first call", async () => {
-    const user = await findOrCreateUser({
-      sub: "auth-workspace-2",
-      email: "workspace-default@example.com",
-      name: "Default User",
-    });
+    const user = seedUser("workspace-default@example.com", "Default User");
+    await (await getUsersCollection()).insertOne(user);
 
     const { user: ensured, workspace, membership } = await ensureDefaultWorkspace(user);
 
@@ -155,28 +181,9 @@ describe("workspace", () => {
     expect(membership.status).toBe("active");
   });
 
-  it("does not recreate a linked user removed before the profile update", async () => {
-    await expect(
-      findOrCreateUser(
-        { sub: "linked-subject", email: "missing@example.test" },
-        new ObjectId().toHexString(),
-      ),
-    ).rejects.toThrow("Linked OIDC user no longer exists");
-    expect(await (await getUsersCollection()).find({}).toArray()).toEqual([]);
-  });
-
-  it("rejects blank email before creating a user", async () => {
-    await expect(findOrCreateUser({ sub: "new-subject", email: " \t" })).rejects.toThrow(
-      "missing email",
-    );
-    expect(await (await getUsersCollection()).find({}).toArray()).toEqual([]);
-  });
-
   it("is idempotent: second call returns the existing records", async () => {
-    const user = await findOrCreateUser({
-      sub: "auth-workspace-3",
-      email: "workspace-idempotent@example.com",
-    });
+    const user = seedUser("workspace-idempotent@example.com");
+    await (await getUsersCollection()).insertOne(user);
 
     const first = await ensureDefaultWorkspace(user);
     const second = await ensureDefaultWorkspace(user);
@@ -187,10 +194,8 @@ describe("workspace", () => {
   });
 
   it("getActiveWorkspace returns the active membership and its workspace", async () => {
-    const user = await findOrCreateUser({
-      sub: "auth-workspace-4",
-      email: "workspace-active@example.com",
-    });
+    const user = seedUser("workspace-active@example.com");
+    await (await getUsersCollection()).insertOne(user);
     const workspace = await createDefaultWorkspace(user._id, "Active Workspace");
     await createAdminMembership(user._id, workspace._id);
 
@@ -203,26 +208,20 @@ describe("workspace", () => {
   });
 
   it("getActiveWorkspace returns null when there is no active membership", async () => {
-    const user = await findOrCreateUser({
-      sub: "auth-workspace-5",
-      email: "workspace-none@example.com",
-    });
+    const user = seedUser("workspace-none@example.com");
+    await (await getUsersCollection()).insertOne(user);
 
     expect(await getActiveWorkspace(user._id.toString())).toBeNull();
     expect(await getActiveWorkspace(new ObjectId().toString())).toBeNull();
   });
 
   it("refuses to provision a workspace for an uninvited user once one exists", async () => {
-    const owner = await findOrCreateUser({
-      sub: "auth-workspace-owner",
-      email: "owner@example.com",
-    });
+    const owner = seedUser("owner@example.com");
+    await (await getUsersCollection()).insertOne(owner);
     await ensureDefaultWorkspace(owner);
 
-    const stranger = await findOrCreateUser({
-      sub: "auth-workspace-stranger",
-      email: "stranger@example.com",
-    });
+    const stranger = seedUser("stranger@example.com");
+    await (await getUsersCollection()).insertOne(stranger);
 
     await expect(ensureDefaultWorkspace(stranger)).rejects.toThrow("invite is required");
 

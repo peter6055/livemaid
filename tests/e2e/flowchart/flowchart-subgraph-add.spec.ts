@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 test.describe("Flowchart subgraph add (Issue #34)", () => {
   test("clicking the purple + on a node inside a subgraph inserts the new node inside that subgraph", async ({
@@ -6,6 +7,10 @@ test.describe("Flowchart subgraph add (Issue #34)", () => {
     request,
   }) => {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Subgraph Add Regression",
         type: "flowchart",
@@ -55,7 +60,12 @@ test.describe("Flowchart subgraph add (Issue #34)", () => {
       const endIndex = normalized.indexOf("end", newNodeIndex);
       expect(endIndex).toBeGreaterThan(newNodeIndex);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -101,6 +111,10 @@ graph LR
     C1@{ shape: cyl, label: "Bronze File" }`;
 
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Subgraph Add Duplicate Regression",
         type: "flowchart",
@@ -150,7 +164,12 @@ graph LR
       expect(newNodeIndex).toBeGreaterThan(chunk1Index);
       expect(newNodeIndex).toBeLessThan(chunk1EndIndex);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

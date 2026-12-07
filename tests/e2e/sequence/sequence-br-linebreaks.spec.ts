@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 /**
  * Regression for https://github.com/peter6055/livemaid-project/issues/20
@@ -15,6 +16,10 @@ let diagramId = "";
 test.describe("Sequence message line breaks (issue #20)", () => {
   test.beforeAll(async ({ request }) => {
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Issue20 br linebreaks",
         type: "sequence",
@@ -28,7 +33,12 @@ test.describe("Sequence message line breaks (issue #20)", () => {
 
   test.afterAll(async ({ request }) => {
     if (diagramId) {
-      await request.delete(`/api/diagrams/${diagramId}`);
+      await request.delete(`/api/diagrams/${diagramId}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 

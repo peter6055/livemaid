@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { join } from "node:path";
 import { MongoClient } from "mongodb";
 import { getRandomPort } from "./get-random-port.mjs";
@@ -8,7 +9,20 @@ const TEST_SECRET = "livemaid-e2e-auth-secret-0123456789abcdefghijklm";
 const TEST_PEPPER = "livemaid-e2e-audit-pepper-0123456789abcdefghijklmn";
 
 const TEST_DB_SUFFIX = "_e2e_auth";
-const TEST_COLLECTIONS = ["users", "workspaces", "memberships", "auditLogs"];
+const TEST_COLLECTIONS = [
+  "users",
+  "workspaces",
+  "memberships",
+  "auditLogs",
+  // Durable auth state must not leak between runs: a retained bootstrap lock or an applied
+  // revocation journal would otherwise block the next run's logout.
+  "securityLocks",
+  "mutationJournal",
+  "oidcLogoutEvents",
+  "rateLimitBuckets",
+  "authConfiguration",
+  "accounts",
+];
 
 function openClient(uri) {
   return new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
@@ -42,9 +56,38 @@ async function resetDatabase(uri) {
 function killServer(proc, signal) {
   if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
   try {
-    proc.kill(signal);
+    // The spawn is detached, so kill the whole process group; killing npx alone leaves
+    // the Next server holding the port.
+    process.kill(-proc.pid, signal);
   } catch {
-    /* already dead */
+    try {
+      proc.kill(signal);
+    } catch {
+      /* already dead */
+    }
+  }
+}
+
+function isPortFree(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, "127.0.0.1");
+    socket.setTimeout(300);
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("error", () => resolve(true));
+    socket.once("timeout", () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function waitForPortFree(port) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (await isPortFree(port)) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
 
@@ -71,10 +114,13 @@ export default async function globalSetup() {
   const tsconfigSnapshot = readFileSync(tsconfigPath, "utf8");
   const baseURL = `http://127.0.0.1:${port}`;
 
-  // Workers are forked after globalSetup, so these reach the app under test.
+  // Workers are forked after globalSetup, so these reach the app under test — and the
+  // security fixtures, which assert real on-disk record state, need the same data root.
   process.env.PLAYWRIGHT_AUTH_BASE_URL = baseURL;
+  process.env.BASE_URL = baseURL;
   process.env.MONGODB_URI = mongoUri;
   process.env.AUTH_SECRET = TEST_SECRET;
+  process.env.LIVEMAID_DATA_DIR = dataDir;
 
   console.log(`[auth-global-setup] baseURL: ${baseURL}`);
   console.log(`[auth-global-setup] distDir: ${distDir}`);
@@ -82,6 +128,8 @@ export default async function globalSetup() {
   const spawnServer = () =>
     spawn("npx", ["next", "dev", "--hostname", "127.0.0.1", "-p", String(port)], {
       cwd: process.cwd(),
+      // Own process group so a restart kills the Next server, not only the npx wrapper.
+      detached: true,
       env: {
         ...process.env,
         // Explicit overrides so a local `.env` cannot redirect the auth suite.
@@ -92,7 +140,7 @@ export default async function globalSetup() {
         AUTH_OIDC_CLIENT_SECRET: "test-secret",
         AUTH_SECRET: TEST_SECRET,
         AUDIT_IP_PEPPER: TEST_PEPPER,
-        BASE_URL: "",
+        BASE_URL: baseURL,
         AUTH_URL: "",
         DEMO_MODE: "false",
         NODE_ENV: "development",
@@ -159,6 +207,9 @@ export default async function globalSetup() {
         "[auth-global-setup] Server stopped for the Next.js upgrade reminder; restarting.",
       );
       killServer(proc, "SIGKILL");
+      // Next may keep the listener for a moment after SIGKILL; binding again too early
+      // loses the whole run to EADDRINUSE.
+      await waitForPortFree(port);
       proc = spawnServer();
       await waitForReady(proc);
     }
@@ -170,7 +221,7 @@ export default async function globalSetup() {
   return async () => {
     if (proc.exitCode === null && proc.signalCode === null) {
       try {
-        proc.kill("SIGTERM");
+        killServer(proc, "SIGTERM");
         await new Promise((resolve) => {
           const forceKill = setTimeout(() => {
             killServer(proc, "SIGKILL");

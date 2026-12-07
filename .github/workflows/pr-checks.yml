@@ -86,3 +86,61 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  # Auth/workspace E2E is a separate job because it needs a real MongoDB and a real
+  # `next dev` in auth mode. The suite asserts real proxy + route authorization, not mocks.
+  # The pen-test suite (`npm run test:e2e:security`) is intentionally not blocking here:
+  # its open findings are tracked as separate fix issues (livemaid-project#228…#241).
+  auth-e2e:
+    name: Auth E2E (MongoDB)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/livemaid_ci_e2e_auth
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          for attempt in 1 2 3; do
+            npm ci && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "npm ci failed (attempt $attempt), retrying in 15s..."
+            sleep 15
+          done
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      # Seeded-session auth E2E: real src/proxy.ts guards, real MongoDB, real file storage,
+      # a random port and a throwaway data dir (no mocks).
+      - name: Behavioural auth E2E
+        run: npm run test:e2e:auth
+
+      # Real OIDC authorization-code + PKCE + state login against the disposable local IdP.
+      # Only the positive baseline is blocking while the security findings are open.
+      - name: Real OIDC login baseline
+        run: npx playwright test --config playwright.oidc.config.ts --grep "ID-01 real OIDC" --reporter=line

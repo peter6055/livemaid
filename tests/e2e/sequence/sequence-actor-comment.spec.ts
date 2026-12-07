@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // livemaid-project#23: comments anchored to sequence participants (actor and
 // other types) must resolve to the rendered shape — pin stays connected
@@ -20,6 +21,10 @@ let DIAGRAM_ID = "";
 
 test.beforeEach(async ({ request }) => {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Sequence Actor Comment", type: "sequence", code: SEED_CODE },
   });
   expect(res.ok()).toBeTruthy();
@@ -28,7 +33,12 @@ test.beforeEach(async ({ request }) => {
 
 test.afterEach(async ({ request }) => {
   if (DIAGRAM_ID) {
-    await request.delete(`/api/diagrams/${DIAGRAM_ID}`);
+    await request.delete(`/api/diagrams/${DIAGRAM_ID}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
   }
 });
 
@@ -113,6 +123,10 @@ test.describe("sequence participant comments", () => {
     participant DB@{ "type": "database" } as Store
     A->>DB: insert`;
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: { name: "Seq DB Comment", type: "sequence", code: CODE },
     });
     const dbId = (await res.json()).id;
@@ -124,7 +138,12 @@ test.describe("sequence participant comments", () => {
       const pin = await addCommentToShape(page, dbShape);
       await expectPinAnchoredRightOf(page, await pin.getAttribute("title"), 1);
     } finally {
-      await request.delete(`/api/diagrams/${dbId}`);
+      await request.delete(`/api/diagrams/${dbId}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

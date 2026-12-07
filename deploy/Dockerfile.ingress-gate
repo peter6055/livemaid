@@ -1,0 +1,13 @@
+# LiveMaid signed-ingress replay gate (#254). Only this container joins the application network;
+# NGINX reaches it exclusively over the shared Unix socket volume.
+FROM node:22-alpine
+
+RUN mkdir -p /app /var/lib/livemaid-ingress/replay
+WORKDIR /app
+
+COPY deploy/ingress-gate.mjs ./deploy/ingress-gate.mjs
+COPY src/lib/security/ingressProtocol.mjs ./src/lib/security/ingressProtocol.mjs
+
+ENV NODE_ENV=production
+# The gate runs as root only to own the shared socket directory (gid 101 = nginx worker group).
+CMD ["node", "deploy/ingress-gate.mjs"]

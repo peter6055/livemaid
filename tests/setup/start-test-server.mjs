@@ -13,6 +13,8 @@ async function main() {
   const url = `http://localhost:${port}`;
   console.log(`Starting test dev server on ${url}`);
   console.log(`Using distDir: ${distDir}`);
+  // The mutation-origin boundary reads BASE_URL, so a standalone test server is not configless.
+  process.env.BASE_URL = url;
   const start = () =>
     spawn("npx", ["next", "dev", "--hostname", "0.0.0.0", "-p", String(port)], {
       stdio: "inherit",
@@ -20,7 +22,7 @@ async function main() {
       cwd: process.cwd(),
       env: {
         ...process.env,
-        BASE_URL: "",
+        BASE_URL: url,
         AUTH_URL: "",
         WORKSPACES_ENABLED: "false",
         AUTH_OIDC_ISSUER: "",

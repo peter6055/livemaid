@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
+import { fetchAllPages } from "@/lib/api/listClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -14,7 +15,6 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
-import { Switch } from "@/components/ui/switch";
 import {
   ChevronLeft,
   ChevronRight,
@@ -84,7 +84,6 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
   const [role, setRole] = useState<"member" | "admin">("member");
   const [inviting, setInviting] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [changingRoleId, setChangingRoleId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
@@ -108,17 +107,15 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
   const loadMembers = useCallback(async () => {
     setLoading(true);
     try {
-      const [membersRes, user] = await Promise.all([
-        apiFetch(appUrl(`/api/workspace/${workspaceId}/members`)),
+      const [data, user] = await Promise.all([
+        fetchAllPages<Member>(appUrl(`/api/workspace/${workspaceId}/members`), (body) => {
+          if (!Array.isArray(body)) throw new Error("Invalid member list");
+          return body as Member[];
+        }),
         fetchSessionUser(),
       ]);
       if (user?.id) setCurrentUserId(user.id);
-      if (membersRes.ok) {
-        const data = (await membersRes.json()) as Member[];
-        setMembers(data);
-      } else {
-        toast.error("Failed to load members");
-      }
+      setMembers(data);
     } catch {
       toast.error("Failed to load members");
     } finally {
@@ -177,31 +174,6 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
       toast.error(failureMessage);
     } finally {
       setRemovingId(null);
-    }
-  };
-
-  const handleToggleActive = async (member: Member, nextActive: boolean) => {
-    if (!isAdmin || !member.userId || member.role === "admin") return;
-    setTogglingId(member._id);
-    try {
-      const res = await apiFetch(appUrl(`/api/workspace/${workspaceId}/members/${member._id}`), {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ active: nextActive }),
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => null)) as { error?: string } | null;
-        toast.error(err?.error || "Failed to update member");
-        return;
-      }
-      setMembers((prev) =>
-        prev.map((m) => (m._id === member._id ? { ...m, active: nextActive } : m)),
-      );
-      toast.success(nextActive ? "Member activated" : "Member deactivated");
-    } catch {
-      toast.error("Failed to update member");
-    } finally {
-      setTogglingId(null);
     }
   };
 
@@ -370,7 +342,6 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
             ) : (
               visibleMembers.map((member) => {
                 const label = memberLabel(member);
-                const canToggle = isAdmin && !!member.userId && member.role !== "admin";
                 const isPending = member.status === "pending";
                 const canRemove = isAdmin && (isPending || member.role !== "admin");
                 // Role changes skip yourself and the last remaining admin (the API enforces the
@@ -414,32 +385,10 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                           <Lock className="size-3" aria-hidden="true" />
                           Protected
                         </span>
-                      ) : isAdmin ? (
-                        <>
-                          {member.status === "active" && (
-                            <span className="w-14 text-right text-xs text-muted-foreground">
-                              {member.active ? "Active" : "Inactive"}
-                            </span>
-                          )}
-                          <Switch
-                            checked={member.status === "active" && member.active}
-                            disabled={!canToggle || togglingId === member._id}
-                            onCheckedChange={(checked) => handleToggleActive(member, checked)}
-                            aria-busy={togglingId === member._id}
-                            aria-label={
-                              member.status === "pending"
-                                ? `${label} is pending acceptance`
-                                : `Active status for ${label}`
-                            }
-                          />
-                          {togglingId === member._id && (
-                            <Loader2
-                              data-slot="member-toggle-spinner"
-                              className="size-3.5 animate-spin text-muted-foreground"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </>
+                      ) : isAdmin && member.status === "active" ? (
+                        <span className="w-14 text-right text-xs text-muted-foreground">
+                          {member.active ? "Active" : "Inactive"}
+                        </span>
                       ) : null}
 
                       {canChangeRole && (

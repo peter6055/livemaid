@@ -1,4 +1,17 @@
-import { describe, it, expect } from "vitest";
+// Telemetry durability is exercised by the real security-event suite; route suites must not
+// create a live observation store while testing status/authority mapping.
+vi.mock("@/lib/security/securityEvents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/security/securityEvents")>()),
+  recordSecurityEvent: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/security/rateLimitRequest", () => ({
+  // Route-authorization suites do not exercise the rate limiter; isolate them from its backend.
+  assertActorRateLimit: vi.fn(async () => {}),
+  assertPreAuthRateLimit: vi.fn(async () => {}),
+  rateLimitResponseFor: vi.fn(() => null),
+}));
+
+import { describe, it, expect, vi } from "vitest";
 import type { Session } from "@/lib/auth";
 import { getHomeRedirect, getEditorRedirect } from "@/lib/auth/redirects";
 
@@ -20,7 +33,6 @@ describe("workspace route redirects", () => {
       const session = makeSession("ws-abc123");
       expect(getHomeRedirect(session, false, true)).toBe("/workspace/ws-abc123");
     });
-
     it("does not redirect in demo mode", () => {
       const session = makeSession("ws-abc123");
       expect(getHomeRedirect(session, true, true)).toBeNull();
@@ -62,8 +74,22 @@ describe("workspace route redirects", () => {
       expect(getEditorRedirect(session, false, false, "diagram-1")).toBeNull();
     });
 
-    it("does not redirect when there is no session", () => {
-      expect(getEditorRedirect(null, false, true, "diagram-1")).toBeNull();
+    it("redirects to login when there is no session", () => {
+      expect(getEditorRedirect(null, false, true, "diagram-1")).toBe(
+        "/login?redirect=%2Feditor%2Fdiagram-1",
+      );
+    });
+
+    it("redirects to login when the session has no user id", () => {
+      expect(
+        getEditorRedirect({ user: {}, expires: "" } as Session, false, true, "diagram-1"),
+      ).toBe("/login?redirect=%2Feditor%2Fdiagram-1");
+    });
+
+    it("redirects a signed-in user without a workspace to login", () => {
+      expect(getEditorRedirect(makeSession(undefined), false, true, "diagram-1")).toBe(
+        "/login?redirect=%2Feditor%2Fdiagram-1",
+      );
     });
   });
 });

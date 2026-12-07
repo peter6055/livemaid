@@ -1,26 +1,83 @@
+import {
+  beginSecurityEventContext,
+  finalizeDeniedResponse,
+  finalizeRouteError,
+} from "@/lib/security/securityEventContext";
+import { withPrivateApiResponse } from "@/lib/security/apiCache";
 import { NextResponse } from "next/server";
-import { getDiagram, saveDiagram, type DiagramComment } from "@/lib/api/storage";
+import {
+  getDiagram,
+  withStoreMutation,
+  StorageMutationError,
+  type DiagramComment,
+} from "@/lib/api/storage";
 import { nanoid } from "nanoid";
 import { buildSequenceMessageAnchor } from "@/lib/diagrams/sequence/commentAnchor";
-import { isAuthEnabled, writeAuditLog } from "@/lib/auth";
+import { isAuthEnabled } from "@/lib/auth";
 import { isDemoMode } from "@/lib/env";
+import { assertTrustedMutationOrigin } from "@/lib/auth/requestBoundary";
 import {
   getRequiredSession,
   getUserWorkspaceId,
   assertDiagramAccess,
-  handleRouteError,
   getVisibilityScope,
+  RouteAuthError,
+  type VisibilityScope,
 } from "@/lib/auth/routeAuth";
-import type { AuditAction } from "@/lib/auth/audit";
+import {
+  assertClientOwner,
+  clientOwnerFromSession,
+  getClientOwner,
+  handleClientRouteError,
+  requireMutationOwner,
+} from "@/lib/auth/clientOwner";
+import { readJsonObject } from "@/lib/api/requestBody";
+import { collectWithinBudget, readPagination } from "@/lib/api/pagination";
+import {
+  MAX_LIST_RESPONSE_BYTES,
+  MAX_PAGINATION_OFFSET,
+  NEXT_AFTER_HEADER,
+  NEXT_OFFSET_HEADER,
+} from "@/lib/api/limits";
+import { assertActorRateLimit } from "@/lib/security/rateLimitRequest";
 
 const MAX_COMMENT_LENGTH = 4000;
+const MAX_ANCHOR_COORDINATE = 1_000_000;
 
 // Comments are gated by diagram ownership today. When diagram sharing ships, this is the seam:
 // member → own or shared with them, admin → own or shared or creator-less (records with no
 // `createdBy`, i.e. created in standalone mode).
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function invalidAnchor(): never {
+  throw new RouteAuthError("Invalid anchor", 400);
+}
+
+// Anchor coordinates are real numbers in the inclusive +/-1,000,000 canvas range. Values outside
+// it (including non-finite JSON like 1e999) are malformed, never clamped or replaced.
+function readCoordinate(value: unknown): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    Math.abs(value) > MAX_ANCHOR_COORDINATE
+  ) {
+    invalidAnchor();
+  }
+  return value;
+}
+
+function readPosition(value: unknown): { x: number; y: number } {
+  if (!isRecord(value)) invalidAnchor();
+  return { x: readCoordinate(value.x), y: readCoordinate(value.y) };
+}
+
+// Message occurrences are zero-based: 0 is the legitimate first occurrence.
+function readOccurrence(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) invalidAnchor();
+  return value;
 }
 
 function normalizeAnchor(anchor: unknown, code: string): DiagramComment["anchor"] {
@@ -58,114 +115,124 @@ function normalizeAnchor(anchor: unknown, code: string): DiagramComment["anchor"
       return trimmed.includes(":");
     });
 
-  const rawAnchor = isRecord(anchor) ? anchor : null;
+  // Only an omitted anchor takes the safe default; every supplied value is validated.
+  if (anchor === undefined) {
+    return { type: "canvas", position: { x: 0.5, y: 0.5 } };
+  }
+  if (!isRecord(anchor)) invalidAnchor();
 
-  if (rawAnchor?.type === "shape") {
-    const legacySequenceMatch =
-      typeof rawAnchor.shapeId === "string" ? rawAnchor.shapeId.match(/^SEQ_MSG_(\d+)$/) : null;
-    const derivedSequenceMessage =
-      !rawAnchor.sequenceMessage && legacySequenceMatch
-        ? buildSequenceMessageAnchor(sequenceMessageEntries, Number(legacySequenceMatch[1]))
-        : null;
+  if (anchor.type === "canvas") {
+    return { type: "canvas", position: readPosition(anchor.position) };
+  }
+  if (anchor.type !== "shape") invalidAnchor();
+  if (typeof anchor.shapeId !== "string" || !anchor.shapeId) invalidAnchor();
 
-    const rawFallbackPos = isRecord(rawAnchor.fallbackPos) ? rawAnchor.fallbackPos : null;
-    const rawSequenceMessage = isRecord(rawAnchor.sequenceMessage)
-      ? rawAnchor.sequenceMessage
+  const normalized: DiagramComment["anchor"] = { type: "shape", shapeId: anchor.shapeId };
+  if (anchor.fallbackPos !== undefined) {
+    normalized.fallbackPos = readPosition(anchor.fallbackPos);
+  }
+
+  if (anchor.sequenceMessage !== undefined) {
+    if (!isRecord(anchor.sequenceMessage)) invalidAnchor();
+    const { sender, receiver, operator, label } = anchor.sequenceMessage;
+    if (
+      typeof sender !== "string" ||
+      typeof receiver !== "string" ||
+      typeof operator !== "string" ||
+      typeof label !== "string"
+    ) {
+      invalidAnchor();
+    }
+    normalized.sequenceMessage = {
+      sender,
+      receiver,
+      operator,
+      label,
+      occurrence: readOccurrence(anchor.sequenceMessage.occurrence),
+    };
+  } else {
+    // Legacy shape ids encode the message line index; derive the zero-based signature from code.
+    const legacySequenceMatch = anchor.shapeId.match(/^SEQ_MSG_(\d+)$/);
+    const derivedSequenceMessage = legacySequenceMatch
+      ? buildSequenceMessageAnchor(sequenceMessageEntries, Number(legacySequenceMatch[1]))
       : null;
-
-    return {
-      type: "shape",
-      shapeId: typeof rawAnchor.shapeId === "string" ? rawAnchor.shapeId : undefined,
-      fallbackPos:
-        rawFallbackPos &&
-        typeof rawFallbackPos.x === "number" &&
-        typeof rawFallbackPos.y === "number"
-          ? {
-              x: rawFallbackPos.x,
-              y: rawFallbackPos.y,
-            }
-          : undefined,
-      sequenceMessage:
-        rawSequenceMessage &&
-        typeof rawSequenceMessage.sender === "string" &&
-        typeof rawSequenceMessage.receiver === "string" &&
-        typeof rawSequenceMessage.operator === "string" &&
-        typeof rawSequenceMessage.label === "string" &&
-        typeof rawSequenceMessage.occurrence === "number"
-          ? {
-              sender: rawSequenceMessage.sender,
-              receiver: rawSequenceMessage.receiver,
-              operator: rawSequenceMessage.operator,
-              label: rawSequenceMessage.label,
-              occurrence: rawSequenceMessage.occurrence,
-            }
-          : (derivedSequenceMessage ?? undefined),
-    };
+    if (derivedSequenceMessage) normalized.sequenceMessage = derivedSequenceMessage;
   }
-  if (
-    rawAnchor?.type === "canvas" &&
-    isRecord(rawAnchor.position) &&
-    typeof rawAnchor.position.x === "number" &&
-    typeof rawAnchor.position.y === "number"
-  ) {
-    return {
-      type: "canvas",
-      position: { x: rawAnchor.position.x, y: rawAnchor.position.y },
-    };
-  }
-  return { type: "canvas", position: { x: 0.5, y: 0.5 } };
+  return normalized;
 }
 
-export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handleGet(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const context = beginSecurityEventContext(request, "comment");
   const { id } = await params;
   try {
-    const diagram = await getDiagram(id);
-    if (!diagram) {
-      return NextResponse.json({ error: "Diagram not found" }, { status: 404 });
-    }
-
     const authEnabled = await isAuthEnabled();
+    const requestOwner = await getClientOwner();
+    assertClientOwner(request, requestOwner, false);
+    if (requestOwner) {
+      await assertActorRateLimit("list", {
+        userId: requestOwner.userId,
+        workspaceId: requestOwner.workspaceId,
+      });
+    }
+    let scope: VisibilityScope | undefined;
     if (!isDemoMode() && authEnabled) {
       const session = await getRequiredSession();
-      const workspaceId = getUserWorkspaceId(session);
-      if (!workspaceId) {
-        return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
-      }
-      const scope = await getVisibilityScope(session, workspaceId);
-      assertDiagramAccess(scope, diagram);
+      scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
     }
 
-    return NextResponse.json(diagram.comments ?? []);
+    const diagram = await getDiagram(id);
+    if (!diagram) {
+      return finalizeDeniedResponse(
+        context,
+        { error: "Diagram not found" },
+        404,
+        "resource_unavailable",
+      );
+    }
+    if (scope) assertDiagramAccess(scope, diagram);
+
+    const pagination = readPagination(new URL(request.url).searchParams);
+    const comments = diagram.comments ?? [];
+    const start = pagination.offset;
+    const window = comments.slice(start, start + pagination.limit);
+    const page = await collectWithinBudget(window, MAX_LIST_RESPONSE_BYTES, (items) =>
+      JSON.stringify(items),
+    );
+    if (page.oversized) {
+      return NextResponse.json({ error: "Comment too large" }, { status: 413 });
+    }
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    const consumed = start + page.items.length;
+    if (page.items.length < window.length || consumed < comments.length) {
+      const last = page.items.at(-1);
+      if (last && (pagination.after !== undefined || consumed > MAX_PAGINATION_OFFSET)) {
+        headers[NEXT_AFTER_HEADER] = last.id;
+      } else {
+        headers[NEXT_OFFSET_HEADER] = String(consumed);
+      }
+    }
+    return new NextResponse(page.body, { status: 200, headers });
   } catch (error) {
-    return handleRouteError(error);
+    return finalizeRouteError(error, context, handleClientRouteError);
   }
 }
 
-export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handlePost(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const context = beginSecurityEventContext(request, "comment");
   const { id } = await params;
+
   try {
-    const diagram = await getDiagram(id);
-    if (!diagram) {
-      return NextResponse.json({ error: "Diagram not found" }, { status: 404 });
+    assertTrustedMutationOrigin(request);
+
+    const owner = await requireMutationOwner(request);
+    if (owner) {
+      await assertActorRateLimit("write", {
+        userId: owner.userId,
+        workspaceId: owner.workspaceId,
+      });
     }
 
-    let authorId = "anonymous";
-    let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
-    let workspaceId: string | undefined;
-
-    const authEnabled = await isAuthEnabled();
-    if (!isDemoMode() && authEnabled) {
-      session = await getRequiredSession();
-      workspaceId = getUserWorkspaceId(session);
-      if (!workspaceId) {
-        return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
-      }
-      const scope = await getVisibilityScope(session, workspaceId);
-      assertDiagramAccess(scope, diagram);
-      authorId = session.user.id;
-    }
-
-    const body = await request.json();
+    const body = await readJsonObject(request);
     const content = typeof body.content === "string" ? body.content.trim() : "";
     if (!content) {
       return NextResponse.json({ error: "Comment content is required" }, { status: 400 });
@@ -177,76 +244,79 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       );
     }
 
-    const now = new Date().toISOString();
-    const comment: DiagramComment = {
-      id: nanoid(),
-      anchor: normalizeAnchor(body.anchor, diagram.code),
-      messages: [
-        {
-          id: nanoid(),
-          content,
-          authorId,
-          timestamp: now,
+    return await withStoreMutation(async (store) => {
+      let authorId = "anonymous";
+      let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
+      let scope: VisibilityScope | undefined;
+
+      const authEnabled = await isAuthEnabled();
+      if (!isDemoMode() && authEnabled) {
+        session = await getRequiredSession();
+        scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
+        authorId = session.user.id;
+      }
+      const freshOwner = session ? clientOwnerFromSession(session) : await getClientOwner();
+      assertClientOwner(request, freshOwner, true);
+
+      const now = new Date().toISOString();
+      const commentId = nanoid();
+      const comment = await store.mutateDiagram(
+        id,
+        (current) => {
+          if (scope) assertDiagramAccess(scope, current);
+          const nextComment: DiagramComment = {
+            id: commentId,
+            anchor: normalizeAnchor(body.anchor, current.code),
+            messages: [{ id: nanoid(), content, authorId, timestamp: now }],
+            resolved: false,
+            starred: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+          return {
+            document: {
+              ...current,
+              comments: [...(current.comments ?? []), nextComment],
+              updatedAt: now,
+            },
+            result: nextComment,
+          };
         },
-      ],
-      resolved: false,
-      starred: false,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const updated = {
-      ...diagram,
-      comments: [...(diagram.comments ?? []), comment],
-      updatedAt: now,
-    };
-    await saveDiagram(updated);
-
-    if (session && workspaceId) {
-      await writeAuditLog({
-        actorId: session.user.id,
-        workspaceId,
-        action: "comment.create",
-        targetId: comment.id,
-        request,
-      });
-    }
-    return NextResponse.json(comment, { status: 201 });
+        {
+          actorId: scope?.userId ?? freshOwner?.userId ?? "local",
+          workspaceId: scope?.workspaceId,
+          action: "comment.create",
+          targetId: commentId,
+          request,
+        },
+      );
+      return NextResponse.json(comment, { status: 201 });
+    });
   } catch (error) {
-    return handleRouteError(error);
+    return finalizeRouteError(error, context, handleClientRouteError);
   }
 }
 
-export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+async function handlePatch(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const context = beginSecurityEventContext(request, "comment");
   const { id } = await params;
+
   try {
-    const diagram = await getDiagram(id);
-    if (!diagram) {
-      return NextResponse.json({ error: "Diagram not found" }, { status: 404 });
+    assertTrustedMutationOrigin(request);
+
+    const owner = await requireMutationOwner(request);
+    if (owner) {
+      await assertActorRateLimit("write", {
+        userId: owner.userId,
+        workspaceId: owner.workspaceId,
+      });
     }
 
-    let authorId = "anonymous";
-    let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
-    let workspaceId: string | undefined;
-
-    const authEnabled = await isAuthEnabled();
-    if (!isDemoMode() && authEnabled) {
-      session = await getRequiredSession();
-      workspaceId = getUserWorkspaceId(session);
-      if (!workspaceId) {
-        return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
-      }
-      const scope = await getVisibilityScope(session, workspaceId);
-      assertDiagramAccess(scope, diagram);
-      authorId = session.user.id;
-    }
-
-    const body = await request.json();
+    const body = await readJsonObject(request);
     const commentId = typeof body.commentId === "string" ? body.commentId : "";
     if (!commentId) {
       return NextResponse.json({ error: "commentId is required" }, { status: 400 });
     }
-
     if (typeof body.content === "string" && body.content.trim().length > MAX_COMMENT_LENGTH) {
       return NextResponse.json(
         { error: `Comment content must be at most ${MAX_COMMENT_LENGTH} characters` },
@@ -254,49 +324,90 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       );
     }
 
-    const now = new Date().toISOString();
+    return await withStoreMutation(async (store) => {
+      let authorId = "anonymous";
+      let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
+      let scope: VisibilityScope | undefined;
 
-    const comments = (diagram.comments ?? []).map((comment) => {
-      if (comment.id !== commentId) return comment;
+      const authEnabled = await isAuthEnabled();
+      if (!isDemoMode() && authEnabled) {
+        session = await getRequiredSession();
+        scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
+        authorId = session.user.id;
+      }
+      const freshOwner = session ? clientOwnerFromSession(session) : await getClientOwner();
+      assertClientOwner(request, freshOwner, true);
 
-      const nextMessages = Array.isArray(body.message)
-        ? comment.messages
-        : typeof body.content === "string" && body.content.trim()
-          ? [
-              ...comment.messages,
-              {
-                id: nanoid(),
-                content: body.content.trim(),
-                authorId,
-                timestamp: now,
-              },
-            ]
-          : comment.messages;
+      // Reject an absent or cross-diagram thread before any timestamp/id allocation, write or
+      // success audit. The same concealed 404 is used for a thread that never existed and for a
+      // thread owned by another diagram.
+      const current = await store.getDiagram(id);
+      if (!current) {
+        return finalizeDeniedResponse(
+          context,
+          { error: "Diagram not found" },
+          404,
+          "resource_unavailable",
+        );
+      }
+      if (scope) assertDiagramAccess(scope, current);
+      if (!(current.comments ?? []).some((entry) => entry.id === commentId)) {
+        return finalizeDeniedResponse(
+          context,
+          { error: "Comment not found" },
+          404,
+          "resource_unavailable",
+        );
+      }
 
-      return {
-        ...comment,
-        messages: nextMessages,
-        resolved: typeof body.resolved === "boolean" ? body.resolved : comment.resolved,
-        starred: typeof body.starred === "boolean" ? body.starred : comment.starred,
-        updatedAt: now,
-      };
+      const now = new Date().toISOString();
+      const comment = await store.mutateDiagram<DiagramComment>(
+        id,
+        (current) => {
+          if (scope) assertDiagramAccess(scope, current);
+          const existing = (current.comments ?? []).find((entry) => entry.id === commentId);
+          if (!existing) throw new StorageMutationError("not_found");
+          const nextMessages = Array.isArray(body.message)
+            ? existing.messages
+            : typeof body.content === "string" && body.content.trim()
+              ? [
+                  ...existing.messages,
+                  { id: nanoid(), content: body.content.trim(), authorId, timestamp: now },
+                ]
+              : existing.messages;
+          const updatedComment: DiagramComment = {
+            ...existing,
+            messages: nextMessages,
+            resolved: typeof body.resolved === "boolean" ? body.resolved : existing.resolved,
+            starred: typeof body.starred === "boolean" ? body.starred : existing.starred,
+            updatedAt: now,
+          };
+          return {
+            document: {
+              ...current,
+              comments: (current.comments ?? []).map((entry) =>
+                entry.id === commentId ? updatedComment : entry,
+              ),
+              updatedAt: now,
+            },
+            result: updatedComment,
+          };
+        },
+        {
+          actorId: scope?.userId ?? freshOwner?.userId ?? "local",
+          workspaceId: scope?.workspaceId,
+          action: "comment.update",
+          targetId: commentId,
+          request,
+        },
+      );
+      return NextResponse.json(comment);
     });
-
-    const updated = { ...diagram, comments, updatedAt: now };
-    await saveDiagram(updated);
-
-    if (session && workspaceId) {
-      await writeAuditLog({
-        actorId: session.user.id,
-        workspaceId,
-        action: "comment.update" as AuditAction,
-        targetId: commentId,
-        request,
-      });
-    }
-    const comment = comments.find((entry) => entry.id === commentId);
-    return NextResponse.json(comment ?? null);
   } catch (error) {
-    return handleRouteError(error);
+    return finalizeRouteError(error, context, handleClientRouteError);
   }
 }
+
+export const GET = withPrivateApiResponse(handleGet);
+export const POST = withPrivateApiResponse(handlePost);
+export const PATCH = withPrivateApiResponse(handlePatch);

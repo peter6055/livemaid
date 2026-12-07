@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { WorkspaceMembersManager } from "@/components/WorkspaceMembersManager";
-import { Settings, Briefcase, Users, Copy, Check } from "lucide-react";
+import { Palette, Lock, Info, Briefcase, Users, Copy, Check, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 
 type SidebarItem = {
@@ -23,10 +23,20 @@ type SidebarGroup = {
   items: SidebarItem[];
 };
 
+const USER_ITEMS = ["appearance", "privacy", "about"];
+
 const pageDetails: Record<string, { title: string; subtitle: string }> = {
-  preferences: {
-    title: "Preferences",
-    subtitle: "Personalize LiveMaid and control the data you share.",
+  appearance: {
+    title: "Appearance",
+    subtitle: "Choose how LiveMaid looks.",
+  },
+  privacy: {
+    title: "Privacy",
+    subtitle: "Control the data you share with LiveMaid.",
+  },
+  about: {
+    title: "About",
+    subtitle: "Version information and release notes.",
   },
   "workspace-general": {
     title: "General",
@@ -43,10 +53,7 @@ function AppearanceSection() {
   const { update } = usePreferences();
 
   return (
-    <section className="space-y-3" aria-labelledby="appearance-heading">
-      <h3 id="appearance-heading" className="text-sm font-semibold text-foreground">
-        Appearance
-      </h3>
+    <section className="space-y-3" aria-label="Appearance">
       <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-sm font-medium">Colour mode</p>
@@ -97,10 +104,7 @@ function PrivacySection() {
   };
 
   return (
-    <section className="space-y-3" aria-labelledby="data-collection-heading">
-      <h3 id="data-collection-heading" className="text-sm font-semibold text-foreground">
-        Data collection
-      </h3>
+    <section className="space-y-3" aria-label="Data collection">
       <div className="overflow-hidden rounded-lg border border-border bg-muted/20">
         <div className="flex items-center justify-between gap-4 p-3">
           <div className="min-w-0">
@@ -124,11 +128,10 @@ function PrivacySection() {
               Debug data
             </label>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Error reports and parse failures. May contain code snippets.
+              Sanitized crash and render failure codes. Never diagram source, names, or comments.
             </p>
-            <p className="mt-2 text-xs text-destructive">
-              Error messages may include fragments of diagram code. Only enable if you are
-              comfortable sharing this data.
+            <p className="mt-2 text-xs text-muted-foreground">
+              Support reports from the console also require this tier.
             </p>
           </div>
           <Switch
@@ -153,10 +156,7 @@ function PrivacySection() {
 
 function AboutSection() {
   return (
-    <section className="space-y-3" aria-labelledby="about-heading">
-      <h3 id="about-heading" className="text-sm font-semibold text-foreground">
-        About
-      </h3>
+    <section className="space-y-3" aria-label="About">
       <div className="flex items-center justify-between rounded-lg border border-border bg-muted/20 p-3">
         <span className="text-sm font-medium">Version</span>
         <span className="font-mono text-xs text-muted-foreground">{getDisplayVersion()}</span>
@@ -169,17 +169,22 @@ function AboutSection() {
       >
         View Changelog
       </a>
+      <div className="space-y-3 pt-2">
+        <h3 className="text-sm font-semibold text-foreground">Project</h3>
+        <a
+          href="https://github.com/peter6055/livemaid"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center justify-between rounded-lg border border-border bg-muted/20 p-3 text-sm transition-colors hover:bg-accent/50"
+        >
+          <span className="flex items-center gap-2 font-medium text-foreground">
+            <ExternalLink className="h-4 w-4" />
+            GitHub
+          </span>
+          <span className="text-xs text-muted-foreground">peter6055/livemaid</span>
+        </a>
+      </div>
     </section>
-  );
-}
-
-function PreferencesPanel() {
-  return (
-    <div className="space-y-5">
-      <AppearanceSection />
-      <PrivacySection />
-      <AboutSection />
-    </div>
   );
 }
 
@@ -243,7 +248,7 @@ export function SettingsDialog({
   onOpenChange,
   workspaceId,
   isAdmin = false,
-  defaultTab = "preferences",
+  defaultTab = "appearance",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -254,7 +259,11 @@ export function SettingsDialog({
   const groups: SidebarGroup[] = [
     {
       label: "User",
-      items: [{ id: "preferences", label: "Preferences", icon: Settings }],
+      items: [
+        { id: "appearance", label: "Appearance", icon: Palette },
+        { id: "privacy", label: "Privacy", icon: Lock },
+        { id: "about", label: "About", icon: Info },
+      ],
     },
   ];
 
@@ -272,8 +281,12 @@ export function SettingsDialog({
 
   const [selectedItem, setSelectedItem] = useState<string | null>(null);
   const requestedItem = open && selectedItem === null ? defaultTab : (selectedItem ?? defaultTab);
-  const activeItem = canManageWorkspace ? requestedItem : "preferences";
-  const activePage = pageDetails[activeItem] ?? pageDetails.preferences;
+  const activeItem = canManageWorkspace
+    ? requestedItem
+    : USER_ITEMS.includes(requestedItem)
+      ? requestedItem
+      : "appearance";
+  const activePage = pageDetails[activeItem] ?? pageDetails.appearance;
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) setSelectedItem(null);
@@ -329,7 +342,9 @@ export function SettingsDialog({
               <h2 className="text-lg font-semibold text-foreground">{activePage.title}</h2>
               <p className="mt-1 text-sm text-muted-foreground">{activePage.subtitle}</p>
             </header>
-            {activeItem === "preferences" && <PreferencesPanel />}
+            {activeItem === "appearance" && <AppearanceSection />}
+            {activeItem === "privacy" && <PrivacySection />}
+            {activeItem === "about" && <AboutSection />}
             {activeItem === "workspace-general" &&
               (workspaceId ? (
                 <WorkspaceGeneralPanel workspaceId={workspaceId} />

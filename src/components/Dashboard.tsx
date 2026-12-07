@@ -11,6 +11,8 @@ import { BrandLogo } from "@/components/BrandLogo";
 import { broadcastDashboardRefresh, onDashboardRefresh } from "@/lib/dashboardSync";
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
+import { fetchAllPages } from "@/lib/api/listClient";
+import { captureClientLifetime, isCurrentClientLifetime } from "@/lib/clientIdentity";
 import {
   Plus,
   LayoutTemplate,
@@ -37,7 +39,7 @@ import { toast } from "sonner";
 import { usePreferences } from "@/lib/preferences/provider";
 import type { SortBy } from "@/lib/preferences/core";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
-import { signOutAction } from "@/lib/auth/signOutAction";
+import { hasClientWorkAtRisk, signOutClient } from "@/lib/auth/signOutClient";
 import type { Session } from "@/lib/auth";
 
 import { Skeleton } from "@/components/ui/skeleton";
@@ -192,10 +194,17 @@ export default function Dashboard({
   const signingOutRef = useRef(false);
   const handleSignOut = useCallback(async () => {
     if (signingOutRef.current) return;
+    // Warn first when unsaved/persisted/other-tab work could be lost; cancel changes nothing.
+    if (
+      hasClientWorkAtRisk() &&
+      !window.confirm("You have unsaved or offline work. Sign out and discard it?")
+    ) {
+      return;
+    }
     signingOutRef.current = true;
     setSigningOut(true);
     try {
-      await signOutAction();
+      await signOutClient();
       window.location.assign(appUrl("/login"));
     } catch (error) {
       signingOutRef.current = false;
@@ -208,10 +217,10 @@ export default function Dashboard({
   }, []);
   const isDark = resolvedTheme === "dark";
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState("preferences");
+  const [settingsTab, setSettingsTab] = useState("appearance");
 
   const openSettings = () => {
-    setSettingsTab("preferences");
+    setSettingsTab("appearance");
     setSettingsOpen(true);
   };
   const closeSettings = () => setSettingsOpen(false);
@@ -286,6 +295,12 @@ export default function Dashboard({
     async (options: { silent?: boolean } = {}) => {
       if (isFetchingRef.current) return;
       isFetchingRef.current = true;
+      const lifetime = captureClientLifetime();
+      // No validated identity (e.g. mid-logout) means no private hydration; demo is read-only.
+      if (!lifetime && !isDemo) {
+        isFetchingRef.current = false;
+        return;
+      }
       try {
         const diagramsUrl = workspaceId
           ? appUrl(`/api/diagrams?workspaceId=${encodeURIComponent(workspaceId)}`)
@@ -293,16 +308,32 @@ export default function Dashboard({
         const foldersUrl = workspaceId
           ? appUrl(`/api/folders?workspaceId=${encodeURIComponent(workspaceId)}`)
           : appUrl("/api/folders");
-        const [diagRes, folderRes] = await Promise.all([
-          apiFetch(diagramsUrl),
-          apiFetch(foldersUrl),
-        ]);
-        if (!diagRes.ok) throw new Error("Failed to fetch");
-        const { items } = await diagRes.json();
+        // Folders may fail after the diagrams succeeded: keep the previous complete tree and still
+        // render the fresh diagrams.
+        const foldersPromise = fetchAllPages<Folder>(
+          foldersUrl,
+          (body) => {
+            if (!Array.isArray(body)) throw new Error("Invalid folder list");
+            return body as Folder[];
+          },
+          lifetime?.signal,
+        ).catch(() => null);
+        const diagrams = await fetchAllPages<DiagramDocument>(
+          diagramsUrl,
+          (body) => {
+            const items = (body as { items?: unknown } | null)?.items;
+            if (!Array.isArray(items)) throw new Error("Invalid diagram list");
+            return items as DiagramDocument[];
+          },
+          lifetime?.signal,
+        );
+        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
 
-        setDiagrams(items);
-        if (folderRes.ok) {
-          setFolders(await folderRes.json());
+        setDiagrams(diagrams);
+        const folders = await foldersPromise;
+        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
+        if (folders) {
+          setFolders(folders);
         } else {
           // Keep the last known folders so a transient failure doesn't blank the sidebar or
           // clear the open folder (the validation effect falls back to root when a folder is
@@ -310,6 +341,7 @@ export default function Dashboard({
           toast.error("Failed to load folders");
         }
       } catch (error) {
+        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
         toast.error("Failed to load diagrams");
       } finally {
         isFetchingRef.current = false;
@@ -318,7 +350,7 @@ export default function Dashboard({
         }
       }
     },
-    [workspaceId],
+    [workspaceId, isDemo],
   );
 
   useEffect(() => {
@@ -423,27 +455,36 @@ export default function Dashboard({
     }
     if (!payload.name.trim()) return;
     setIsCreateOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
 
     try {
-      const res = await apiFetch(appUrl("/api/diagrams"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: payload.name,
-          type: payload.type,
-          templateId: payload.templateId,
-          code: payload.code,
-          folderId: currentFolderId,
-          ...(workspaceId && { workspaceId }),
-        }),
-      });
+      const res = await apiFetch(
+        appUrl("/api/diagrams"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: payload.name,
+            type: payload.type,
+            templateId: payload.templateId,
+            code: payload.code,
+            folderId: currentFolderId,
+            ...(workspaceId && { workspaceId }),
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to create");
       const newDoc = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
       setDiagrams((prev) => [newDoc, ...prev]);
       // Notify other open Dashboard tabs that a new file exists so they can refresh.
       broadcastDashboardRefresh();
       window.open(appUrl(`/editor/${newDoc.id}`), "_blank", "noopener,noreferrer");
     } catch (error) {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to create diagram");
     }
   };
@@ -459,12 +500,20 @@ export default function Dashboard({
       return;
     }
     setIsDeleteOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await apiFetch(appUrl(`/api/diagrams/${deleteId}`), { method: "DELETE" });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${deleteId}`),
+        { method: "DELETE" },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete");
       setDiagrams(diagrams.filter((d) => d.id !== deleteId));
       toast.success("Diagram deleted");
     } catch (error) {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to delete diagram");
     }
   };
@@ -482,13 +531,20 @@ export default function Dashboard({
     }
     if (!renameName.trim()) return;
     setIsRenameOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
 
     try {
-      const res = await apiFetch(appUrl(`/api/diagrams/${renameId}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: renameName }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${renameId}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: renameName }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to rename");
 
       setDiagrams(
@@ -498,6 +554,7 @@ export default function Dashboard({
       );
       toast.success("Diagram renamed");
     } catch (error) {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to rename diagram");
     }
   };
@@ -516,23 +573,32 @@ export default function Dashboard({
     }
     if (!createFolderName.trim()) return;
     setIsCreateFolderOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await apiFetch(appUrl("/api/folders"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        // Nesting disabled → always create at root. When ALLOW_NESTED_FOLDERS is enabled, new
-        // folders are created inside the folder the user is currently viewing.
-        body: JSON.stringify({
-          name: createFolderName,
-          parentId: ALLOW_NESTED_FOLDERS ? currentFolderId : null,
-          ...(workspaceId && { workspaceId }),
-        }),
-      });
+      const res = await apiFetch(
+        appUrl("/api/folders"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // Nesting disabled → always create at root. When ALLOW_NESTED_FOLDERS is enabled, new
+          // folders are created inside the folder the user is currently viewing.
+          body: JSON.stringify({
+            name: createFolderName,
+            parentId: ALLOW_NESTED_FOLDERS ? currentFolderId : null,
+            ...(workspaceId && { workspaceId }),
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to create folder");
       const newFolder = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
       setFolders((prev) => [...prev, newFolder]);
       toast.success("Folder created");
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to create folder");
     }
   };
@@ -550,18 +616,26 @@ export default function Dashboard({
     }
     if (!renameFolderName.trim()) return;
     setIsRenameFolderOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await apiFetch(appUrl(`/api/folders/${renameFolderId}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: renameFolderName }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/folders/${renameFolderId}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: renameFolderName }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to rename folder");
       setFolders((prev) =>
         prev.map((f) => (f.id === renameFolderId ? { ...f, name: renameFolderName } : f)),
       );
       toast.success("Folder renamed");
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to rename folder");
     }
   };
@@ -577,13 +651,22 @@ export default function Dashboard({
       return;
     }
     setIsDeleteFolderOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await apiFetch(appUrl(`/api/folders/${deleteFolderId}`), { method: "DELETE" });
+      const res = await apiFetch(
+        appUrl(`/api/folders/${deleteFolderId}`),
+        { method: "DELETE" },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete folder");
       // Folder delete reparents contents to the deleted folder's parent — refetch to resync.
       await fetchData();
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.success("Folder deleted");
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to delete folder");
     }
   };
@@ -593,12 +676,19 @@ export default function Dashboard({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await apiFetch(appUrl(`/api/folders/${id}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ parentId }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/folders/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ parentId }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Failed to move folder");
@@ -606,6 +696,7 @@ export default function Dashboard({
       setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, parentId } : f)));
       toast.success("Folder moved");
     } catch (e) {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error(e instanceof Error ? e.message : "Failed to move folder");
     }
   };
@@ -615,12 +706,19 @@ export default function Dashboard({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await apiFetch(appUrl(`/api/diagrams/${id}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folderId }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folderId }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to move diagram");
       setDiagrams((prev) => prev.map((d) => (d.id === id ? { ...d, folderId } : d)));
       const dest = folderId
@@ -628,6 +726,7 @@ export default function Dashboard({
         : "Workspace";
       toast.success(`Moved to ${dest}`);
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to move diagram");
     }
   };
@@ -641,29 +740,33 @@ export default function Dashboard({
       toast.info("Demo mode — this is read only, changes won't be saved");
       return;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const sourceRes = await apiFetch(appUrl(`/api/diagrams/${id}`));
-      if (!sourceRes.ok) throw new Error("Source diagram not found");
-      const source = await sourceRes.json();
-      const createRes = await apiFetch(appUrl("/api/diagrams"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: `${source.name} (Copy)`,
-          code: source.code,
-          type: source.type,
-          folderId: source.folderId ?? null,
-          ...(workspaceId && { workspaceId }),
-        }),
-      });
+      const source = diagrams.find((d) => d.id === id);
+      if (!source) throw new Error("Source diagram not found");
+      const createRes = await apiFetch(
+        appUrl(`/api/diagrams/${id}/duplicate`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: `${source.name} (Copy)`,
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!createRes.ok) throw new Error("Failed to duplicate diagram");
       const newDiagram = await createRes.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
       setDiagrams((prev) => [newDiagram, ...prev]);
       setHighlightedId(newDiagram.id);
       if (highlightTimer.current) clearTimeout(highlightTimer.current);
       highlightTimer.current = setTimeout(() => setHighlightedId(null), 1500);
       toast.success("Diagram duplicated");
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to duplicate diagram");
     }
   };
@@ -679,17 +782,26 @@ export default function Dashboard({
     }
     const starredAt = starred ? new Date().toISOString() : null;
     const previous = diagrams;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     setDiagrams((prev) => prev.map((d) => (d.id === id ? { ...d, starred, starredAt } : d)));
     try {
-      const res = await apiFetch(appUrl(`/api/diagrams/${id}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ starred, starredAt }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ starred }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to update star");
       const updated = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
       setDiagrams((prev) => prev.map((d) => (d.id === id ? updated : d)));
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       setDiagrams(previous);
       toast.error("Failed to update diagram star");
     }
@@ -706,17 +818,26 @@ export default function Dashboard({
     }
     const starredAt = starred ? new Date().toISOString() : null;
     const previous = folders;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, starred, starredAt } : f)));
     try {
-      const res = await apiFetch(appUrl(`/api/folders/${id}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ starred, starredAt }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/folders/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ starred }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to update star");
       const updated = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
       setFolders((prev) => prev.map((f) => (f.id === id ? updated : f)));
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       setFolders(previous);
       toast.error("Failed to update folder star");
     }

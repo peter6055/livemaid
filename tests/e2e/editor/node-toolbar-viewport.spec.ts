@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -31,7 +32,13 @@ async function createDiagram(
   request: APIRequestContext,
   data: { name: string; type: string; code: string },
 ) {
-  const res = await request.post("/api/diagrams", { data });
+  const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
+    data,
+  });
   expect(res.ok()).toBeTruthy();
   return (await res.json()).id as string;
 }
@@ -212,7 +219,12 @@ test.describe("floating node toolbars stay inside the canvas pane", () => {
       expect(doneToolbarBox.y + doneToolbarBox.height).toBeLessThanOrEqual(doneBox.y + 1);
       await page.screenshot({ path: path.join(SHOTS, "state-bottom-toolbar-above.png") });
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -265,7 +277,12 @@ test.describe("floating node toolbars stay inside the canvas pane", () => {
         .toMatch(/namespace Zoo\s*\{[\s\S]*class Animal[\s\S]*\}/);
       await page.screenshot({ path: path.join(SHOTS, "class-top-after-move.png") });
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

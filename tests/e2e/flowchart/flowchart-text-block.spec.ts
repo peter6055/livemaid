@@ -1,10 +1,15 @@
 import { expect, test } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 // FC-02: the header "Text" action behaves like the Shape menu — with a node selected the new text
 // block is connected to it; with nothing selected it is created detached.
 test.describe("flowchart text block", () => {
   async function seed(request: import("@playwright/test").APIRequestContext) {
     const created = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Text block",
         type: "flowchart",
@@ -34,7 +39,12 @@ test.describe("flowchart text block", () => {
         })
         .toMatch(/A\[Alpha\] --> n\d+\["Text Block"\]|A\s*-->\s*n\d+/);
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -54,7 +64,12 @@ test.describe("flowchart text block", () => {
       const code = (await (await request.get(`/api/diagrams/${id}`)).json()).code as string;
       expect(code).not.toMatch(/-->\s*n\d+/);
     } finally {
-      await request.delete(`/api/diagrams/${id}`);
+      await request.delete(`/api/diagrams/${id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

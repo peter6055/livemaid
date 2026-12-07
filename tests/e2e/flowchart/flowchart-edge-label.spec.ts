@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 test.describe("Dashboard and diagram creation", () => {
   test("dashboard loads and shows create options", async ({ page }) => {
@@ -59,6 +60,10 @@ test.describe("Flowchart edge label editing (Issue #69)", () => {
     // getByText(/flowchart|graph/i) could match a dashboard card sitting
     // behind the dialog overlay, blocking the click.
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Seed Edge Label (Issue #69)",
         type: "flowchart",
@@ -82,7 +87,12 @@ test.describe("Flowchart edge label editing (Issue #69)", () => {
     const labelCount = await labelText.count();
     expect(labelCount).toBeGreaterThanOrEqual(1);
 
-    const deleteRes = await request.delete(`/api/diagrams/${doc.id}`);
+    const deleteRes = await request.delete(`/api/diagrams/${doc.id}`, {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
+    });
     expect(deleteRes.ok()).toBeTruthy();
   });
 
@@ -95,6 +105,10 @@ test.describe("Flowchart edge label editing (Issue #69)", () => {
     // on the invisible rect.edge-label-hit-target, which carries no identity —
     // resolution must walk up to the parent g.edgeLabel.
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Edge Label DblClick Regression",
         type: "flowchart",
@@ -131,7 +145,12 @@ test.describe("Flowchart edge label editing (Issue #69)", () => {
       await expect(editor).toBeVisible({ timeout: 10000 });
       await expect(editor).toHaveText("Process");
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });
@@ -146,6 +165,10 @@ test.describe("Multiline flowchart edge labels (Issue #39)", () => {
     E -->|link by FILE_FINALISED<br/>attributes.source_file| E1["Chunk 1 Valid File"]`;
 
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Multiline edge label regression (#39)",
         type: "flowchart",
@@ -243,7 +266,12 @@ test.describe("Multiline flowchart edge labels (Issue #39)", () => {
         /E\s*-->\|link by FILE_FINALISED<br\s*\/?>attributes\.target_file\|\s*E1/,
       );
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });
@@ -338,6 +366,10 @@ test.describe("Flowchart edge label inside subgraph (Issue #40)", () => {
     end`;
 
     const res = await request.post("/api/diagrams", {
+      headers: {
+        ...standaloneOwnerHeader(),
+        Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      },
       data: {
         name: "Edge label inside subgraph regression (#40)",
         type: "flowchart",
@@ -452,7 +484,12 @@ test.describe("Flowchart edge label inside subgraph (Issue #40)", () => {
       await page.mouse.click(interiorPoint!.x, interiorPoint!.y);
       await expect(outline).toHaveCount(0, { timeout: 5000 });
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });

@@ -6,91 +6,98 @@ sidebar_position: 4
 
 **Last updated: December 2026**
 
-LiveMaid has two independent data collection tiers. You control each in **Settings → Preferences → Data collection**.
+LiveMaid has two independent browser data collection tiers. Both are off by default and only run
+for a validated owner (a signed-in account, or the implicit standalone install owner). You control
+each in **Settings → Privacy**.
+
+When both tiers are off — or before identity is validated, in demo mode, or while offline — the
+browser sends **zero** telemetry requests. Changing a tier or signing out stops new sends
+immediately, discards queued data and aborts in-flight requests.
 
 ---
 
 ## Usage Data (Privacy-Safe)
 
-Collected when **Usage Data** is enabled. Disabled by default.
+Collected when **Usage Data** is enabled.
 
 ### What is collected
 
-- App version and environment, plus the browser and OS details attached to events
-- Feature usage: diagram loaded, auto-saved, exported, undo/redo
-- Anonymous session ID (random, generated locally — not tied to your identity)
+- A finite event name for a known action: diagram loaded, auto-save succeeded, export triggered,
+  undo/redo, panel opened, comments toggled, diagram type changed, and similar.
+- Bounded properties from a fixed set: edit-count milestone, open/closed boolean, known diagram
+  type, export format (SVG/PNG/MMD), and background (transparent/white/black).
+- A random session ID generated locally for that consent epoch.
 
 ### What is NOT collected
 
-- Your Mermaid diagram source code
-- Diagram names, folder names, or file paths
-- Any content you type or edit
-- Comments or version history contents
-- Exported images or raw SVG/PNG data
+- Your Mermaid diagram source code or SVG output
+- Diagram names, folder names, IDs, file paths, comments, or version history
+- URLs, arbitrary strings, nested objects, or unknown properties
+- Cookies, authorization headers, query strings, or user/owner identifiers
 
-This tier is **safe to enable** — it never contains your diagram content.
+This tier never contains diagram content.
 
 ---
 
-## Debug Data (May Contain Content)
+## Debug Data (Sanitized Failure Codes)
 
-Collected when **Debug Data** is enabled. Disabled by default.
+Collected when **Debug Data** is enabled.
 
 ### What is collected
 
-- Error stack traces and exception messages
-- Mermaid parse/render failure messages (may contain code snippets)
-- Auto-save and load failures
-- Breadcrumbs for render errors and preview failures
+- A fixed failure code: render, preview, load, save, export, or unhandled error.
+- A known exception type and up to 20 bundled-application stack frames.
+- No raw error text, parser message, source line, local variable, request data, URL, cookie, or
+  user identifier.
 
-### Important
+### Support reports
 
-Mermaid parser error messages sometimes include the diagram code that caused the failure. While we sanitise URLs, credentials, and email addresses, **code snippets inside error texts are not stripped**. Enabling this tier means you accept that small portions of your diagram may be transmitted during errors.
-
-### When to enable
-
-- You are comfortable sharing error context that may include diagram fragments
-- You want to help us identify and fix rendering bugs
-- You are reporting a specific issue and want us to have richer diagnostic data
-
----
-
-## Support Reports (Always Available)
-
-Regardless of the above tiers, you can manually create a support report from the browser console:
+Support reports are available only while **Debug Data** is enabled:
 
 ```js
-LiveMaidDiagnostics.reportIssue("canvas selection stopped working");
+LiveMaidDiagnostics.reportIssue("render");
 ```
 
-This sends a single event containing the reason you provide and the anonymous session ID, and returns a report ID. Share that ID with the LiveMaid team so they can investigate.
+The report contains the fixed `support_report` event and a known reason code (or `other`), never
+the raw reason string. It returns a queued SDK event ID, not a delivery acknowledgement.
 
 ---
 
 ## How to Control It
 
-Open **Settings → Preferences → Data collection** from the dashboard. You'll find two independent toggles:
+Open **Settings → Privacy** from the dashboard. You'll find two independent toggles:
 
-| Toggle     | Default | Contains content?          |
-| ---------- | ------- | -------------------------- |
-| Usage Data | OFF     | No                         |
-| Debug Data | OFF     | May contain error snippets |
+| Toggle     | Default | Contents                 |
+| ---------- | ------- | ------------------------ |
+| Usage Data | OFF     | Finite usage event names |
+| Debug Data | OFF     | Sanitized failure codes  |
 
-You can also control both from the browser console:
+You can also control both from the browser console. These use the same owner-bound preference
+path as the UI, so opting out takes effect before the preference is persisted:
 
 ```js
 LiveMaidDiagnostics.setUsageAnalytics(false); // disable usage data
 LiveMaidDiagnostics.setDebugReporting(true); // enable debug data
 ```
 
+### What is out of scope
+
+- **Server security alerts** are a separate server-side channel. They do not depend on, and are
+  not disabled by, browser telemetry consent.
+- **Session Replay, logs, metrics, tracing, profiling, feedback and offline retry** are not part of
+  browser telemetry and are not enabled by either toggle.
+
 ---
 
 ## Data Processor
 
-Diagnostic data is processed by [Sentry](https://sentry.io/privacy/) (Functional Software, Inc.). Data is stored in the US region. Sentry's privacy policy applies to the processing of this data. We do not sell or share this data with any third party beyond Sentry.
+Diagnostic data is processed by [Sentry](https://sentry.io/privacy/) (Functional Software, Inc.).
+Data is stored in the US region. Sentry's privacy policy applies to the processing of this data. We
+do not sell or share this data with any third party beyond Sentry.
 
 ---
 
 ## Questions
 
-If you have questions about this notice or the data we collect, please open an issue on [GitHub](https://github.com/peter6055/livemaid).
+If you have questions about this notice or the data we collect, please open an issue on
+[GitHub](https://github.com/peter6055/livemaid).

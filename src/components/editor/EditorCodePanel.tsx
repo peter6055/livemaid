@@ -1,6 +1,7 @@
 import Editor, { type OnMount, type BeforeMount, type Monaco } from "@monaco-editor/react";
 import { useTheme } from "next-themes";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { loadMonaco } from "@/lib/editor/monaco";
 import { registerMermaidLanguage } from "@/lib/diagrams/mermaidMonarch";
 import { formatMermaidSource } from "@/lib/mermaid-format";
 import { Copy, AlignLeft } from "lucide-react";
@@ -30,6 +31,24 @@ export function EditorCodePanel({
   // dark — which left the Monaco editor stuck on the light theme. `resolvedTheme` collapses
   // "system" down to the concrete "dark"/"light" actually in effect.
   const { resolvedTheme } = useTheme();
+
+  // @monaco-editor/react's loader is configured with the local Monaco instance
+  // before the editor is allowed to mount; otherwise it would request the CDN.
+  const [monacoReady, setMonacoReady] = useState(false);
+  const [monacoError, setMonacoError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    loadMonaco()
+      .then(() => {
+        if (!cancelled) setMonacoReady(true);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setMonacoError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const editorRef = useRef<MonacoStandaloneEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
@@ -138,24 +157,34 @@ export function EditorCodePanel({
       </div>
       <div className="flex-grow relative flex flex-col min-h-0">
         <div className="flex-grow min-h-0 relative">
-          <Editor
-            height="100%"
-            defaultLanguage="mermaid"
-            theme={resolvedTheme === "dark" ? "vs-dark" : "light"}
-            value={code}
-            onChange={(value) => handleCodeChange(value)}
-            beforeMount={handleBeforeMount}
-            onMount={handleMount}
-            options={{
-              readOnly: false,
-              minimap: { enabled: false },
-              fontSize: 13,
-              wordWrap: "off",
-              lineNumbers: "on",
-              scrollBeyondLastLine: false,
-              padding: { top: 16, bottom: 40 },
-            }}
-          />
+          {monacoError ? (
+            <div className="flex h-full items-center justify-center p-4 text-sm text-red-600">
+              Failed to load the editor: {monacoError}
+            </div>
+          ) : monacoReady ? (
+            <Editor
+              height="100%"
+              defaultLanguage="mermaid"
+              theme={resolvedTheme === "dark" ? "vs-dark" : "light"}
+              value={code}
+              onChange={(value) => handleCodeChange(value)}
+              beforeMount={handleBeforeMount}
+              onMount={handleMount}
+              options={{
+                readOnly: false,
+                minimap: { enabled: false },
+                fontSize: 13,
+                wordWrap: "off",
+                lineNumbers: "on",
+                scrollBeyondLastLine: false,
+                padding: { top: 16, bottom: 40 },
+              }}
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">
+              Loading...
+            </div>
+          )}
         </div>
         {parseError && (
           <div className="flex-shrink-0 relative z-10 bg-red-50 text-red-600 p-4 text-[13px] leading-relaxed font-mono border-t border-red-200 max-h-[50%] overflow-y-auto whitespace-pre-wrap shadow-[0_-8px_20px_-5px_rgba(0,0,0,0.1)]">

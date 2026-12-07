@@ -67,7 +67,10 @@ export function getEditorRedirect(
   diagramId: string,
 ): string | null {
   if (isDemo || !authEnabled) return null;
-  if (session?.user?.workspaceId)
-    return appUrl(`/workspace/${session.user.workspaceId}/editor/${diagramId}`);
-  return null;
+  // A signed-in request without a usable workspace still has no editor authority:
+  // send it through login instead of rendering the flat editor.
+  if (!session?.user?.id || !session.user.workspaceId) {
+    return appUrl(loginPath(`/editor/${encodeURIComponent(diagramId)}`));
+  }
+  return appUrl(`/workspace/${session.user.workspaceId}/editor/${encodeURIComponent(diagramId)}`);
 }

@@ -1,7 +1,12 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { standaloneOwnerHeader } from "../../setup/owner-request";
 
 async function seedFlowchart(request: APIRequestContext, code: string) {
   const res = await request.post("/api/diagrams", {
+    headers: {
+      ...standaloneOwnerHeader(),
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+    },
     data: { name: "Delete edge label preservation (#38)", type: "flowchart", code },
   });
   expect(res.ok()).toBeTruthy();
@@ -57,7 +62,12 @@ test.describe("Flowchart edge deletion preserves inline node labels (Issue #38)"
       // The node should still render its label, not fall back to bare B
       await expect(svg.locator("g.node").filter({ hasText: "Important Label" })).toHaveCount(1);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -86,7 +96,12 @@ test.describe("Flowchart edge deletion preserves inline node labels (Issue #38)"
 
       await expect(svg.locator("g.node").filter({ hasText: "Important Label" })).toHaveCount(1);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 
@@ -118,7 +133,12 @@ test.describe("Flowchart edge deletion preserves inline node labels (Issue #38)"
 
       await expect(svg.locator("g.node").filter({ hasText: "Round Node" })).toHaveCount(1);
     } finally {
-      await request.delete(`/api/diagrams/${doc.id}`);
+      await request.delete(`/api/diagrams/${doc.id}`, {
+        headers: {
+          ...standaloneOwnerHeader(),
+          Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+        },
+      });
     }
   });
 });
