@@ -124,7 +124,7 @@ A removed or deactivated user is logged out on their next request: the session c
 
 ### Cookie namespace and deployment boundary
 
-All seven Auth.js cookies are host-only and namespaced as `[__Secure-]livemaid.<deploymentId>.…`, where `deploymentId` is the first 16 hex of SHA-256(origin + normalized pathname) from `BASE_URL`. HTTPS is always `Secure`. Session tokens also carry `deploymentId`; a token minted for another deployment is rejected even if the cookie name matches. Every auth and protocol cookie carries exactly the normalized application pathname as its `Path` (`/` for a root deployment, `/livemaid` for a `/livemaid` deployment) on issuance, renewal and deletion alike — never the Auth.js endpoint prefix (`/livemaid/api/auth`). That scope keeps the credential from being sent automatically to sibling paths; it is not a trust boundary and does not isolate a hostile same-origin app or another port. Each trust domain needs its own HTTPS ingress, generated `AUTH_SECRET`, data/backup volume and Mongo principal. See [`deployment-isolation.md`](deployment-isolation.md).
+All seven Auth.js cookies are host-only and namespaced as `[__Secure-]livemaid.<deploymentId>.…`, where `deploymentId` is the first 16 hex of SHA-256(origin + normalized pathname) from `BASE_URL`. HTTPS is always `Secure`. Session tokens also carry `deploymentId`; a token minted for another deployment is rejected even if the cookie name matches. Every auth and protocol cookie carries exactly the normalized application pathname as its `Path` (`/` for a root deployment, `/livemaid` for a `/livemaid` deployment) on issuance, renewal and deletion alike — never the Auth.js endpoint prefix (`/livemaid/api/auth`). That scope keeps the credential from being sent automatically to sibling paths; it is not a trust boundary and does not isolate a hostile same-origin app or another port. Each trust domain needs its own HTTPS ingress, generated `AUTH_SECRET`, data/backup volume and Mongo principal.
 
 ## Data model
 
@@ -248,7 +248,6 @@ The trusted-IP seam is `getTrustedClientIp(request)` in
 `src/proxy.ts`, `sessionBoundary.ts` and `loginBoundary.ts`). It returns `null` in `direct`
 mode (never raw `X-Forwarded-For` / `X-Real-IP` / `Forwarded`) and in `signed` mode returns only
 a canonical address authenticated by this deployment's ingress. See
-[`trusted-ingress.md`](trusted-ingress.md) for the protocol, replay gate and deployment wiring.
 
 Storage: workspace mode uses MongoDB `rateLimitBuckets` with `_id = deploymentId + ':' + category`
 (at most six rows per deployment). One atomic `findOneAndUpdate` pipeline validates the stored row,

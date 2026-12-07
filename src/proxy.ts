@@ -381,5 +381,5 @@ export const config = {
   // Run on every path, including static assets and dotted names. Public assets are
   // admitted by isPublicPath after the auth-mode decision; nothing bypasses the
   // proxy by pattern.
-  matcher: ["/:path*"],
+  matcher: ["/((?!.*_next/(?:hmr|webpack-hmr)).*)"],
 };

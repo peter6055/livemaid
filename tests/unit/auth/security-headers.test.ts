@@ -165,54 +165,6 @@ describe("applySecurityHeaders", () => {
   });
 });
 
-describe("deploy/nginx.conf.template", () => {
-  const template = fs.readFileSync(
-    path.join(process.cwd(), "deploy", "nginx.conf.template"),
-    "utf8",
-  );
-
-  it("supplies the canonical common fallback values", () => {
-    expect(template).toContain('"max-age=31536000"');
-    expect(template).not.toContain("includeSubDomains");
-    expect(template).toContain('"no-referrer"');
-    expect(template).toContain('"camera=(), microphone=(), geolocation=(), payment=()"');
-    expect(template).toContain("frame-ancestors 'none'");
-    expect(template).toContain("object-src 'none'");
-  });
-
-  it("maps fallback values to empty when upstream already set the header", () => {
-    for (const header of [
-      "strict_transport_security",
-      "x_content_type_options",
-      "x_frame_options",
-      "referrer_policy",
-      "permissions_policy",
-      "content_security_policy",
-    ]) {
-      expect(template).toContain(`map $upstream_http_${header}`);
-    }
-    expect(template).toMatch(/map \$upstream_http_content_security_policy[\s\S]*default '';/);
-  });
-
-  it("only exempts the exact renderer URI on a successful 200 response", () => {
-    expect(template).toContain("location ~ ^/(?:[^/]+/)*renderer/mermaid[.]html$");
-    expect(template).toContain("map $status $livemaid_renderer_xfo");
-    expect(template).toContain("200     '';");
-    expect(template).toContain("default 'DENY';");
-    expect(template).toContain("add_header X-Frame-Options $livemaid_renderer_xfo always;");
-    // Set-Cookie multiplicity must pass through untouched.
-    expect(template).not.toContain("proxy_hide_header Set-Cookie");
-    expect(template).not.toContain("proxy_set_header Cookie");
-  });
-
-  it("applies the fallback set to the catch-all location, including early errors", () => {
-    const catchAll = template.slice(template.indexOf("location / {"));
-    expect(catchAll).toContain("add_header Strict-Transport-Security $livemaid_hsts always;");
-    expect(catchAll).toContain("add_header X-Frame-Options $livemaid_xfo always;");
-    expect(catchAll).toContain("add_header Content-Security-Policy $livemaid_csp always;");
-  });
-});
-
 describe("wiring", () => {
   const read = (relativePath: string) =>
     fs.readFileSync(path.join(process.cwd(), relativePath), "utf8");

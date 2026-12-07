@@ -1,7 +1,7 @@
 // Canonical LiveMaid ingress assertion protocol (#254).
 //
 // One parser is shared by the Node replay gate, the application verifier and the unit tests.
-// The NGINX njs signer (deploy/ingress-sign.js) mirrors the canonicalisation rules because njs
+// A trusted ingress signer (e.g. NGINX njs) mirrors the canonicalisation rules because njs
 // cannot load this Node module; the verifier always re-checks every byte, so a signer mismatch
 // can only cause a rejection, never grant trust to a non-canonical value.
 import crypto from "node:crypto";

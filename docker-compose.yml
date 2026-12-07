@@ -1,186 +1,22 @@
-# Private-by-default signed deployment (#247/#254). The application has no published port and
-# no public origin: the signing NGINX ingress is the only public listener/TLS terminator, and the
-# replay gate is the only component attached to the application network. Run one Compose project
-# (distinct project name, volumes and Mongo credentials) per trust domain.
+# Normal LiveMaid deployment: the app plus MongoDB. The app listens on 3000; put it
+# behind your own reverse proxy/TLS if it is public.
 services:
+  mongo:
+    image: mongo:7
+    container_name: livemaid-mongo
+    volumes:
+      - ./mongo-data:/data/db
+    restart: unless-stopped
+
   livemaid:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        VERSION: ${VERSION:-}
-        BASE_URL: ${BASE_URL:-}
-    # No `ports:` entry on purpose. Only the replay gate joins the private app network.
-    expose:
-      - "3000"
-    volumes:
-      # Project-scoped named volumes, never the repository's ./data bind mount.
-      - livemaid-data:/app/data
-      - livemaid-backups:/app/backups
-      # App-readable audit material only. Collector signing/ledger keys are deliberately absent.
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/app-keyring.json:/run/audit/app-keyring.json:ro
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/anchor-token:/run/audit/anchor-token:ro
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/anchor-binding.json:/run/audit/anchor-binding.json:ro
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/collector-tls.crt:/run/audit/collector-tls.crt:ro
-    secrets:
-      - ingress_key
-    environment:
-      - NODE_ENV=production
-      - BASE_URL=${BASE_URL:-}
-      - MONGODB_URI=${MONGODB_URI:-}
-      # Signed ingress (#254): the app independently revalidates every assertion.
-      - LIVEMAID_INGRESS_MODE=${LIVEMAID_INGRESS_MODE:-signed}
-      - LIVEMAID_INGRESS_KEY_FILE=/run/secrets/ingress_key
-      - LIVEMAID_INGRESS_AUDIENCE=${LIVEMAID_INGRESS_AUDIENCE:-}
-      - LIVEMAID_INGRESS_PREFIX=${LIVEMAID_INGRESS_PREFIX:-}
-      # Workspace mode (OIDC sign-in). Leave WORKSPACES_ENABLED unset/false for standalone mode.
-      - WORKSPACES_ENABLED=${WORKSPACES_ENABLED:-false}
-      - AUTH_OIDC_ISSUER=${AUTH_OIDC_ISSUER:-}
-      - AUTH_OIDC_CLIENT_ID=${AUTH_OIDC_CLIENT_ID:-}
-      - AUTH_OIDC_CLIENT_SECRET=${AUTH_OIDC_CLIENT_SECRET:-}
-      # AUTH_SECRET is intentionally not passed through: the initializer generates and persists
-      # an independent secret under the project's data volume. Replace any previously shared
-      # secret rather than reusing it.
-      - AUDIT_IP_PEPPER=${AUDIT_IP_PEPPER:-}
-      # #256 external audit authority. Unset AUDIT_STORE_ID keeps the honest legacy path.
-      - AUDIT_STORE_ID=${AUDIT_STORE_ID:-}
-      - AUDIT_INTEGRITY_KEY_ID=${AUDIT_INTEGRITY_KEY_ID:-app-key-1}
-      - AUDIT_INTEGRITY_KEYRING_FILE=/run/audit/app-keyring.json
-      - AUDIT_ANCHOR_URL=${AUDIT_ANCHOR_URL:-https://audit-collector:9443}
-      - AUDIT_ANCHOR_TOKEN_FILE=/run/audit/anchor-token
-      - AUDIT_ANCHOR_PUBLIC_KEYS_FILE=/run/audit/anchor-binding.json
-      - NODE_EXTRA_CA_CERTS=/run/audit/collector-tls.crt
-    networks:
-      - app-internal
-      - egress
-    healthcheck:
-      # Bounded Node fetch probe (#252): exact 200 only, no redirects, normalized BASE_URL
-      # prefix against the container's own loopback port. Outputs no body/URL/error.
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "const b=process.env.BASE_URL||'';const p=b?new URL(b).pathname.split('/').filter(Boolean).join('/'):'';fetch('http://127.0.0.1:3000'+(p?'/'+p:'')+'/health',{signal:AbortSignal.timeout(3500),redirect:'error'}).then(async r=>{await r.body?.cancel();process.exit(r.status===200?0:1)}).catch(()=>process.exit(1))",
-        ]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-    depends_on:
-      audit-collector:
-        condition: service_healthy
-    restart: unless-stopped
-
-  audit-collector:
-    build:
-      context: .
-      dockerfile: deploy/audit-collector/Dockerfile
-    # Dedicated non-root UID, no capabilities, read-only root filesystem. The app network is the
-    # only attachment; no port is published and the app never receives the signing key.
-    user: "20001:20001"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp
-    environment:
-      - AUDIT_COLLECTOR_STORE_ID=${AUDIT_STORE_ID:-}
-      - AUDIT_COLLECTOR_KEY_ID=${AUDIT_COLLECTOR_KEY_ID:-collector-1}
-      - AUDIT_COLLECTOR_GENESIS_DIGEST=${AUDIT_COLLECTOR_GENESIS_DIGEST:-}
-      - AUDIT_COLLECTOR_SIGNING_KEY_FILE=/run/audit/collector-signing-key.pem
-      - AUDIT_COLLECTOR_TOKEN_FILE=/run/audit/collector-token
-      - AUDIT_COLLECTOR_LEDGER_KEY_FILE=/run/audit/collector-ledger.key
-      - AUDIT_COLLECTOR_LEDGER_FILE=/var/lib/livemaid-audit/ledger.jsonl
-      - AUDIT_COLLECTOR_TLS_KEY_FILE=/run/audit/collector-tls.key
-      - AUDIT_COLLECTOR_TLS_CERT_FILE=/run/audit/collector-tls.crt
-      - AUDIT_COLLECTOR_PORT=9443
-      - AUDIT_COLLECTOR_REQUIRE_APPEND_ONLY=1
-    volumes:
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/collector-signing-key.pem:/run/audit/collector-signing-key.pem:ro
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/collector-ledger.key:/run/audit/collector-ledger.key:ro
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/collector-token:/run/audit/collector-token:ro
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/collector-tls.key:/run/audit/collector-tls.key:ro
-      - ${AUDIT_SECRETS_DIR:-./deploy/secrets/audit}/collector-tls.crt:/run/audit/collector-tls.crt:ro
-      - ${AUDIT_LEDGER_DIR:-./deploy/secrets/audit}/ledger:/var/lib/livemaid-audit
-    networks:
-      - app-internal
-    restart: unless-stopped
-
-  ingress-gate:
-    build:
-      context: .
-      dockerfile: deploy/Dockerfile.ingress-gate
-    depends_on:
-      livemaid:
-        condition: service_healthy
-    secrets:
-      - ingress_key
-    environment:
-      - BASE_URL=${BASE_URL:-}
-      - LIVEMAID_INGRESS_SOCKET=/run/livemaid-ingress/gate.sock
-      - LIVEMAID_INGRESS_SOCKET_GID=101
-      - LIVEMAID_INGRESS_UPSTREAM=http://livemaid:3000
-      - LIVEMAID_INGRESS_KEY_FILE=/run/secrets/ingress_key
-      - LIVEMAID_INGRESS_AUDIENCE=${LIVEMAID_INGRESS_AUDIENCE:-}
-      - LIVEMAID_INGRESS_PREFIX=${LIVEMAID_INGRESS_PREFIX:-}
-      - LIVEMAID_INGRESS_REPLAY_DIR=/var/lib/livemaid-ingress/replay
-    volumes:
-      - ingress-socket:/run/livemaid-ingress
-      - ingress-replay:/var/lib/livemaid-ingress/replay
-    networks:
-      - app-internal
-    healthcheck:
-      test: ["CMD", "node", "-e", "require('fs').accessSync('/run/livemaid-ingress/gate.sock')"]
-      interval: 10s
-      timeout: 3s
-      retries: 6
-    restart: unless-stopped
-
-  ingress:
-    build:
-      context: .
-      dockerfile: deploy/Dockerfile.nginx
-    depends_on:
-      ingress-gate:
-        condition: service_healthy
-    # The only public listener. Bind an explicit address; never 0.0.0.0 by accident.
+    build: .
+    container_name: livemaid
     ports:
-      - "${LIVEMAID_BIND_ADDRESS:-127.0.0.1}:443:443"
-    environment:
-      - LIVEMAID_SERVER_NAME=${LIVEMAID_SERVER_NAME:-localhost}
-      - LIVEMAID_HOST_HEADER=${LIVEMAID_HOST_HEADER:-localhost}
-      - LIVEMAID_UPSTREAM=unix:/run/livemaid-ingress/gate.sock
-      - LIVEMAID_LISTEN=443
-      - LIVEMAID_INGRESS_AUDIENCE=${LIVEMAID_INGRESS_AUDIENCE:-}
-      - LIVEMAID_INGRESS_PREFIX=${LIVEMAID_INGRESS_PREFIX:-}
+      - "3000:3000"
+    depends_on:
+      - mongo
     volumes:
-      - ./deploy/nginx.conf.template:/etc/nginx/nginx.conf.template:ro
-      - ./deploy/ingress-sign.js:/etc/nginx/ingress-sign.js:ro
-      # Operator-owned TLS material; never committed to the repository.
-      - ${LIVEMAID_TLS_DIR:-./deploy/tls}:/etc/livemaid/tls:ro
-      - ingress-socket:/run/livemaid-ingress
-    secrets:
-      - ingress_key
-    networks:
-      - ingress-edge
+      - ./data:/app/data
+    env_file:
+      - .env
     restart: unless-stopped
-
-networks:
-  # Replay gate <-> application only. NGINX is deliberately NOT attached.
-  app-internal:
-  # Outbound reachability for the application (Mongo, OIDC issuer). No published ports.
-  egress:
-  # Published ingress has no route to the app network.
-  ingress-edge:
-
-volumes:
-  livemaid-data:
-  livemaid-backups:
-  ingress-socket:
-  ingress-replay:
-
-secrets:
-  ingress_key:
-    file: ${LIVEMAID_INGRESS_KEY_FILE:-./deploy/secrets/ingress.key}

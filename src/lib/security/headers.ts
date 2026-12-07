@@ -51,19 +51,20 @@ function sentryEnvelopeSource(): string | null {
  */
 export function buildContentSecurityPolicy(context: SecurityHeaderContext): string {
   const nonce = context.nonce === undefined ? undefined : assertNonce(context.nonce);
-  const scriptSrc = ["'self'"];
-  if (nonce) {
+  // Development: the Next dev overlay/HMR injects non-nonced scripts and styles, and the
+  // local platform may inject a helper script. Keep production nonce-strict, but avoid
+  // breaking the dev server. Never relax eval/unsafe-inline in production.
+  const dev = process.env.NODE_ENV === "development";
+  const scriptSrc = dev ? ["'self'", "'unsafe-inline'", "'unsafe-eval'"] : ["'self'"];
+  if (!dev && nonce) {
     scriptSrc.push(`'nonce-${nonce}'`, "'strict-dynamic'");
   }
-  // Next dev uses eval for HMR/React Refresh. Production never allows it.
-  if (process.env.NODE_ENV === "development") {
-    scriptSrc.push("'unsafe-eval'");
-  }
 
-  const styleSrc = ["'self'"];
-  if (nonce) styleSrc.push(`'nonce-${nonce}'`);
+  const styleSrc = dev ? ["'self'", "'unsafe-inline'"] : ["'self'"];
+  if (!dev && nonce) styleSrc.push(`'nonce-${nonce}'`);
 
   const connectSrc = ["'self'"];
+  if (dev) connectSrc.push("ws:", "wss:");
   const sentry = sentryEnvelopeSource();
   if (sentry) connectSrc.push(sentry);
 

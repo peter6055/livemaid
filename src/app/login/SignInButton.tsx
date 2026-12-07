@@ -4,10 +4,10 @@ import { useState } from "react";
 import { SessionProvider, signIn } from "next-auth/react";
 import { Button } from "@/components/ui/button";
 import { Loader2, ShieldCheck } from "lucide-react";
-import { appUrl } from "@/lib/api/url";
+import { appBasePath } from "@/lib/api/url";
 import { invalidateClientIdentity } from "@/lib/clientIdentity";
 
-const authBasePath = appUrl("/api/auth");
+const authBasePath = `${appBasePath()}/api/auth`;
 
 const SIGN_IN_FAILED =
   "Sign-in is unavailable right now. Nothing changed — try again or contact an administrator.";
