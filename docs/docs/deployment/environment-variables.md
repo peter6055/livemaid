@@ -99,3 +99,9 @@ Truthy values: `true`, `1`, `yes` (case-insensitive). Without this flag, LiveMai
 OIDC credentials for Auth.js. The issuer must expose `/.well-known/openid-configuration`. Read at startup only.
 
 Register the callback URL with your identity provider: `<public URL>/api/auth/callback/oidc` — for example `https://example.com/livemaid/api/auth/callback/oidc` when serving under a sub-path.
+
+## Advanced security settings
+
+Optional hardened deployments can additionally configure signed ingress attribution, an external audit-integrity collector, and server security alerts. These are operator-only settings and are **not** needed for normal self-hosting; the template lives in [`deploy/env.security.example`](https://github.com/peter6055/livemaid/blob/main/deploy/env.security.example).
+
+The user-facing `.env.example` intentionally lists only the variables above.
