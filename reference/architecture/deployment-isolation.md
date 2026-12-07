@@ -40,15 +40,3 @@ deployment's, so a correctly salted token for a sibling is still denied. Cookie 
   no `AUTH_SECRET` pass-through (generated and persisted per project), ingress-only `:443`.
 - `deploy/compose-demo.yml`: separate project/hostname/address/network/volume and read-only
   demo data behind the same template.
-
-## Disposable isolation fixture
-
-`tests/setup/cookie-isolation-harness.mjs` + `cookie-isolation.compose.yml` build two independently
-keyed workloads on `a.livemaid.test` / `b.livemaid.test` (same host, distinct loopback ingress
-addresses), with an owned CA, per-domain volumes and Mongo URIs ending `_e2e_auth`. It fails loudly
-when docker/compose/openssl, TLS material or the Mongo/IdP fixtures are missing — it never skips.
-`LIVEMAID_E2E_KEEP=1` leaves the stack up and writes a `0600` `runtime.json` for
-`tests/e2e/auth/cookie-isolation.spec.ts`.
-
-Real DNS/TLS/SNI/IPv4+IPv6 port controls and independent workload credentials remain a release
-prerequisite; a green local namespace run is not evidence of external provisioning.

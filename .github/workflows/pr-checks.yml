@@ -89,8 +89,6 @@ jobs:
 
   # Auth/workspace E2E is a separate job because it needs a real MongoDB and a real
   # `next dev` in auth mode. The suite asserts real proxy + route authorization, not mocks.
-  # The pen-test suite (`npm run test:e2e:security`) is intentionally not blocking here:
-  # its open findings are tracked as separate fix issues (livemaid-project#228…#241).
   auth-e2e:
     name: Auth E2E (MongoDB)
     runs-on: ubuntu-latest

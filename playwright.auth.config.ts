@@ -2,8 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e/auth",
-  // Behavioural auth gate only. The authorized pen-test suite lives in
-  // playwright.security.config.ts and the real-IdP suite in playwright.oidc.config.ts.
+  // Behavioural auth gate only. Real-IdP flows live in playwright.oidc.config.ts.
   testMatch: [
     "auth-routes.spec.ts",
     "auth-workspace.spec.ts",

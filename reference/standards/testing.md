@@ -155,26 +155,3 @@ via `testIgnore`.
   randomly named test database; the default `npm run test` remains database-independent.
 - **Debug:** `npx playwright test --config playwright.auth.config.ts` (add `--headed`, `--grep`, or a
   file path). Open the HTML report in `playwright-report/`.
-
-## Cross-deployment cookie isolation (#247)
-
-`tests/setup/cookie-isolation-harness.mjs` provisions two independently keyed deployments on
-sibling TLS hostnames (`a.livemaid.test`, `b.livemaid.test`) of the same host, behind two ingresses
-bound to distinct loopback addresses. It owns a disposable CA, per-domain volumes and Mongo URIs
-ending `_e2e_auth`, and fails (never skips) when docker/compose/openssl, TLS or the Mongo/IdP
-fixtures are missing.
-
-```bash
-LIVEMAID_E2E_MONGO_A=mongodb://127.0.0.1:27017/iso_a_e2e_auth \
-LIVEMAID_E2E_MONGO_B=mongodb://127.0.0.1:27017/iso_b_e2e_auth \
-LIVEMAID_E2E_OIDC_ISSUER=http://host.docker.internal:<port> \
-LIVEMAID_E2E_OIDC_CLIENT_ID=... LIVEMAID_E2E_OIDC_CLIENT_SECRET=... \
-LIVEMAID_E2E_KEEP=1 node tests/setup/cookie-isolation-harness.mjs
-
-LIVEMAID_E2E_RUNTIME=/tmp/opencode/livemaid-fix/evidence/247/runtime.json \
-  npx playwright test --config playwright.deploy.config.ts tests/e2e/auth/cookie-isolation.spec.ts --workers=1
-```
-
-The spec asserts cross-deployment/forged-credential `401`s, unchanged epochs on denial, namespaced
-protocol cookies and browser-level non-delivery. The stack must be torn down with
-`docker compose -p <project> -f tests/setup/cookie-isolation.compose.yml down -v`.
