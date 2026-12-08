@@ -80,16 +80,21 @@ export async function getValidatedSession(headers: Headers): Promise<Session | n
   if (!claims) return null;
   const identity = await validateSessionIdentity(claims);
   if (!identity) return null;
-  return sessionFromIdentity(identity);
+  return sessionFromIdentity(identity, claims);
 }
 
-function sessionFromIdentity(identity: SessionIdentity): Session {
+function sessionFromIdentity(identity: SessionIdentity, claims: JWT): Session {
+  const user: Session["user"] = {
+    id: identity.userId,
+    workspaceId: identity.workspaceId,
+    role: identity.role,
+  };
+  // Display-only profile fields ride on the signed token; authority stays the identity above.
+  if (typeof claims.name === "string") user.name = claims.name;
+  if (typeof claims.email === "string") user.email = claims.email;
+  if (typeof claims.picture === "string") user.image = claims.picture;
   return {
-    user: {
-      id: identity.userId,
-      workspaceId: identity.workspaceId,
-      role: identity.role,
-    },
+    user,
     expires: new Date(identity.sessionExpiresAt * 1000).toISOString(),
   };
 }

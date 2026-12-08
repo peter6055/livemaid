@@ -64,7 +64,8 @@ Only `DEMO_MODE=true` is required. It is read at **runtime** (the dashboard and 
 | Workspace  | the creator's workspace | the signed-in user |
 
 - Neither field is rewritten by an update, and switching modes never reassigns anything. There is no import step and no ownership transfer.
-- Records created in standalone mode have no creator, so after switching to workspace mode they are visible to **admins only** — members never see them through inheritance.
+- Records created in standalone mode have no `workspaceId`, and the visibility policy never grants access without it — not even to an admin. To see them after switching to workspace mode, adopt them explicitly:
+  `node scripts/adopt-legacy-documents.mjs --workspace-id <id> --user-id <id> [--apply]`
 - Demo mode never writes, so it has no ownership to speak of.
 
 ## Moving a deployment between modes

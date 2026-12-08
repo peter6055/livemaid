@@ -23,8 +23,9 @@ Roles live in the `memberships` collection, one row per user (or pending invite)
 ## The visibility rule
 
 ```ts
+if (resource.workspaceId !== scope.workspaceId) return false; // exact workspace first, always
 if (resource.createdBy === scope.userId) return true; // your own record — both roles
-return scope.role === "admin" && !resource.createdBy; // admin: records created in standalone mode
+return scope.role === "admin" && !resource.createdBy; // admin: creator-less records
 ```
 
 | Viewer                    | Standalone mode          | Workspace mode                                                                                         |
@@ -36,7 +37,7 @@ return scope.role === "admin" && !resource.createdBy; // admin: records created 
 Two consequences worth internalising:
 
 - Sharing a workspace does **not** share diagrams. Membership only unlocks the workspace itself (members list, settings); the data is per creator.
-- An admin sees legacy, creator-less data but not other people's diagrams. There is currently no moderation view and no "assign owner" action.
+- An admin sees creator-less data in the same workspace but not other people's diagrams. There is currently no moderation view and no "assign owner" action. Records created in standalone mode carry no `workspaceId`, so they are invisible until adopted — see [Modes](./modes).
 
 ## Modes and the API
 
@@ -46,7 +47,7 @@ Two consequences worth internalising:
 | **Workspace**  | required | the ownership rule above | allowed for accessible records  |
 | **Demo**       | none     | everything in `./demo`   | `403` or no-op; never persisted |
 
-Standalone mode never filters and stamps neither `createdBy` nor `workspaceId`, which is why those records become admin-only if the deployment later switches to workspace mode. See [Modes](./modes).
+Standalone mode never filters and stamps neither `createdBy` nor `workspaceId`. After switching to workspace mode those records are invisible — every read requires the exact workspace — until an operator adopts them with `scripts/adopt-legacy-documents.mjs`. See [Modes](./modes).
 
 ## Status codes
 
