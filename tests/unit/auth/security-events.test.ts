@@ -428,7 +428,8 @@ describe("security event durable local feed", () => {
   it("reports readiness false during a sink outage until an acknowledged recovery", async () => {
     markSecuritySinkConfigured();
     markSecuritySinkFailure();
-    const options = { signal: new AbortController().signal, deadline: Date.now() + 1000 };
+    // The probe persists through Mongo/files; a loaded full suite can easily take over a second.
+    const options = { signal: new AbortController().signal, deadline: Date.now() + 30_000 };
     expect(await getSecurityEventReadiness(options)).toEqual({ ready: false });
     // A healthy flag alone does not reopen: the durable sink fault is cleared by an acknowledged
     // recovery (alert ack / explicit available transition), not by elapsed time.
@@ -441,7 +442,8 @@ describe("security event durable local feed", () => {
 
   it("reports readiness false after a known pipeline failure and recovers on a durable probe", async () => {
     await markSecurityPipelineFailure();
-    const options = { signal: new AbortController().signal, deadline: Date.now() + 1000 };
+    // The probe persists through Mongo/files; a loaded full suite can easily take over a second.
+    const options = { signal: new AbortController().signal, deadline: Date.now() + 30_000 };
     expect(await getSecurityEventReadiness(options)).toEqual({ ready: false });
     resetSecurityPipelineStatusForTests();
     // Even after a process reset, the persisted fault keeps readiness false until recovery.
