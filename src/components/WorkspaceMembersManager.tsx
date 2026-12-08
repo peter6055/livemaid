@@ -144,7 +144,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
       }
       setEmail("");
       setRole("member");
-      toast.success("Invite sent");
+      toast.success("Invite created");
       await loadMembers();
     } catch {
       toast.error("Failed to invite");
@@ -222,7 +222,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
               <div className="space-y-0.5">
                 <h3 className="text-sm font-medium text-foreground">Invite a teammate</h3>
                 <p className="text-xs text-muted-foreground">
-                  They&apos;ll get an email with a join link.
+                  They join automatically the first time they sign in with this email.
                 </p>
               </div>
               <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_auto] sm:items-end">
