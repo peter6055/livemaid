@@ -127,6 +127,21 @@ describe("proxy matcher", () => {
     }
   });
 
+  it("matches the bare base path, which has no trailing slash to match", () => {
+    for (const url of ["/livemaid", "/livemaid/"]) {
+      expect(
+        unstable_doesMiddlewareMatch({ config, url, nextConfig: { basePath: "/livemaid" } }),
+        url,
+      ).toBe(true);
+    }
+    for (const url of ["/livemaid/_next/hmr", "/livemaid/_next/webpack-hmr"]) {
+      expect(
+        unstable_doesMiddlewareMatch({ config, url, nextConfig: { basePath: "/livemaid" } }),
+        url,
+      ).toBe(false);
+    }
+  });
+
   it("matches public assets and dotted names too, so no variant skips the gate", () => {
     for (const url of ["/_next/static/app.js", "/_next/image?url=%2Fx", "/renderer/mermaid.html"]) {
       expect(unstable_doesMiddlewareMatch({ config, url }), url).toBe(true);

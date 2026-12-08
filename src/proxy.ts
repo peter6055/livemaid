@@ -380,6 +380,7 @@ export default async function proxy(request: NextRequest): Promise<Response> {
 export const config = {
   // Run on every path, including static assets and dotted names. Public assets are
   // admitted by isPublicPath after the auth-mode decision; nothing bypasses the
-  // proxy by pattern.
-  matcher: ["/((?!.*_next/(?:hmr|webpack-hmr)).*)"],
+  // proxy by pattern. "/" is listed separately because a matcher is prefixed with
+  // BASE_URL: the bare base path (e.g. /livemaid) has no trailing slash to match.
+  matcher: ["/", "/((?!.*_next/(?:hmr|webpack-hmr)).*)"],
 };
