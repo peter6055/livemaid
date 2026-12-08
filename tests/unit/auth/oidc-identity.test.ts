@@ -359,6 +359,29 @@ describe("OIDC identity admission", () => {
     expect(businessState()).toBe(before);
   });
 
+  it("trusts an absent email_verified claim only when the issuer is opted in", async () => {
+    const profile = oidcProfile(subject, "fresh@example.test");
+    delete profile.email_verified;
+    process.env.AUTH_OIDC_TRUST_UNVERIFIED_EMAIL = "true";
+    try {
+      expect((await signIn(profile)).accepted).toBe(true);
+    } finally {
+      delete process.env.AUTH_OIDC_TRUST_UNVERIFIED_EMAIL;
+    }
+  });
+
+  it("still denies an explicit email_verified:false when the issuer is opted in", async () => {
+    process.env.AUTH_OIDC_TRUST_UNVERIFIED_EMAIL = "true";
+    try {
+      const profile = oidcProfile(subject, "fresh@example.test", { email_verified: false });
+      const before = businessState();
+      expect((await signIn(profile)).accepted).toBe(false);
+      expect(businessState()).toBe(before);
+    } finally {
+      delete process.env.AUTH_OIDC_TRUST_UNVERIFIED_EMAIL;
+    }
+  });
+
   it("rejects another user's normalized email without mutating either account", async () => {
     const otherUserId = new ObjectId();
     records.get("users")!.push({ _id: otherUserId, email: "taken@example.test", active: true });

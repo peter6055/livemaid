@@ -23,6 +23,15 @@ export function workspacesRequested(): boolean {
   return !isDemoMode() && envTruthy(process.env.WORKSPACES_ENABLED);
 }
 
+/**
+ * Opt into trusting the issuer's email when it authenticates users itself but omits the
+ * `email_verified` claim (Cloudflare Access). A pending invite is claimed by email, so only
+ * enable this for an issuer that controls email verification.
+ */
+export function oidcTrustsUnverifiedEmail(): boolean {
+  return envTruthy(process.env.AUTH_OIDC_TRUST_UNVERIFIED_EMAIL);
+}
+
 export function isAuthConfigurationComplete(): boolean {
   return mongoUriConfigured() && areOidcCredentialsConfigured();
 }

@@ -10,18 +10,19 @@ Workspace mode is env-only: set the System + Workspace variables below, then res
 
 ## Quick reference
 
-| Variable                  | Required                           | Description                                                                                                       |
-| ------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `ALLOWED_DEV_ORIGINS`     | No                                 | Comma-separated list of extra origins allowed by the Next.js dev server.                                          |
-| `DEMO_MODE`               | No                                 | Set to `true` for a read-only demo instance. See [Demo mode](../access/modes#demo-mode).                          |
-| `BASE_URL`                | For sub-path setups                | Full public URL of the app, including any reverse-proxy prefix, e.g. `https://example.com/livemaid`.              |
-| `AUTH_SECRET`             | No                                 | Session signing secret.                                                                                           |
-| `AUDIT_IP_PEPPER`         | No                                 | Pepper for audit IP hashes.                                                                                       |
-| `MONGODB_URI`             | For preferences and workspace mode | MongoDB connection string. Preferences need it in every mode; workspace mode uses it for accounts and audit logs. |
-| `WORKSPACES_ENABLED`      | For workspace mode                 | Set to `true` / `1` / `yes` (also needs Mongo + OIDC).                                                            |
-| `AUTH_OIDC_ISSUER`        | For workspace mode                 | OIDC issuer URL (must expose `/.well-known/openid-configuration`).                                                |
-| `AUTH_OIDC_CLIENT_ID`     | For workspace mode                 | OIDC client ID.                                                                                                   |
-| `AUTH_OIDC_CLIENT_SECRET` | For workspace mode                 | OIDC client secret.                                                                                               |
+| Variable                           | Required                           | Description                                                                                                       |
+| ---------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `ALLOWED_DEV_ORIGINS`              | No                                 | Comma-separated list of extra origins allowed by the Next.js dev server.                                          |
+| `DEMO_MODE`                        | No                                 | Set to `true` for a read-only demo instance. See [Demo mode](../access/modes#demo-mode).                          |
+| `BASE_URL`                         | For sub-path setups                | Full public URL of the app, including any reverse-proxy prefix, e.g. `https://example.com/livemaid`.              |
+| `AUTH_SECRET`                      | No                                 | Session signing secret.                                                                                           |
+| `AUDIT_IP_PEPPER`                  | No                                 | Pepper for audit IP hashes.                                                                                       |
+| `MONGODB_URI`                      | For preferences and workspace mode | MongoDB connection string. Preferences need it in every mode; workspace mode uses it for accounts and audit logs. |
+| `WORKSPACES_ENABLED`               | For workspace mode                 | Set to `true` / `1` / `yes` (also needs Mongo + OIDC).                                                            |
+| `AUTH_OIDC_ISSUER`                 | For workspace mode                 | OIDC issuer URL (must expose `/.well-known/openid-configuration`).                                                |
+| `AUTH_OIDC_CLIENT_ID`              | For workspace mode                 | OIDC client ID.                                                                                                   |
+| `AUTH_OIDC_CLIENT_SECRET`          | For workspace mode                 | OIDC client secret.                                                                                               |
+| `AUTH_OIDC_TRUST_UNVERIFIED_EMAIL` | No                                 | Trust the issuer's email when it omits `email_verified` (e.g. Cloudflare Access). Never accepts `false`.          |
 
 ## Local setup
 
@@ -99,3 +100,5 @@ Truthy values: `true`, `1`, `yes` (case-insensitive). Without this flag, LiveMai
 OIDC credentials for Auth.js. The issuer must expose `/.well-known/openid-configuration`. Read at startup only.
 
 Register the callback URL with your identity provider: `<public URL>/api/auth/callback/oidc` — for example `https://example.com/livemaid/api/auth/callback/oidc` when serving under a sub-path.
+
+Some issuers authenticate the user themselves but omit `email_verified` from the ID token (Cloudflare Access does). Set `AUTH_OIDC_TRUST_UNVERIFIED_EMAIL=true` only for such an issuer: a pending invite is claimed by email address, so the issuer must control email verification. An explicit `email_verified: false` is always denied.

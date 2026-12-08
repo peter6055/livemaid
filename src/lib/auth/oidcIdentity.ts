@@ -13,6 +13,7 @@ import {
   getWorkspacesCollection,
 } from "@/lib/db/collections";
 import { getDeploymentId } from "./deploymentIdentity";
+import { oidcTrustsUnverifiedEmail } from "./appConfig";
 import {
   applyPreparedMutation,
   completeAuditedMutation,
@@ -74,7 +75,11 @@ type Intrinsic = {
   image?: string;
 };
 
-/** Validate the raw protocol fields. Literal `email_verified === true` only. */
+/**
+ * Validate the raw protocol fields. `email_verified` must be literal `true`, except that an
+ * issuer which authenticates users itself and omits the claim may be opted into trusting its
+ * email (AUTH_OIDC_TRUST_UNVERIFIED_EMAIL).
+ */
 function readIntrinsic(profile: unknown, account: unknown): Intrinsic {
   if (typeof profile !== "object" || profile === null) deny("profile");
   if (typeof account !== "object" || account === null) deny("account");
@@ -91,8 +96,14 @@ function readIntrinsic(profile: unknown, account: unknown): Intrinsic {
     deny("subject mismatch");
   }
   if (typeof p.email !== "string" || p.email.trim() === "") deny("email is missing");
-  // false / absent / "true" / 1 / null / [] / {} are all denials: only boolean true passes.
-  if (p.email_verified !== true) deny("email is not verified");
+  // false / "true" / 1 / null / [] / {} are all denials: only boolean true passes. A trusted
+  // issuer may omit the claim, but never assert it as false.
+  if (
+    p.email_verified !== true &&
+    !(p.email_verified === undefined && oidcTrustsUnverifiedEmail())
+  ) {
+    deny("email is not verified");
+  }
   if (p.iss !== configuredIssuer) deny("issuer mismatch");
 
   return {
