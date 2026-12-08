@@ -221,9 +221,6 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
             >
               <div className="space-y-0.5">
                 <h3 className="text-sm font-medium text-foreground">Invite a teammate</h3>
-                <p className="text-xs text-muted-foreground">
-                  They join automatically the first time they sign in with this email.
-                </p>
               </div>
               <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_auto] sm:items-end">
                 <div className="space-y-1.5">
