@@ -71,7 +71,16 @@ export interface StoreLockContext {
   markWriteStarted(): Promise<void>;
 }
 
-const ACQUIRE_WINDOW_MS = 2000;
+// A large store scans every file per list request while holding the lock (seconds, not
+// milliseconds). Concurrent dashboard reads must wait for their turn instead of failing with a
+// 503 the client does not retry. A genuinely stuck lock still answers 503 after this window.
+// The test harness shortens it so a held-lock case does not need the real wait.
+const DEFAULT_ACQUIRE_WINDOW_MS = 30_000;
+function acquireWindowMs(): number {
+  // Read per acquisition so the test harness can shorten it without a module reset.
+  const configured = Number(process.env.LIVEMAID_STORE_LOCK_WAIT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_ACQUIRE_WINDOW_MS;
+}
 const holding = new AsyncLocalStorage<true>();
 
 function sleep(ms: number): Promise<void> {
@@ -256,7 +265,7 @@ export async function withFsStoreLock<T>(
   await fsp.mkdir(lockRoot, { recursive: true });
   await fsyncDir(path.dirname(lockRoot));
 
-  const deadline = performance.now() + ACQUIRE_WINDOW_MS;
+  const deadline = performance.now() + acquireWindowMs();
   let acquiredInode: number | null = null;
   for (;;) {
     try {
