@@ -12,6 +12,7 @@ import { broadcastDashboardRefresh, onDashboardRefresh } from "@/lib/dashboardSy
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
 import { fetchAllPages } from "@/lib/api/listClient";
+import { MAX_SEARCH_LENGTH, NEXT_AFTER_HEADER, NEXT_OFFSET_HEADER } from "@/lib/api/limits";
 import { captureClientLifetime, isCurrentClientLifetime } from "@/lib/clientIdentity";
 import {
   Plus,
@@ -84,6 +85,15 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 const ALLOW_NESTED_FOLDERS = false;
 
 const OFFLINE_ACTION_MESSAGE = "This action requires an internet connection.";
+const DIAGRAM_PAGE_SIZE = 12;
+type DiagramContinuation = { offset: number } | { after: string };
+type DashboardPage = {
+  items: DiagramDocument[];
+  total: number;
+  recent: Pick<DiagramDocument, "id" | "name" | "updatedAt">[];
+  folderCounts: Record<string, number>;
+  workspaceTotal: number;
+};
 
 // URL query values are untrusted: only exact known enums are accepted, anything else is ignored.
 function isQuickView(value: string | null): value is "all" | "recent" | "starred" {
@@ -236,11 +246,28 @@ export default function Dashboard({
   const [searchLoading, setSearchLoading] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(true);
-  const [displayCount, setDisplayCount] = useState(12);
   const sentinelRef = useRef<HTMLDivElement>(null);
-
-  // Guard against overlapping fetches triggered by visibility changes and sync messages.
-  const isFetchingRef = useRef(false);
+  const [locationReady, setLocationReady] = useState(false);
+  const [foldersLoaded, setFoldersLoaded] = useState(false);
+  const [refreshIndex, setRefreshIndex] = useState(0);
+  const refreshTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const [diagramTotal, setDiagramTotal] = useState(0);
+  const [workspaceTotal, setWorkspaceTotal] = useState(0);
+  const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
+  const [recentDiagrams, setRecentDiagrams] = useState<DashboardPage["recent"]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [listError, setListError] = useState(false);
+  const pagingRef = useRef<{
+    url: string;
+    controller: AbortController;
+    busy: boolean;
+    next: DiagramContinuation | null;
+    seen: Set<string>;
+    ids: Set<string>;
+    total: number;
+    restarted: boolean;
+  } | null>(null);
 
   // Dialog states
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -291,78 +318,223 @@ export default function Dashboard({
   const didHydrateFolderRef = useRef(false);
   const [hasFolderSelection, setHasFolderSelection] = useState(false);
 
-  const fetchData = useCallback(
-    async (options: { silent?: boolean } = {}) => {
-      if (isFetchingRef.current) return;
-      isFetchingRef.current = true;
-      const lifetime = captureClientLifetime();
-      // No validated identity (e.g. mid-logout) means no private hydration; demo is read-only.
-      if (!lifetime && !isDemo) {
-        isFetchingRef.current = false;
-        return;
-      }
-      try {
-        const diagramsUrl = workspaceId
-          ? appUrl(`/api/diagrams?workspaceId=${encodeURIComponent(workspaceId)}`)
-          : appUrl("/api/diagrams");
-        const foldersUrl = workspaceId
-          ? appUrl(`/api/folders?workspaceId=${encodeURIComponent(workspaceId)}`)
-          : appUrl("/api/folders");
-        // Folders may fail after the diagrams succeeded: keep the previous complete tree and still
-        // render the fresh diagrams.
-        const foldersPromise = fetchAllPages<Folder>(
-          foldersUrl,
-          (body) => {
-            if (!Array.isArray(body)) throw new Error("Invalid folder list");
-            return body as Folder[];
-          },
-          lifetime?.signal,
-        ).catch(() => null);
-        const diagrams = await fetchAllPages<DiagramDocument>(
-          diagramsUrl,
-          (body) => {
-            const items = (body as { items?: unknown } | null)?.items;
-            if (!Array.isArray(items)) throw new Error("Invalid diagram list");
-            return items as DiagramDocument[];
-          },
-          lifetime?.signal,
-        );
-        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
+  const searchTooLong = Array.from(searchInput.trim()).length > MAX_SEARCH_LENGTH;
+  const listUrl = useMemo(() => {
+    const params = new URLSearchParams({
+      dashboard: "1",
+      view: quickView ?? (currentFolderId ? "folder" : "root"),
+      sort: sortBy,
+      limit: String(DIAGRAM_PAGE_SIZE),
+      offset: "0",
+    });
+    if (currentFolderId && !quickView) params.set("folderId", currentFolderId);
+    if (workspaceId) params.set("workspaceId", workspaceId);
+    if (searchQuery.trim()) params.set("search", searchQuery.trim());
+    return appUrl(`/api/diagrams?${params}`);
+  }, [workspaceId, currentFolderId, quickView, sortBy, searchQuery]);
 
-        setDiagrams(diagrams);
-        const folders = await foldersPromise;
-        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
-        if (folders) {
-          setFolders(folders);
-        } else {
-          // Keep the last known folders so a transient failure doesn't blank the sidebar or
-          // clear the open folder (the validation effect falls back to root when a folder is
-          // missing from the list).
-          toast.error("Failed to load folders");
+  const fetchData = useCallback(() => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      setRefreshIndex((index) => index + 1);
+    }, 100);
+  }, []);
+
+  const loadDiagramPage = useCallback(
+    async (append: boolean) => {
+      const paging = pagingRef.current;
+      if (!paging || paging.url !== listUrl || paging.busy || (append && !paging.next)) return;
+      const lifetime = captureClientLifetime();
+      const isCurrent = () =>
+        pagingRef.current === paging &&
+        !paging.controller.signal.aborted &&
+        (!lifetime || isCurrentClientLifetime(lifetime));
+      paging.busy = true;
+      setListError(false);
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      try {
+        let continuation = append ? paging.next : null;
+        for (;;) {
+          const url = new URL(listUrl, window.location.origin);
+          if (continuation && "after" in continuation) {
+            url.searchParams.set("after", continuation.after);
+          } else if (continuation) {
+            url.searchParams.set("offset", String(continuation.offset));
+          }
+          const response = await apiFetch(
+            `${url.pathname}${url.search}`,
+            { signal: paging.controller.signal },
+            lifetime ?? undefined,
+          );
+          if (!isCurrent()) return;
+          if (response.status === 409 && append && !paging.restarted) {
+            // A deleted/moved cursor anchor invalidates this snapshot. Restart once, never loop.
+            paging.restarted = true;
+            paging.seen.clear();
+            paging.ids.clear();
+            paging.next = null;
+            continuation = null;
+            append = false;
+            continue;
+          }
+          if (!response.ok) throw new Error("Failed to load diagrams");
+          const page = (await response.json()) as DashboardPage;
+          if (!isCurrent()) return;
+          if (
+            !Array.isArray(page.items) ||
+            page.items.length > DIAGRAM_PAGE_SIZE ||
+            !Number.isSafeInteger(page.total) ||
+            page.total < 0 ||
+            !Number.isSafeInteger(page.workspaceTotal) ||
+            page.workspaceTotal < 0 ||
+            !Array.isArray(page.recent) ||
+            !page.folderCounts ||
+            typeof page.folderCounts !== "object"
+          )
+            throw new Error("Invalid dashboard page");
+          // Numeric pages can shift when another tab mutates the list. Rebase instead of skipping rows.
+          if (
+            append &&
+            !paging.restarted &&
+            (page.total !== paging.total || page.items.some((item) => paging.ids.has(item.id)))
+          ) {
+            paging.restarted = true;
+            paging.seen.clear();
+            paging.ids.clear();
+            paging.next = null;
+            continuation = null;
+            append = false;
+            continue;
+          }
+          const after = response.headers.get(NEXT_AFTER_HEADER);
+          const offset = response.headers.get(NEXT_OFFSET_HEADER);
+          let next: DiagramContinuation | null = null;
+          if (after !== null) {
+            if (!/^[A-Za-z0-9_-]{1,250}$/.test(after) || offset !== null) {
+              throw new Error("Invalid diagram continuation");
+            }
+            next = { after };
+          } else if (offset !== null) {
+            const value = Number(offset);
+            if (
+              !/^\d+$/.test(offset) ||
+              !Number.isSafeInteger(value) ||
+              value <= (continuation && "offset" in continuation ? continuation.offset : 0) ||
+              (continuation && "after" in continuation)
+            ) {
+              throw new Error("Invalid diagram continuation");
+            }
+            next = { offset: value };
+          }
+          const newItems = page.items.filter((item) => !append || !paging.ids.has(item.id));
+          const nextKey = JSON.stringify(next);
+          if (next && (!newItems.length || paging.seen.has(nextKey))) {
+            throw new Error("Diagram continuation did not advance");
+          }
+          if (!append) paging.ids.clear();
+          page.items.forEach((item) => paging.ids.add(item.id));
+          if (next) paging.seen.add(nextKey);
+          paging.next = next;
+          paging.total = page.total;
+          setDiagrams((previous) => (append ? [...previous, ...newItems] : page.items));
+          setDiagramTotal(page.total);
+          setWorkspaceTotal(page.workspaceTotal);
+          setRecentDiagrams(page.recent);
+          setFolderCounts(page.folderCounts);
+          setHasMore(next !== null);
+          break;
         }
-      } catch (error) {
-        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
-        toast.error("Failed to load diagrams");
+      } catch {
+        if (isCurrent()) setListError(true);
       } finally {
-        isFetchingRef.current = false;
-        if (!options.silent) {
+        paging.busy = false;
+        if (isCurrent()) {
           setLoading(false);
+          setLoadingMore(false);
+          setFolderLoading(false);
+          setSearchLoading(false);
         }
       }
     },
-    [workspaceId, isDemo],
+    [listUrl, isDemo],
   );
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    if (!locationReady || searchTooLong || searchInput !== searchQuery) return;
+    const paging = {
+      url: listUrl,
+      controller: new AbortController(),
+      busy: false,
+      next: null,
+      seen: new Set<string>(),
+      ids: new Set<string>(),
+      total: 0,
+      restarted: false,
+    };
+    pagingRef.current = paging;
+    setDiagrams([]);
+    setHasMore(false);
+    void loadDiagramPage(false);
+    return () => paging.controller.abort();
+  }, [
+    locationReady,
+    searchTooLong,
+    searchInput,
+    searchQuery,
+    listUrl,
+    loadDiagramPage,
+    refreshIndex,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!locationReady) return;
+    const controller = new AbortController();
+    const lifetime = captureClientLifetime();
+    const foldersUrl = workspaceId
+      ? appUrl(`/api/folders?workspaceId=${encodeURIComponent(workspaceId)}`)
+      : appUrl("/api/folders");
+    const abort = () => controller.abort();
+    if (lifetime?.signal.aborted) abort();
+    else lifetime?.signal.addEventListener("abort", abort, { once: true });
+    const { signal } = controller;
+    void fetchAllPages<Folder>(
+      foldersUrl,
+      (body) => {
+        if (!Array.isArray(body)) throw new Error("Invalid folder list");
+        return body as Folder[];
+      },
+      signal,
+    )
+      .then((items) => {
+        if (signal.aborted || (lifetime && !isCurrentClientLifetime(lifetime))) return;
+        setFolders(items);
+        setFoldersLoaded(true);
+      })
+      .catch(() => {
+        if (!signal.aborted && (!lifetime || isCurrentClientLifetime(lifetime))) {
+          toast.error("Failed to load folders");
+        }
+      });
+    return () => {
+      lifetime?.signal.removeEventListener("abort", abort);
+      controller.abort();
+    };
+  }, [locationReady, workspaceId, isDemo, refreshIndex]);
 
   // Refresh the file list when the Dashboard tab becomes visible again after being backgrounded.
   // This keeps the dashboard synchronized when the user creates or edits diagrams in other tabs.
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        fetchData({ silent: true });
+        fetchData();
       }
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -371,7 +543,7 @@ export default function Dashboard({
 
   // Listen for cross-tab refresh notifications (e.g., an editor tab created a new diagram).
   useEffect(() => {
-    return onDashboardRefresh(() => fetchData({ silent: true }));
+    return onDashboardRefresh(() => fetchData());
   }, [fetchData]);
 
   // Hydrate the dashboard's place from the URL (`?folder=`, `?view=`, `?sort=`, `?q=`) on mount so
@@ -381,7 +553,9 @@ export default function Dashboard({
   // exists, the existing validation effect falls back to root and the URL is cleared by the sync
   // effect below. An explicit URL view is the whole page context, so it wins over the saved folder.
   useEffect(() => {
-    if (!hydrated || hasFolderSelection) return;
+    if (!hydrated) return;
+    setLocationReady(true);
+    if (hasFolderSelection) return;
     if (!didHydrateFolderRef.current) {
       didHydrateFolderRef.current = true;
       const params = new URLSearchParams(window.location.search);
@@ -479,7 +653,7 @@ export default function Dashboard({
       if (!res.ok) throw new Error("Failed to create");
       const newDoc = await res.json();
       if (!isCurrentClientLifetime(lifetime)) return;
-      setDiagrams((prev) => [newDoc, ...prev]);
+      void fetchData();
       // Notify other open Dashboard tabs that a new file exists so they can refresh.
       broadcastDashboardRefresh();
       window.open(appUrl(`/editor/${newDoc.id}`), "_blank", "noopener,noreferrer");
@@ -510,7 +684,8 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete");
-      setDiagrams(diagrams.filter((d) => d.id !== deleteId));
+      void fetchData();
+      broadcastDashboardRefresh();
       toast.success("Diagram deleted");
     } catch (error) {
       if (!isCurrentClientLifetime(lifetime)) return;
@@ -547,11 +722,8 @@ export default function Dashboard({
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to rename");
 
-      setDiagrams(
-        diagrams.map((d) =>
-          d.id === renameId ? { ...d, name: renameName, updatedAt: new Date().toISOString() } : d,
-        ),
-      );
+      void fetchData();
+      broadcastDashboardRefresh();
       toast.success("Diagram renamed");
     } catch (error) {
       if (!isCurrentClientLifetime(lifetime)) return;
@@ -662,8 +834,8 @@ export default function Dashboard({
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete folder");
       // Folder delete reparents contents to the deleted folder's parent — refetch to resync.
-      await fetchData();
-      if (!isCurrentClientLifetime(lifetime)) return;
+      fetchData();
+      broadcastDashboardRefresh();
       toast.success("Folder deleted");
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
@@ -720,7 +892,8 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to move diagram");
-      setDiagrams((prev) => prev.map((d) => (d.id === id ? { ...d, folderId } : d)));
+      void fetchData();
+      broadcastDashboardRefresh();
       const dest = folderId
         ? (folders.find((f) => f.id === folderId)?.name ?? "folder")
         : "Workspace";
@@ -760,7 +933,8 @@ export default function Dashboard({
       if (!createRes.ok) throw new Error("Failed to duplicate diagram");
       const newDiagram = await createRes.json();
       if (!isCurrentClientLifetime(lifetime)) return;
-      setDiagrams((prev) => [newDiagram, ...prev]);
+      void fetchData();
+      broadcastDashboardRefresh();
       setHighlightedId(newDiagram.id);
       if (highlightTimer.current) clearTimeout(highlightTimer.current);
       highlightTimer.current = setTimeout(() => setHighlightedId(null), 1500);
@@ -780,11 +954,8 @@ export default function Dashboard({
       toast.info("Demo mode — this is read only, changes won't be saved");
       return;
     }
-    const starredAt = starred ? new Date().toISOString() : null;
-    const previous = diagrams;
     const lifetime = captureClientLifetime();
     if (!lifetime) return;
-    setDiagrams((prev) => prev.map((d) => (d.id === id ? { ...d, starred, starredAt } : d)));
     try {
       const res = await apiFetch(
         appUrl(`/api/diagrams/${id}`),
@@ -797,12 +968,10 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to update star");
-      const updated = await res.json();
-      if (!isCurrentClientLifetime(lifetime)) return;
-      setDiagrams((prev) => prev.map((d) => (d.id === id ? updated : d)));
+      void fetchData();
+      broadcastDashboardRefresh();
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
-      setDiagrams(previous);
       toast.error("Failed to update diagram star");
     }
   };
@@ -846,7 +1015,10 @@ export default function Dashboard({
   // Open the move-confirmation dialog (non-demo only). Captures the target names so the dialog
   // can display them before the user confirms.
   const requestMoveDiagram = (id: string, folderId: string | null) => {
-    const diagramName = diagrams.find((d) => d.id === id)?.name ?? "diagram";
+    const diagramName =
+      diagrams.find((d) => d.id === id)?.name ??
+      recentDiagrams.find((d) => d.id === id)?.name ??
+      "diagram";
     const targetName = folderId
       ? (folders.find((f) => f.id === folderId)?.name ?? "folder")
       : "Workspace";
@@ -876,12 +1048,16 @@ export default function Dashboard({
 
   const isSearching = searchQuery.trim().length > 0;
 
-  // Filtering is entirely local, so apply it synchronously. This avoids an artificial
-  // 450ms delay without turning every keystroke into a network request.
+  // Debounce server search, but keep navigation/clear actions immediate via resetSearch.
   useEffect(() => {
-    setSearchQuery(searchInput);
-    setSearchLoading(false);
-  }, [searchInput]);
+    if (searchInput === searchQuery) {
+      setSearchLoading(false);
+      return;
+    }
+    setSearchLoading(true);
+    const timer = setTimeout(() => setSearchQuery(searchInput), 300);
+    return () => clearTimeout(timer);
+  }, [searchInput, searchQuery]);
 
   // Apply (or clear) the search field and its debounced value together. Used by folder navigation
   // and the "clear" affordances so they reset both the input and the applied filter atomically.
@@ -940,11 +1116,11 @@ export default function Dashboard({
   // so it never fires while folders are still being fetched — otherwise a folder hydrated from the
   // URL (`?folder=`) on a fresh load would be wiped before its folder list arrives.
   useEffect(() => {
-    if (!loading && currentFolderId && !folders.some((f) => f.id === currentFolderId)) {
+    if (foldersLoaded && currentFolderId && !folders.some((f) => f.id === currentFolderId)) {
       setCurrentFolderId(null);
       if (hasFolderSelection) setUserPref("currentFolderId", null);
     }
-  }, [folders, currentFolderId, loading, hasFolderSelection, setUserPref]);
+  }, [folders, currentFolderId, foldersLoaded, hasFolderSelection, setUserPref]);
 
   // Flattened move-target list (Workspace root + every folder, depth-indented).
   const moveTargets = useMemo(() => {
@@ -965,18 +1141,10 @@ export default function Dashboard({
 
   const childCountOf = (folderId: string) => {
     const subFolders = folders.filter((f) => f.parentId === folderId).length;
-    const docs = diagrams.filter((d) => (d.folderId ?? null) === folderId).length;
-    return subFolders + docs;
+    return subFolders + (Object.hasOwn(folderCounts, folderId) ? folderCounts[folderId] : 0);
   };
 
-  // Recently-edited diagrams for the sidebar "Recent" section (most recent first).
-  const recentDiagrams = useMemo(() => {
-    return [...diagrams]
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-      .slice(0, 5);
-  }, [diagrams]);
-
-  // Folder and quick-view contents are already in client state, so switch immediately.
+  // Navigation starts a fresh server-selected page; never filter a partial local collection.
   const navigateToFolder = (id: string | null) => {
     setHasFolderSelection(true);
     setUserPref("currentFolderId", id);
@@ -1017,75 +1185,28 @@ export default function Dashboard({
     return list.sort((a, b) => a.name.localeCompare(b.name));
   }, [folders, currentFolderId, isSearching, searchQuery, quickView]);
 
-  const filteredDiagrams = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const inScope =
-      quickView === "starred"
-        ? diagrams.filter((d) => d.starred)
-        : quickView === "recent"
-          ? [...diagrams]
-              .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-              .slice(0, 20)
-          : quickView === "all"
-            ? diagrams
-            : // The workspace behaves like a file-explorer root: it shows the folders plus only the
-              // diagrams that live directly at this level (unfiled at root, or owned by the current
-              // folder). Diagrams moved into a folder leave the root view and surface inside that folder.
-              diagrams.filter((d) => (d.folderId ?? null) === currentFolderId);
-    const sorted = isSearching
-      ? inScope.filter((d) => d.name.toLowerCase().includes(q))
-      : [...inScope];
-    if (sortBy === "name") {
-      sorted.sort((a, b) => a.name.localeCompare(b.name));
-    } else if (sortBy === "created") {
-      sorted.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    } else {
-      sorted.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    }
-    return sorted;
-  }, [diagrams, searchQuery, isSearching, currentFolderId, sortBy, quickView]);
-
-  // Lazy-load: show 12 items at a time, reveal the next batch only after the skeleton placeholder
-  // has been visible long enough to register, so the swap doesn't flash while scrolling.
-  const LAZY_BATCH = 12;
-  const LOAD_MORE_DELAY = 500;
-  const [loadingMore, setLoadingMore] = useState(false);
-
   useEffect(() => {
-    setDisplayCount(12);
-    setLoadingMore(false);
-  }, [currentFolderId, searchQuery, sortBy, quickView]);
-
-  const displayedDiagrams = useMemo(() => {
-    return filteredDiagrams.slice(0, displayCount);
-  }, [filteredDiagrams, displayCount]);
-
-  useEffect(() => {
-    if (!loadingMore) return;
-    const timer = setTimeout(() => {
-      setDisplayCount((prev) => Math.min(prev + LAZY_BATCH, filteredDiagrams.length));
-      setLoadingMore(false);
-    }, LOAD_MORE_DELAY);
-    return () => clearTimeout(timer);
-  }, [loadingMore, filteredDiagrams.length]);
-
-  useEffect(() => {
-    if (loading || folderLoading || searchLoading) return;
+    if (loading || folderLoading || searchLoading || loadingMore || listError || !hasMore) return;
     const sentinel = sentinelRef.current;
     if (!sentinel) return;
-
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && !loadingMore && displayCount < filteredDiagrams.length) {
-          setLoadingMore(true);
-        }
+        if (entries[0].isIntersecting) void loadDiagramPage(true);
       },
       { threshold: 0.1 },
     );
-
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [displayCount, filteredDiagrams.length, loadingMore, loading, folderLoading, searchLoading]);
+  }, [
+    hasMore,
+    diagrams.length,
+    loadingMore,
+    loading,
+    folderLoading,
+    searchLoading,
+    listError,
+    loadDiagramPage,
+  ]);
 
   const headerTitle =
     quickView === "all"
@@ -1119,8 +1240,19 @@ export default function Dashboard({
             : workspacesEnabled
               ? "Search workspace"
               : "Search files";
-  const searchResultCount = visibleFolders.length + filteredDiagrams.length;
+  const searchResultCount = visibleFolders.length + diagramTotal;
   const searchResultLabel = `${searchResultCount} result${searchResultCount === 1 ? "" : "s"}`;
+  const loadError = (
+    <div role="alert" className="flex flex-col items-center gap-3 py-6">
+      <p className="text-sm text-muted-foreground">Could not load diagrams. Please try again.</p>
+      <Button
+        variant="outline"
+        onClick={() => void loadDiagramPage(Boolean(pagingRef.current?.next))}
+      >
+        Retry loading diagrams
+      </Button>
+    </div>
+  );
 
   return (
     <div className="dashboard min-h-screen bg-background text-foreground flex flex-col font-sans">
@@ -1544,6 +1676,8 @@ export default function Dashboard({
                         onChange={(e) => setSearchInput(e.target.value)}
                         placeholder={searchPlaceholder}
                         aria-label="Search dashboard"
+                        aria-invalid={searchTooLong}
+                        aria-describedby={searchTooLong ? "dashboard-search-error" : undefined}
                         className="h-10 rounded-lg pl-10 pr-10 text-sm shadow-sm bg-background"
                       />
                       {searchLoading ? (
@@ -1645,22 +1779,28 @@ export default function Dashboard({
               </div>
             </div>
 
-            {loading || folderLoading || searchLoading ? (
+            {searchTooLong ? (
+              <p id="dashboard-search-error" role="alert" className="py-6 text-sm text-destructive">
+                Search must be {MAX_SEARCH_LENGTH} characters or fewer.
+              </p>
+            ) : loading || folderLoading || searchLoading ? (
               <DiagramSkeletonGrid count={6} />
-            ) : filteredDiagrams.length === 0 && visibleFolders.length === 0 ? (
+            ) : listError && diagrams.length === 0 ? (
+              loadError
+            ) : diagramTotal === 0 && visibleFolders.length === 0 ? (
               <div className="flex min-h-56 flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-muted/10 px-6 py-6">
                 <div className="bg-[#5B2FD0]/10 p-3.5 rounded-xl mb-3 dark:bg-[#5B2FD0]/20">
                   <LayoutTemplate className="w-8 h-8 text-[#5B2FD0] dark:text-purple-200" />
                 </div>
                 <h3 className="text-lg font-semibold text-foreground">
-                  {diagrams.length === 0
+                  {workspaceTotal === 0
                     ? "No diagrams yet"
                     : isSearching
                       ? `No results found for "${searchQuery}"`
                       : "No diagrams found"}
                 </h3>
                 <p className="text-muted-foreground text-sm mb-4 max-w-xs text-center">
-                  {diagrams.length === 0
+                  {workspaceTotal === 0
                     ? "Get started by creating your first diagram. Choose a template above or create from scratch."
                     : isSearching
                       ? "Try a different name, diagram type, or folder."
@@ -1689,7 +1829,7 @@ export default function Dashboard({
                       Create Diagram
                     </Button>
                   )}
-                  {diagrams.length > 0 && (
+                  {isSearching && (
                     <Button
                       variant="outline"
                       onClick={resetSearch}
@@ -1737,13 +1877,12 @@ export default function Dashboard({
                 )}
 
                 {/** Diagrams section header (only shown when folders are also visible) */}
-                {filteredDiagrams.length > 0 && visibleFolders.length > 0 && (
+                {diagramTotal > 0 && visibleFolders.length > 0 && (
                   <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground mb-3">
-                    Diagrams{" "}
-                    <span className="text-muted-foreground/60">({filteredDiagrams.length})</span>
+                    Diagrams <span className="text-muted-foreground/60">({diagramTotal})</span>
                   </h2>
                 )}
-                {filteredDiagrams.length > 0 && (
+                {diagramTotal > 0 && (
                   <div
                     className={
                       viewMode === "list"
@@ -1751,7 +1890,7 @@ export default function Dashboard({
                         : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
                     }
                   >
-                    {displayedDiagrams.map((diagram) => (
+                    {diagrams.map((diagram) => (
                       <DiagramCard
                         key={diagram.id}
                         diagram={diagram}
@@ -1776,9 +1915,11 @@ export default function Dashboard({
                     ))}
                   </div>
                 )}
-                {displayCount < filteredDiagrams.length && (
+                {hasMore && (
                   <div ref={sentinelRef} className="py-8" data-testid="dashboard-load-more">
-                    {loadingMore ? (
+                    {listError ? (
+                      loadError
+                    ) : loadingMore ? (
                       viewMode === "list" ? (
                         <div
                           className="flex flex-col gap-2"

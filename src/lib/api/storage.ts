@@ -1,10 +1,7 @@
 // Public storage façade.
 //
-// This is the ONLY storage module the rest of the app imports (`@/lib/api/storage`). It re-exports
-// the domain types and exposes the persistence functions, delegating each to the currently-active
-// `StorageAdapter`. Swapping backends (file system → MongoDB) is a ONE-LINE change here: replace
-// `createFileSystemStorageAdapter()` with the new adapter factory. Every API route and the frontend
-// keep their identical imports — they never reference a concrete backend.
+// This façade re-exports the domain types and exposes persistence functions, delegating to the
+// active `StorageAdapter`.
 //
 // Mutations go through `withStoreMutation`: one cross-process, store-wide critical section that
 // contains fresh admission, fresh reference reads, the mutation and its durable publication. The
@@ -41,8 +38,6 @@ export {
 export type { VisibilityScope } from "@/lib/auth/visibility";
 
 // ── Active backend ────────────────────────────────────────────────────────────
-// To migrate to MongoDB: implement `createMongoStorageAdapter()` (same StorageAdapter interface)
-// and swap the line below. Nothing else in the codebase changes.
 const adapter: StorageAdapter = createFileSystemStorageAdapter();
 
 // ── Reads (unlocked today; #255 owns the audited read/journal boundary) ────────

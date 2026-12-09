@@ -117,10 +117,8 @@ export async function ensureDefaultWorkspace(
       throw new Error("Membership references a missing workspace");
     }
 
-    // Invite-only while the deployment has a single workspace (multi-workspace
-    // support will replace this gate with explicit create/join). Creating one here
-    // would make every OIDC account an admin of its own workspace, with
-    // system-wide visibility.
+    // An existing workspace requires an invite. Creating another here would make every OIDC
+    // account an admin of its own workspace, with system-wide visibility.
     const workspaces = await getWorkspacesCollection();
     if (await workspaces.findOne({})) {
       throw new Error("Workspace already exists; an invite is required");

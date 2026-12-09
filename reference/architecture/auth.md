@@ -52,6 +52,20 @@ Disabling workspace mode is an env change (`WORKSPACES_ENABLED=false` or clearin
 3. Restart LiveMaid so Auth.js picks up the OIDC provider config.
 4. Sign in via `/login`. Only the first account (when no workspace exists yet) gets a default workspace and an admin membership. Every later account must be invited first; an uninvited sign-in is denied with `AccessDenied` on the login page.
 
+Sign-in opens the identity provider in a separate window without an opener. That window first shows
+the public `/auth-popup/preparing` placeholder (no data, no session) until the provider URL is ready,
+so it is never a blank page. After the protected `/auth-popup/complete` page signals completion, the
+original tab revalidates the session through
+`/api/client-owner` before continuing to the requested app path. The signal is only a hint, not
+authority. If popups or the required browser storage and messaging are unavailable, sign-in continues
+in the original tab. A denied sign-in reports an error in the original tab. Closing the verification
+window reports a cancellation there and keeps the attempt reserved: reload the page to start over. An
+identity provider can isolate its window with COOP, which makes a live provider window look closed, so
+a cancellation notice can be wrong for such a provider; a real completion still wins and finishes the
+sign-in. Closing or reloading does not cancel an in-flight provider callback or undo an existing
+session. Before retrying, ensure the previous sign-in has finished or failed; overlapping callbacks can
+otherwise replace the active session.
+
 ## Environment variables
 
 ```bash
@@ -155,22 +169,11 @@ Every diagram and folder carries the user id that created it (`createdBy`, stamp
 - **Writes:** create pins `workspaceId` and `createdBy` from the server scope; updates preserve the stored `workspaceId`/`createdBy`; edits and mode changes never transfer ownership.
 - **Login:** creates or resolves the user/workspace membership only. It does not scan or mutate diagram/folder files.
 
-Comment endpoints use the same workspace+creator rule today. **Planned:** once diagram sharing exists, commenting widens to member = own **or shared with them**, admin = own **or shared with them** **or** creator-less; viewing/editing/deleting stays own/creator-less unless changed deliberately. The seam is the comment block in `src/app/api/diagrams/[id]/comments/route.ts`.
+Comment endpoints use the same workspace+creator rule.
 
-The pure predicate lives in `src/lib/auth/visibility.ts` (`canAccessResource`, `filterVisibleResources`); `src/lib/auth/routeAuth.ts` builds the scope from the session + current Mongo membership and owns the 404 assertions. Listing and reading never query MongoDB for ownership, so `/api/diagrams` and `/api/folders` cost the same whether there are ten records or ten thousand.
+The pure predicate lives in `src/lib/auth/visibility.ts` (`canAccessResource`, `filterVisibleResources`); `src/lib/auth/routeAuth.ts` builds the scope from the session + current Mongo membership and owns the 404 assertions. List routes filter file-backed records using this predicate, so their scan cost increases with the size of the store.
 
-Equivalent predicate for a future Mongo adapter (keep the semantics identical):
-
-```js
-// role comes from the current membership, never the token
-{ workspaceId: session.user.workspaceId,
-  $or: [
-    { createdBy: session.user.id },
-    ...(role === "admin" ? [{ createdBy: { $in: [null] } }] : []),
-  ] }
-```
-
-In the file-system adapter the same rule runs in memory over `normalizeDiagramDocument()`/`normalizeFolder()` output; a record with `workspaceId: undefined` never matches the selected workspace.
+In the file-system adapter the rule runs in memory over `normalizeDiagramDocument()`/`normalizeFolder()` output; a record with `workspaceId: undefined` never matches the selected workspace.
 
 Promoting a member to admin widens what they see to creator-less data **already inside the selected workspace**; no migration step rewrites records.
 
@@ -302,18 +305,9 @@ admission behavior.
 - `src/app/api/workspace/[id]/members/route.ts` — member list + invite.
 - `src/app/api/workspace/[id]/members/[memberId]/route.ts` — role change + removal.
 
-## Multi-workspace readiness (planned)
-
-The data model already supports several workspaces per user (`memberships` is one row per
-`(userId, workspaceId)` with a unique index; diagrams/folders carry `workspaceId` + `createdBy`).
-Only the session and bootstrap flow assume one workspace. The target staff-portal design, the
-current→future gap matrix, the switching mechanism and the phased plan live in
-[`multi-workspace.md`](./multi-workspace.md) — read that before changing the JWT shape, invites or
-workspace provisioning.
-
 ## Current limitations
 
-- Single-workspace MVP: the JWT carries one `workspaceId` and one `role`. True multi-workspace switching is a future change.
+- The JWT carries one `workspaceId` and one `role`; there is no workspace switcher.
 - Invite-only: a second account can never bootstrap its own workspace. Upgrading from a build that auto-provisioned one workspace per account leaves those workspaces and admin memberships in place; delete them to apply invite-only to the existing accounts.
 - Every admin can access genuinely creator-less data **inside their own workspace**; workspace-less legacy and other workspaces stay unreachable, and login/mode changes never transfer ownership.
 - `removeMember` hard-deletes the membership doc because `DbMembership.status` is typed as `"active" | "pending"`. Audit logs retain the history.

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { stubDashboardDiagrams } from "./dashboard-diagrams-stub";
 
 const now = "2026-07-08T12:00:00.000Z";
 
@@ -52,17 +53,7 @@ interface MockState {
 }
 
 async function mockDashboardData(page: Page, state: MockState) {
-  await page.route("**/api/diagrams", async (route) => {
-    if (route.request().method() !== "GET") {
-      await route.continue();
-      return;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ items: diagrams, total: diagrams.length }),
-    });
-  });
+  await stubDashboardDiagrams(page, () => diagrams);
 
   await page.route("**/api/folders", async (route) => {
     if (route.request().method() !== "GET") {
@@ -90,7 +81,7 @@ async function triggerVisibilityRefetch(page: Page) {
 }
 
 test.describe("dashboard folder load failures", () => {
-  test("shows a folder load error toast and still renders diagrams", async ({ page }) => {
+  test("shows a folder load error toast and still renders diagrams", async ({ page }, testInfo) => {
     const state: MockState = { foldersFail: true, folderRequests: 0 };
     await mockDashboardData(page, state);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -104,10 +95,10 @@ test.describe("dashboard folder load failures", () => {
       page.locator("[data-sonner-toast]").filter({ hasText: "Failed to load diagrams" }),
     ).toHaveCount(0);
 
-    await page.screenshot({ path: "tmp/e2e/shots/137/folder-error-toast.png" });
+    await page.screenshot({ path: testInfo.outputPath("folder-error-toast.png") });
   });
 
-  test("keeps the open folder and URL when a folder refetch fails", async ({ page }) => {
+  test("keeps the open folder and URL when a folder refetch fails", async ({ page }, testInfo) => {
     const state: MockState = { foldersFail: false, folderRequests: 0 };
     await mockDashboardData(page, state);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -131,6 +122,6 @@ test.describe("dashboard folder load failures", () => {
     expect(new URL(page.url()).searchParams.get("folder")).toBe("folder-design");
     await expect(page.getByText("Beta Map", { exact: true }).first()).toBeVisible();
 
-    await page.screenshot({ path: "tmp/e2e/shots/137/folder-retained-after-error.png" });
+    await page.screenshot({ path: testInfo.outputPath("folder-retained-after-error.png") });
   });
 });

@@ -1,11 +1,7 @@
 // Storage domain types + the StorageAdapter contract.
 //
-// This module defines the persistence-layer SHAPE (documents) and the INTERFACE every storage
-// backend must implement. The current backend is the local file system (`storageFsAdapter.ts`); a
-// future MongoDB backend simply implements this same `StorageAdapter` interface and gets swapped in
-// at the single instantiation point in `storage.ts`. No API route or frontend code references a
-// concrete backend — they only use the façade in `storage.ts` — so migrating backends is a
-// localized change.
+// This module defines the persistence-layer documents and the `StorageAdapter` interface. The
+// current backend is the local file system (`storageFsAdapter.ts`).
 
 import { buildSequenceMessageAnchor } from "@/lib/diagrams/sequence/commentAnchor";
 import type { VisibilityScope } from "@/lib/auth/visibility";
@@ -135,8 +131,7 @@ const SEQUENCE_KEYWORDS = [
   "details",
 ];
 
-// Coerce an arbitrary parsed record into a fully-formed DiagramDocument with safe defaults. Backend-
-// agnostic so both the FS adapter and a future Mongo adapter hydrate documents identically.
+// Coerce an arbitrary parsed record into a fully-formed DiagramDocument with safe defaults.
 export function normalizeDiagramDocument(
   raw: Omit<Partial<DiagramDocument>, "createdBy"> & { createdBy?: unknown },
 ): DiagramDocument {
@@ -391,8 +386,7 @@ export interface StorageMutation {
   ): Promise<import("@/lib/security/rateLimitPolicy").RateDecision>;
 }
 
-// The persistence contract. Every storage backend (file system today, MongoDB later) implements
-// exactly these methods. Reads exclude soft-deleted records; writes are no-ops in demo mode; folder
+// The persistence contract. Reads exclude soft-deleted records; writes are no-ops in demo mode; folder
 // deletion reparents a root's authorized live direct children to its parent and soft-deletes the
 // root, rejecting the whole operation when any child or the destination is outside the caller's
 // scope. Every multi-record/reference-checked mutation runs inside one store-wide critical section.

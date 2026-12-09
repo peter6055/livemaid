@@ -247,6 +247,7 @@ describe("proxy path-variant admission", () => {
   it("still serves the exact public surface", async () => {
     for (const pathname of [
       "/login",
+      "/auth-popup/preparing",
       "/health",
       "/icon.svg",
       "/_next/image",

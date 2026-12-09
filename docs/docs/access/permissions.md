@@ -25,7 +25,7 @@ Roles live in the `memberships` collection, one row per user (or pending invite)
 ```ts
 if (resource.workspaceId !== scope.workspaceId) return false; // exact workspace first, always
 if (resource.createdBy === scope.userId) return true; // your own record — both roles
-return scope.role === "admin" && !resource.createdBy; // admin: creator-less records
+return scope.role === "admin" && resource.createdBy == null; // admin: genuinely creator-less records
 ```
 
 | Viewer                    | Standalone mode          | Workspace mode                                                                                         |
@@ -61,34 +61,23 @@ Standalone mode never filters and stamps neither `createdBy` nor `workspaceId`. 
 
 ## Endpoints
 
-"Own" means `createdBy` equals the caller's user id. "Creator-less" means the record has no `createdBy` (created in standalone mode or before accounts existed). "Shared" is not implemented yet.
+"Own" means `createdBy` equals the caller's user id. "Creator-less" means the record has no `createdBy` (created in standalone mode or before accounts existed).
 
-The admin rule is **own + creator-less + shared**: an admin is not a superuser, so they never see another member's records. A create is the exception to reading the rule as a precondition — a created record always belongs to whoever created it, so `creator-less` and `shared` are not creation modes.
+The admin rule is **own + creator-less** within the same workspace: an admin is not a superuser, so they never see another member's records. A created record always belongs to whoever created it.
 
-| Endpoint                                                   | Member                                         | Admin                                                           |
-| ---------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------- |
-| `GET /api/diagrams`                                        | own records                                    | own + creator-less records                                      |
-| `POST /api/diagrams`                                       | `createdBy` = caller, own workspace            | same — creates an **own** record; no creator-less/shared option |
-| `GET /api/diagrams/:id`                                    | own → `200`, otherwise `404`                   | own or creator-less → `200`, otherwise `404`                    |
-| `PUT /api/diagrams/:id`                                    | own → `200`, otherwise `404`                   | own or creator-less → `200`, otherwise `404`                    |
-| `DELETE /api/diagrams/:id`                                 | own → `204`, otherwise `404`                   | own or creator-less → `204`, otherwise `404`                    |
-| `GET/POST/PATCH /api/diagrams/:id/comments`                | own diagram, otherwise `404` (shared: planned) | own or creator-less diagram, otherwise `404`                    |
-| `GET /api/folders`                                         | own records                                    | own + creator-less records                                      |
-| `POST /api/folders`                                        | `createdBy` = caller, own workspace            | same — creates an **own** record; no creator-less/shared option |
-| `GET/PATCH/DELETE /api/folders/:id`                        | own → allowed, otherwise `404`                 | own or creator-less → allowed, otherwise `404`                  |
-| `GET /api/workspace/:id/members`                           | member of that workspace → `200`               | member of that workspace → `200`                                |
-| `POST/PATCH/DELETE /api/workspace/:id/members[/:memberId]` | `403`                                          | allowed                                                         |
-
-### Planned: diagram sharing
-
-Sharing is not implemented yet. When it ships, the comments endpoints will widen to:
-
-| Caller     | Allowed                                                          |
-| ---------- | ---------------------------------------------------------------- |
-| **Member** | own **or** a diagram shared with them                            |
-| **Admin**  | own **or** shared with them **or** creator-less (standalone-era) |
-
-Viewing, editing, and deleting a diagram keep the stricter own/creator-less rule unless that changes at the same time — sharing grants commenting, not full control.
+| Endpoint                                                   | Member                              | Admin                                          |
+| ---------------------------------------------------------- | ----------------------------------- | ---------------------------------------------- |
+| `GET /api/diagrams`                                        | own records                         | own + creator-less records                     |
+| `POST /api/diagrams`                                       | `createdBy` = caller, own workspace | same — creates an **own** record               |
+| `GET /api/diagrams/:id`                                    | own → `200`, otherwise `404`        | own or creator-less → `200`, otherwise `404`   |
+| `PUT /api/diagrams/:id`                                    | own → `200`, otherwise `404`        | own or creator-less → `200`, otherwise `404`   |
+| `DELETE /api/diagrams/:id`                                 | own → `204`, otherwise `404`        | own or creator-less → `204`, otherwise `404`   |
+| `GET/POST/PATCH /api/diagrams/:id/comments`                | own diagram, otherwise `404`        | own or creator-less diagram, otherwise `404`   |
+| `GET /api/folders`                                         | own records                         | own + creator-less records                     |
+| `POST /api/folders`                                        | `createdBy` = caller, own workspace | same — creates an **own** record               |
+| `GET/PATCH/DELETE /api/folders/:id`                        | own → allowed, otherwise `404`      | own or creator-less → allowed, otherwise `404` |
+| `GET /api/workspace/:id/members`                           | member of that workspace → `200`    | member of that workspace → `200`               |
+| `POST/PATCH/DELETE /api/workspace/:id/members[/:memberId]` | `403`                               | allowed                                        |
 
 **Addressing.** List endpoints accept `?workspaceId=` and fall back to the session's workspace; item endpoints always use the session's workspace, so a query string cannot probe another workspace. A caller with no workspace receives an empty list (`{"items":[],"total":0}` for diagrams, `[]` for folders) or `404` on an item.
 

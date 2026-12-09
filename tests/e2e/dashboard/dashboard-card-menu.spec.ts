@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { stubPreferences } from "./dashboard-preferences-stub";
+import { stubDashboardDiagrams } from "./dashboard-diagrams-stub";
 
 const now = "2026-08-28T12:00:00.000Z";
 
@@ -33,13 +34,9 @@ const folder = {
 async function mockDashboard(page: Page) {
   await stubPreferences(page);
   await page.route("**/api/diagrams", async (route) => {
-    if (route.request().method() !== "GET") return route.fulfill({ status: 200, body: "{}" });
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ items: [diagram], total: 1 }),
-    });
+    await route.fulfill({ status: 200, body: "{}" });
   });
+  await stubDashboardDiagrams(page, () => [diagram]);
   await page.route("**/api/folders", async (route) => {
     if (route.request().method() !== "GET") return route.fulfill({ status: 200, body: "{}" });
     await route.fulfill({

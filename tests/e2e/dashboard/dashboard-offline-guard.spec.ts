@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { stubPreferences } from "./dashboard-preferences-stub";
+import { stubDashboardDiagrams } from "./dashboard-diagrams-stub";
 
 const now = "2026-08-28T12:00:00.000Z";
 const OFFLINE_MESSAGE = "This action requires an internet connection.";
@@ -52,7 +53,7 @@ function newCounts(): MutationCounts {
 
 async function mockDashboardData(page: Page, counts: MutationCounts) {
   await stubPreferences(page);
-  const diagramsBody = JSON.stringify({ items: [diagram], total: 1 });
+  let currentDiagram = { ...diagram };
   const foldersBody = JSON.stringify([folder]);
   const fulfillOk = () => ({
     status: 200,
@@ -61,21 +62,17 @@ async function mockDashboardData(page: Page, counts: MutationCounts) {
   });
 
   await page.route("**/api/diagrams", async (route) => {
-    if (route.request().method() !== "GET") {
-      counts.diagramPost++;
-      await route.fulfill(fulfillOk());
-      return;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: diagramsBody,
-    });
+    counts.diagramPost++;
+    await route.fulfill(fulfillOk());
   });
+  await stubDashboardDiagrams(page, () => [currentDiagram]);
 
   await page.route("**/api/diagrams/*", async (route) => {
     const method = route.request().method();
-    if (method === "PUT") counts.diagramPut++;
+    if (method === "PUT") {
+      counts.diagramPut++;
+      currentDiagram = { ...currentDiagram, ...route.request().postDataJSON() };
+    }
     if (method === "DELETE") counts.diagramDelete++;
     await route.fulfill(fulfillOk());
   });

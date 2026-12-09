@@ -3,8 +3,7 @@
 // Implements `StorageAdapter` against the local file system: each diagram is a JSON file under
 // `data/<id>.json` and each folder under `data/folders/<id>.json` (a subdirectory so the flat
 // `*.json` diagram scan never mistakes a folder record for a diagram). In demo mode it reads from
-// `demo/` and all writes are no-ops. This is the only module that touches `fs`; swapping to another
-// backend (e.g. MongoDB) means writing a sibling adapter and changing one line in `storage.ts`.
+// `demo/` and all writes are no-ops.
 //
 // Every mutation runs inside `withFsStoreLock`. Publication is atomic and no-replace: a same-
 // directory temp file is fully written and fsynced, updates rename over the target, creations hard-
@@ -213,8 +212,7 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     return readRecords(FOLDERS_DIR, parseFolder);
   }
 
-  // One strict record read at a time, so a scan never materializes the whole store. Used by the
-  // bounded list route to collect small sort-key metadata before reloading only the selected page.
+  // Read only a small batch at a time; visit in directory order after all its reads settle.
   async function scanRecords<T>(
     dir: string,
     ensure: () => Promise<void>,
@@ -228,23 +226,30 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     } catch {
       throw unavailable();
     }
-    try {
-      for await (const entry of handle) {
-        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-        let content: string;
-        try {
-          content = await fs.readFile(path.join(dir, entry.name), "utf-8");
-        } catch {
-          throw unavailable();
-        }
+    const batch: string[] = [];
+    async function visitBatch(): Promise<void> {
+      const reads = await Promise.allSettled(
+        batch.map((file) => fs.readFile(path.join(dir, file), "utf-8")),
+      );
+      batch.length = 0;
+      for (const read of reads) {
+        if (read.status === "rejected") throw unavailable();
         let record: T;
         try {
-          record = parse(JSON.parse(content));
+          record = parse(JSON.parse(read.value));
         } catch {
           throw unavailable();
         }
         visitor(record);
       }
+    }
+    try {
+      for await (const entry of handle) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        batch.push(entry.name);
+        if (batch.length === 8) await visitBatch();
+      }
+      if (batch.length) await visitBatch();
     } catch (error) {
       if (error instanceof StorageMutationError) throw error;
       throw unavailable();
@@ -444,11 +449,20 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
 
   function makeHandle(context: StoreLockContext): {
     handle: StorageMutation;
-    invalidate: () => void;
+    invalidate: () => Promise<void>;
   } {
     let live = true;
+    const scans = new Set<Promise<void>>();
     const assertLive = () => {
       if (!live) throw new Error("Storage mutation handle used after its callback settled");
+    };
+    const trackScan = (scan: Promise<void>) => {
+      scans.add(scan);
+      void scan.then(
+        () => scans.delete(scan),
+        () => scans.delete(scan),
+      );
+      return scan;
     };
 
     const handle: StorageMutation = {
@@ -470,13 +484,13 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
         assertLive();
         return loadFolder(id);
       },
-      async scanDiagrams(visitor) {
+      scanDiagrams(visitor) {
         assertLive();
-        await scanRecords(DATA_DIR, ensureDataDir, parseDiagram, visitor);
+        return trackScan(scanRecords(DATA_DIR, ensureDataDir, parseDiagram, visitor));
       },
-      async scanFolders(visitor) {
+      scanFolders(visitor) {
         assertLive();
-        await scanRecords(FOLDERS_DIR, ensureFoldersDir, parseFolder, visitor);
+        return trackScan(scanRecords(FOLDERS_DIR, ensureFoldersDir, parseFolder, visitor));
       },
       async createDiagram(document, audit) {
         assertLive();
@@ -734,7 +748,13 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
       },
     }) as StorageMutation;
 
-    return { handle: proxied, invalidate: () => (live = false) };
+    return {
+      handle: proxied,
+      async invalidate() {
+        live = false;
+        await Promise.allSettled(scans);
+      },
+    };
   }
 
   async function withStoreMutation<T>(
@@ -746,7 +766,7 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
         try {
           return await operation(handle);
         } finally {
-          invalidate();
+          await invalidate();
         }
       });
     } catch (error) {
@@ -783,7 +803,7 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
         try {
           return await operation(handle);
         } finally {
-          invalidate();
+          await invalidate();
         }
       },
     };

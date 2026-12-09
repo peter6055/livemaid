@@ -386,15 +386,13 @@ export function DiagramCard({
               ) : svgContent ? (
                 <StableSvgHtml
                   html={svgContent}
-                  className="w-full h-full object-contain flex items-center justify-center opacity-70 pointer-events-none transform scale-50 text-zinc-900"
+                  className="w-full h-full p-2 flex items-center justify-center opacity-70 pointer-events-none text-zinc-900 [&>svg]:w-full [&>svg]:h-full [&>svg]:max-w-full [&>svg]:max-h-full"
                 />
               ) : (
                 <div className="flex flex-col items-center gap-1 px-4 text-center">
                   <span className="text-zinc-500 text-xs font-medium">Preview unavailable</span>
                   <span className="max-w-[12rem] text-[11px] leading-4 text-zinc-400">
-                    {previewError
-                      ? "Mermaid syntax could not be rendered."
-                      : "Preview is not available."}
+                    {previewError ?? "Preview is not available."}
                   </span>
                 </div>
               )}

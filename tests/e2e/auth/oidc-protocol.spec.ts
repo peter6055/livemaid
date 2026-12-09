@@ -100,6 +100,10 @@ async function seedCsrf(context: BrowserContext): Promise<void> {
 }
 
 async function openLogin(page: Page): Promise<void> {
+  // Keep protocol/callback coverage on the real same-tab fallback, not the popup flow.
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
   // Seed the CSRF cookie before the login page's parallel session requests. On a
   // cold context Auth.js can rotate it between getCsrfToken() and the signIn POST,
   // which makes the real client fail intermittently with MissingCSRF.

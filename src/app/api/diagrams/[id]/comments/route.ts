@@ -44,9 +44,8 @@ import { assertActorRateLimit } from "@/lib/security/rateLimitRequest";
 const MAX_COMMENT_LENGTH = 4000;
 const MAX_ANCHOR_COORDINATE = 1_000_000;
 
-// Comments are gated by diagram ownership today. When diagram sharing ships, this is the seam:
-// member → own or shared with them, admin → own or shared or creator-less (records with no
-// `createdBy`, i.e. created in standalone mode).
+// Comment access follows diagram visibility: members can access their own diagrams, and admins
+// can also access creator-less diagrams in their workspace.
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -90,9 +90,13 @@ export function ClientIdentityProvider({
     setSnapshot(getClientIdentitySnapshot());
     const unsubscribe = subscribeClientIdentity(() => setSnapshot(getClientIdentitySnapshot()));
     let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== "undefined") {
-      channel = new BroadcastChannel(HINT_KEY);
-      channel.onmessage = () => handleClientIdentityHint();
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(HINT_KEY);
+        channel.onmessage = () => handleClientIdentityHint();
+      }
+    } catch {
+      channel = null;
     }
     const onStorage = (event: StorageEvent) => {
       if (event.key === HINT_KEY && event.newValue) handleClientIdentityHint();

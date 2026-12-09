@@ -119,6 +119,10 @@ async function seedCsrf(context: BrowserContext): Promise<void> {
 }
 
 async function openLogin(page: Page): Promise<void> {
+  // Keep invitation/callback coverage on the real same-tab fallback, not the popup flow.
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
   await seedCsrf(page.context());
   await page.goto(`${APP}/login?e2e=${randomUUID()}`);
   await expect(page.getByRole("button", { name: LOGIN_BUTTON })).toBeVisible();

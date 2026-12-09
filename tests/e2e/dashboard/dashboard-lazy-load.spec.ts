@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { stubPreferences } from "./dashboard-preferences-stub";
+import { stubDashboardDiagrams } from "./dashboard-diagrams-stub";
 
 const now = "2026-07-08T12:00:00.000Z";
 const CODE = "flowchart TD\n  A[Start] --> B[End]";
@@ -23,17 +24,7 @@ const diagrams = Array.from({ length: 20 }, (_, i) => ({
 
 async function mockDashboardData(page: Page) {
   await stubPreferences(page);
-  await page.route("**/api/diagrams", async (route) => {
-    if (route.request().method() !== "GET") {
-      await route.continue();
-      return;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ items: diagrams, total: diagrams.length }),
-    });
-  });
+  await stubDashboardDiagrams(page, () => diagrams);
 
   await page.route("**/api/folders", async (route) => {
     if (route.request().method() !== "GET") {
@@ -77,16 +68,30 @@ test.describe("dashboard scroll loading", () => {
   });
 
   test("shows a skeleton while the next batch loads, then reveals the cards", async ({ page }) => {
+    let releasePage!: () => void;
+    const nextPage = new Promise<void>((resolve) => {
+      releasePage = resolve;
+    });
+    await page.route(/\/api\/diagrams\?.*/, async (route) => {
+      if (new URL(route.request().url()).searchParams.get("offset") === "12") await nextPage;
+      await route.fallback();
+    });
+    const requestedPage = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname.endsWith("/api/diagrams") && url.searchParams.get("offset") === "12";
+    });
     await page.goto("/");
 
-    // First batch only.
     await expect(page.locator("[data-diagram-id]")).toHaveCount(12);
     await expect(page.locator("[data-diagram-id='diagram-12']")).toHaveCount(0);
-
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-
-    // The skeleton placeholder is shown before the next batch appears.
-    await expect(page.getByTestId("dashboard-load-more-skeleton")).toBeVisible();
+    try {
+      const request = await requestedPage;
+      expect(new URL(request.url()).searchParams.get("limit")).toBe("12");
+      await expect(page.getByTestId("dashboard-load-more-skeleton")).toBeVisible();
+    } finally {
+      releasePage();
+    }
     await expect(page.locator("[data-diagram-id]")).toHaveCount(20, { timeout: 10_000 });
     await expect(page.getByTestId("dashboard-load-more-skeleton")).toHaveCount(0);
   });

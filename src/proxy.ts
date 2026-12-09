@@ -48,6 +48,8 @@ const RENDERER_ASSET = "/renderer/mermaid.html";
 // routes are protected like their canonical form.
 const PUBLIC_EXACT = new Set([
   "/login",
+  // Static sign-in placeholder shown in the verification window before a session exists.
+  "/auth-popup/preparing",
   "/health",
   "/icon.svg",
   "/_next/image",

@@ -4,7 +4,7 @@ import { defineConfig } from "@playwright/test";
 // disposable next dev server), one worker so the shared database is deterministic.
 export default defineConfig({
   testDir: "./tests/e2e/auth",
-  testMatch: ["oidc-protocol.spec.ts", "oidc-invite-acceptance.spec.ts"],
+  testMatch: ["oidc-protocol.spec.ts", "oidc-invite-acceptance.spec.ts", "oidc-popup.spec.ts"],
   timeout: 180_000,
   fullyParallel: false,
   retries: 0,

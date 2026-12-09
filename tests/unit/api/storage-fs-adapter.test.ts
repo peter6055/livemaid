@@ -639,7 +639,7 @@ describe("file-system storage adapter", () => {
     }
   });
 
-  it("scans diagrams and folders one bounded record at a time", async () => {
+  it("scans diagrams and folders in bounded batches", async () => {
     // A dedicated store: the shared fixture directory deliberately accumulates corrupt records
     // from other cases, which a scan (like every read) must refuse as unavailable.
     const scanDir = await fs.mkdtemp(path.join(os.tmpdir(), "livemaid-scan-"));

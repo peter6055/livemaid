@@ -29,7 +29,6 @@ const INDEXES: IndexSpec[] = [
   ["memberships", { userId: 1, workspaceId: 1, status: 1 }],
   // One active membership per (user, workspace). Pending invites have userId: null and are
   // deliberately outside the partial filter, so several invites can coexist in a workspace.
-  // This is the constraint multi-workspace switching/provisioning relies on.
   [
     "memberships",
     { userId: 1, workspaceId: 1 },
