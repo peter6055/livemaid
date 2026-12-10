@@ -86,40 +86,7 @@ async function mockDashboardData(page: Page, getDiagrams: () => typeof initialDi
   });
 }
 
-async function triggerVisibilityRefresh(page: Page) {
-  await page.evaluate(() => {
-    // Override visibilityState so the handler treats the event as becoming visible.
-    Object.defineProperty(document, "visibilityState", {
-      value: "visible",
-      writable: true,
-      configurable: true,
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
-}
-
 test.describe("dashboard cross-tab sync", () => {
-  test("refreshes the file list when the tab becomes visible again", async ({ page }) => {
-    let diagrams = initialDiagrams;
-    await mockDashboardData(page, () => diagrams);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/");
-
-    await expect(page.getByRole("heading", { name: "Your Diagrams" })).toBeVisible();
-    await expect(page.locator("[data-slot='card-title']", { hasText: "Alpha Flow" })).toBeVisible();
-    await expect(page.locator("[data-slot='card-title']", { hasText: "Beta Map" })).toBeVisible();
-    await expect(page.locator("[data-slot='card-title']", { hasText: "Gamma Spec" })).toBeVisible();
-    await expect(page.locator("[data-slot='card-title']", { hasText: "Delta Flow" })).toHaveCount(
-      0,
-    );
-
-    // Simulate a new diagram being created in another tab/window.
-    diagrams = updatedDiagrams;
-    await triggerVisibilityRefresh(page);
-
-    await expect(page.locator("[data-slot='card-title']", { hasText: "Delta Flow" })).toBeVisible();
-  });
-
   test("refreshes the file list when another tab broadcasts a refresh", async ({ context }) => {
     let diagrams = initialDiagrams;
 

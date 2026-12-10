@@ -73,13 +73,6 @@ async function mockDashboardData(page: Page, state: MockState) {
   });
 }
 
-// The dashboard refetches silently when the tab becomes visible again.
-async function triggerVisibilityRefetch(page: Page) {
-  await page.evaluate(() => {
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
-}
-
 test.describe("dashboard folder load failures", () => {
   test("shows a folder load error toast and still renders diagrams", async ({ page }, testInfo) => {
     const state: MockState = { foldersFail: true, folderRequests: 0 };
@@ -108,7 +101,14 @@ test.describe("dashboard folder load failures", () => {
     const requestsBefore = state.folderRequests;
 
     state.foldersFail = true;
-    await triggerVisibilityRefetch(page);
+    const otherPage = await page.context().newPage();
+    await otherPage.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: "" }));
+    await otherPage.goto(new URL(page.url()).origin);
+    await otherPage.evaluate(() => {
+      const channel = new BroadcastChannel("livemaid-dashboard-sync");
+      channel.postMessage({ type: "refresh-diagrams" });
+      channel.close();
+    });
     await expect(
       page.locator("[data-sonner-toast]").filter({ hasText: "Failed to load folders" }),
     ).toBeVisible({ timeout: 10000 });

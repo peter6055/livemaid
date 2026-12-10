@@ -90,9 +90,17 @@ test("requests only the visible page, loads on scroll, and searches the entire s
   page,
 }, info) => {
   const requests = await mockDashboard(page);
+  let folderRequests = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/folders") {
+      folderRequests++;
+    }
+  });
   await page.goto("/");
   await expect(page.locator("[data-diagram-id]")).toHaveCount(12);
+  await expect.poll(() => folderRequests).toBe(1);
   await page.waitForTimeout(700);
+  expect(folderRequests).toBe(1);
   expect(requests).toHaveLength(1);
   expect(requests[0].searchParams.get("dashboard")).toBe("1");
   expect(requests[0].searchParams.get("limit")).toBe("12");
@@ -104,6 +112,31 @@ test("requests only the visible page, loads on scroll, and searches the entire s
   await expect(page.locator("[data-diagram-id]")).toHaveCount(24);
   expect(requests).toHaveLength(2);
   await page.screenshot({ path: info.outputPath("second-page.png") });
+
+  const otherPage = await page.context().newPage();
+  await otherPage.bringToFront();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.bringToFront();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(700);
+  expect(folderRequests).toBe(1);
+  expect(requests).toHaveLength(2);
+  await expect(page.locator("[data-diagram-id]")).toHaveCount(24);
+  await expect(page.locator("[data-diagram-id='diagram-23']")).toHaveCount(1);
+  await page.screenshot({ path: info.outputPath("second-page-after-tab-switch.png") });
+
+  await page.getByTestId("dashboard-load-more").scrollIntoViewIfNeeded();
+  await expect(page.locator("[data-diagram-id]")).toHaveCount(36);
+  expect(folderRequests).toBe(1);
+  expect(requests).toHaveLength(3);
+  expect(requests[2].searchParams.get("offset")).toBe("24");
+  await page.screenshot({ path: info.outputPath("third-page.png") });
 
   await page.getByLabel("Search dashboard").fill("Diagram 109");
   await expect(page.locator("[data-diagram-id]")).toHaveCount(1);
@@ -257,18 +290,6 @@ test("restarts a vanished cursor once and keeps already loaded cards unique", as
   await expect(page.locator("[data-diagram-id]")).toHaveCount(24);
   await expect(page.locator("[data-diagram-id='diagram-0']")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Retry loading diagrams" })).toHaveCount(0);
-});
-
-test("keeps the complete folder tree through a failed visibility refresh", async ({ page }) => {
-  const requests = await mockDashboard(page);
-  await page.goto("/?folder=folder-design");
-  await expect(page.locator("[data-diagram-id]")).toHaveCount(12);
-  await page.route(/\/api\/folders(?:\?|$)/, (route) => route.fulfill({ status: 503, json: {} }));
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect.poll(() => requests.length).toBe(2);
-  await expect(page.locator("[data-diagram-id]")).toHaveCount(12);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Design Systems");
-  await expect(page).toHaveURL(/folder=folder-design/);
 });
 
 test("validates search by Unicode code points and recovers without sending oversized queries", async ({

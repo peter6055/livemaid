@@ -529,18 +529,6 @@ export default function Dashboard({
     };
   }, [locationReady, workspaceId, isDemo, refreshIndex]);
 
-  // Refresh the file list when the Dashboard tab becomes visible again after being backgrounded.
-  // This keeps the dashboard synchronized when the user creates or edits diagrams in other tabs.
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        fetchData();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-  }, [fetchData]);
-
   // Listen for cross-tab refresh notifications (e.g., an editor tab created a new diagram).
   useEffect(() => {
     return onDashboardRefresh(() => fetchData());
