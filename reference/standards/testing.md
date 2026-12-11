@@ -128,4 +128,4 @@ which excludes `tests/e2e/auth/**` via `testIgnore`.
 - **Global setup:** `tests/setup/playwright-oidc-global-setup.mjs` starts a real `next dev` in auth
   mode plus a disposable fake IdP (`tests/setup/fake-oidc-idp.mjs`).
 - **MongoDB:** required via `MONGODB_URI`; the database name must end with `_e2e_auth`.
-- **CI:** the `auth-e2e` job in `ci/pr-checks` runs only the ID-01 baseline (`--grep "ID-01 real OIDC"`).
+- **CI:** not run in CI — local/manual only via `npm run test:e2e:oidc`.
