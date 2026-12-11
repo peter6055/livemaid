@@ -223,7 +223,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                 <h3 className="text-sm font-medium text-foreground">Invite a teammate</h3>
               </div>
               <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_auto] sm:items-end">
-                <div className="space-y-1.5">
+                <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor="invite-email"
                     className="text-xs font-medium text-muted-foreground"
@@ -239,7 +239,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                     required
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor="invite-role"
                     className="text-xs font-medium text-muted-foreground"
