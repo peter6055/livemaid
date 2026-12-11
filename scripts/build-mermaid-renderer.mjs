@@ -179,7 +179,7 @@ function licenseNotices(manifest) {
     const text = fs.readFileSync(file, "utf8").trim();
     if (seen.has(text)) continue;
     seen.add(text);
-    notices.push(`${packageName}:\n${text.replace(/-->/g, "-- >")}`);
+    notices.push(`${packageName}:\n${text.replace(/--!?>/g, "-- >")}`);
   }
   return notices.join("\n\n");
 }
