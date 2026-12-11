@@ -157,7 +157,7 @@ if ! curl -s -o /dev/null --max-time 2 "http://localhost:${PORT}" 2>/dev/null; t
 fi
 ```
 
-- When running Playwright, use the `tests/setup/playwright-global-setup.mjs` script which automatically picks a random 20000–30000 port, starts the dev server with a unique `distDir` and isolated data dir, and sets `PLAYWRIGHT_BASE_URL`. The auth suite (`npm run test:e2e:auth`) uses `tests/setup/playwright-auth-global-setup.mjs`, which also requires `MONGODB_URI` pointing at a database whose name ends in `_e2e_auth` (it drops those collections first).
+- When running Playwright, use the `tests/setup/playwright-global-setup.mjs` script which automatically picks a random 20000–30000 port, starts the dev server with a unique `distDir` and isolated data dir, and sets `PLAYWRIGHT_BASE_URL`.
 - Multiple agents can therefore run `npm run test:dev` / Playwright concurrently without port or Next.js project-lock conflicts.
 - When done testing, kill ONLY the agent's server: `tmux kill-session -t livemaid-test`.
 - Never run `pkill -f "next dev"` — it would kill the user's server too.

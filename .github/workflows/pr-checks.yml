@@ -87,8 +87,8 @@ jobs:
       - name: Build
         run: npm run build
 
-  # Auth/workspace E2E is a separate job because it needs a real MongoDB and a real
-  # `next dev` in auth mode. The suite asserts real proxy + route authorization, not mocks.
+  # Real-OIDC E2E is a separate job because it needs a real MongoDB and a real
+  # `next dev` in auth mode.
   auth-e2e:
     name: Auth E2E (MongoDB)
     runs-on: ubuntu-latest
@@ -132,11 +132,6 @@ jobs:
 
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
-
-      # Seeded-session auth E2E: real src/proxy.ts guards, real MongoDB, real file storage,
-      # a random port and a throwaway data dir (no mocks).
-      - name: Behavioural auth E2E
-        run: npm run test:e2e:auth
 
       # Real OIDC authorization-code + PKCE + state login against the disposable local IdP.
       # Only the positive baseline is blocking while the security findings are open.

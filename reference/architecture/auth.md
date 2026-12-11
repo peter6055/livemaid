@@ -205,25 +205,11 @@ npm run test -- tests/unit/auth/
 
 ### Automated auth-mode E2E
 
-```bash
-npm run test:e2e:auth   # playwright test --config playwright.auth.config.ts
-```
-
-Requires MongoDB (default `mongodb://localhost:27017/livemaid_e2e_auth`, override with
-`MONGODB_URI`). The global setup starts a real `next dev` in auth mode (`WORKSPACES_ENABLED=true`,
-`DEMO_MODE=false`, dummy `AUTH_OIDC_*`) against a real test database.
-
-- The DB name must end with `_e2e_auth`; setup refuses to reset any other database. Before the run
-  and at teardown, it drops only `users`, `workspaces`, `memberships`, and `auditLogs`, not the whole database.
-- Users/workspaces/memberships are seeded directly in MongoDB with real 24-hex ObjectIds; sessions
-  are real signed `next-auth.session-token` JWTs (`@auth/core/jwt`).
-- No API mocks: tests exercise the real `src/proxy.ts` guards and route handlers.
-- Diagram/folder fixtures are API-created and soft-deleted afterwards in an isolated temporary
-  file-system data directory, which teardown removes.
-- Suites: `tests/e2e/auth/auth-routes.spec.ts`, `tests/e2e/auth/auth-workspace.spec.ts`,
-  `tests/e2e/auth/member-settings.spec.ts`, `tests/e2e/auth/session-revocation.spec.ts`,
-  `tests/e2e/auth/invite-cancellation.spec.ts`, and `tests/e2e/auth/invite-concurrency.spec.ts`; the default
-  `npm run test:e2e` excludes `tests/e2e/auth/**`; `npm run test:e2e:auth` runs them.
+Automated auth E2E is the real-OIDC suite: `npm run test:e2e:oidc` runs
+`playwright.oidc.config.ts` against the specs in `tests/e2e/auth/oidc-*.spec.ts`. It requires
+MongoDB (database name ending in `_e2e_auth`) and has its own global setup that starts a real
+`next dev` in auth mode plus a disposable fake IdP. The default `npm run test:e2e` excludes
+`tests/e2e/auth/**`.
 
 ## Rate limiting (#251)
 

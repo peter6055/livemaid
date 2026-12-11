@@ -22,13 +22,12 @@ repository's toolchain.
 
 ### 2. Test layers
 
-| Layer           | Tool                            | Location                     | Command                    |
-| --------------- | ------------------------------- | ---------------------------- | -------------------------- |
-| Unit            | Vitest                          | `tests/unit/**/*.test.ts(x)` | `npm run test`             |
-| Component / UI  | Vitest + jsdom                  | `tests/unit/**/*.test.tsx`   | `npm run test`             |
-| E2E             | Playwright                      | `tests/e2e/**/*.spec.ts`     | `npm run test:e2e`         |
-| E2E (auth mode) | Playwright + MongoDB            | `tests/e2e/auth/**`          | `npm run test:e2e:auth`    |
-| Manual browser  | Playwright script or agent tool | —                            | screenshots per checkpoint |
+| Layer          | Tool                            | Location                     | Command                    |
+| -------------- | ------------------------------- | ---------------------------- | -------------------------- |
+| Unit           | Vitest                          | `tests/unit/**/*.test.ts(x)` | `npm run test`             |
+| Component / UI | Vitest + jsdom                  | `tests/unit/**/*.test.tsx`   | `npm run test`             |
+| E2E            | Playwright                      | `tests/e2e/**/*.spec.ts`     | `npm run test:e2e`         |
+| Manual browser | Playwright script or agent tool | —                            | screenshots per checkpoint |
 
 ### 3. Scenarios (BDD)
 

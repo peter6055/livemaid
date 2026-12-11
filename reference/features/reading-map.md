@@ -62,7 +62,7 @@ Then read the relevant deep-dive:
   (Playwright), `tests/setup/` (server + global setup scripts). Full layout:
   [`standards/testing.md`](../standards/testing.md).
 - Unit tests: Vitest, `*.test.ts(x)`, run `npm run test`.
-- E2E: Playwright, `*.spec.ts`, run `npm run test:e2e` (auth mode: `npm run test:e2e:auth`).
+- E2E: Playwright, `*.spec.ts`, run `npm run test:e2e`.
 - Do not co-locate tests, add `__tests__/` directories, or drop files at the root of `tests/unit`
   or `tests/e2e` — always use the domain folder.
 - Do not commit bug-specific tests. A test written to reproduce one reported bug is deleted after
