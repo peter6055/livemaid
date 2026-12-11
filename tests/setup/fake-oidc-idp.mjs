@@ -423,7 +423,8 @@ async function main() {
       }
       return json(res, 404, { error: "not_found" });
     } catch (error) {
-      return json(res, 500, { error: "fixture_error", message: String(error) });
+      console.error("[fake-oidc] fixture error", error);
+      return json(res, 500, { error: "fixture_error", message: "internal_error" });
     }
   };
 
