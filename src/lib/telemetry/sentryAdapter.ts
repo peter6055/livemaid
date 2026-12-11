@@ -1,131 +1,172 @@
-import * as Sentry from "@sentry/nextjs";
-import type { TelemetryAdapter, TelemetryBreadcrumb } from "./types";
-import { sanitizeString, sanitizeContext } from "./sanitizer";
+import { BrowserClient, defaultStackParser, Scope } from "@sentry/browser";
+import type { BrowserOptions, Event } from "@sentry/nextjs";
+import type { ClientLifetime } from "@/lib/clientIdentity";
+import { createConsentTransport } from "./consentTransport";
+import { debugEventFromError, sanitizeSentryEvent, withinEnvelopeSize } from "./sanitizer";
+import type { TelemetryAdapter, TelemetryEvent } from "./types";
+
+type BrowserClientOptions = ConstructorParameters<typeof BrowserClient>[0];
+type TransportOptions = Parameters<NonNullable<BrowserOptions["transport"]>>[0];
+type BeforeSendEvent = Parameters<NonNullable<BrowserOptions["beforeSend"]>>[0];
 
 interface SentryAdapterOptions {
   dsn: string;
   environment?: string;
   release?: string;
+  lifetime: ClientLifetime;
+  usageAnalytics: boolean;
+  debugReporting: boolean;
+  isCurrent: () => boolean;
 }
 
-let sentryInitialized = false;
-let replay: ReturnType<typeof Sentry.replayIntegration> | null = null;
+function randomEventId(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
-export function createSentryAdapter(options: SentryAdapterOptions): TelemetryAdapter {
-  if (!sentryInitialized) {
-    replay = Sentry.replayIntegration();
-
-    Sentry.init({
-      dsn: options.dsn,
-      environment: options.environment || "development",
-      release: options.release,
-      sampleRate: 1.0,
-      replaysSessionSampleRate: 0.1,
-      replaysOnErrorSampleRate: 1.0,
-      enableLogs: true,
-      integrations: [
-        replay,
-        Sentry.consoleLoggingIntegration({ levels: ["log", "warn", "error"] }),
+function toSentryEvent(event: TelemetryEvent): Event {
+  const built: Record<string, unknown> = {
+    event_id: randomEventId(),
+    timestamp: Date.now() / 1000,
+    platform: "javascript",
+    level: event.level ?? "info",
+    message: event.name,
+    tags: { telemetry_class: event.eventClass, event_name: event.name },
+    extra: event.properties,
+  };
+  if (event.exceptionType) {
+    built.exception = {
+      values: [
+        {
+          type: event.exceptionType,
+          value: event.name,
+          ...(event.frames?.length ? { stacktrace: { frames: event.frames } } : {}),
+        },
       ],
-      beforeSend(event) {
-        if (event.exception?.values) {
-          for (const value of event.exception.values) {
-            if (value.value) {
-              value.value = sanitizeString(value.value);
-            }
-          }
-        }
-        if (event.breadcrumbs) {
-          for (const crumb of event.breadcrumbs) {
-            if (crumb.message) {
-              crumb.message = sanitizeString(crumb.message);
-            }
-            if (crumb.data) {
-              crumb.data = sanitizeContext(crumb.data as Record<string, unknown>);
-            }
-          }
-        }
-        if (event.extra) {
-          event.extra = sanitizeContext(event.extra as Record<string, unknown>);
-        }
-        if (event.tags) {
-          const sanitized: Record<string, string> = {};
-          for (const [key, value] of Object.entries(event.tags)) {
-            sanitized[key] = sanitizeString(String(value));
-          }
-          event.tags = sanitized;
-        }
-        return event;
-      },
-    });
-
-    window.onerror = (_message, _source, _lineno, _colno, error) => {
-      Sentry.captureException(error || new Error(String(_message)), {
-        tags: { source: "window.onerror" },
-      });
     };
+  }
+  return built as Event;
+}
 
-    window.onunhandledrejection = (event) => {
-      Sentry.captureException(event.reason, {
-        tags: { source: "unhandledrejection" },
-      });
-    };
+/**
+ * A per-owner, per-generation Sentry client. It is deliberately constructed without the global
+ * SDK binding or any default/automatic integration: no sessions, replay, console, HTTP,
+ * breadcrumbs, tracing, profiling, feedback or offline queue can exist behind consent.
+ */
+export function createSentryAdapter(options: SentryAdapterOptions): TelemetryAdapter {
+  let disposed = false;
+  let consentTransport: ReturnType<typeof createConsentTransport> | null = null;
 
-    sentryInitialized = true;
+  const live = () => !disposed && options.isCurrent();
+
+  const client = new BrowserClient({
+    dsn: options.dsn,
+    environment: options.environment || "development",
+    release: options.release,
+    defaultIntegrations: false,
+    integrations: [],
+    sendDefaultPii: false,
+    enableLogs: false,
+    enableMetrics: false,
+    sendClientReports: false,
+    replaysSessionSampleRate: 0,
+    replaysOnErrorSampleRate: 0,
+    tracesSampleRate: undefined,
+    tracePropagationTargets: [],
+    attachStacktrace: false,
+    enabled: true,
+    stackParser: defaultStackParser,
+    transport: (transportOptions: TransportOptions) => {
+      consentTransport = createConsentTransport(
+        {
+          ...transportOptions,
+          usageAnalytics: options.usageAnalytics,
+          debugReporting: options.debugReporting,
+        },
+        live,
+      );
+      return consentTransport.transport;
+    },
+    beforeSend(event: BeforeSendEvent) {
+      if (!live()) return null;
+      return sanitizeSentryEvent(event, options.usageAnalytics, options.debugReporting);
+    },
+    beforeSendTransaction() {
+      return null;
+    },
+    beforeSendLog() {
+      return null;
+    },
+    beforeSendMetric() {
+      return null;
+    },
+  } as BrowserClientOptions);
+
+  const scope = new Scope();
+  scope.setClient(client);
+  client.init();
+
+  const emit = (event: TelemetryEvent): string | undefined => {
+    if (!live()) return undefined;
+    const payload = toSentryEvent(event);
+    if (!withinEnvelopeSize(payload)) return undefined;
+    return client.captureEvent(payload, {}, scope);
+  };
+
+  const onError = (event: ErrorEvent) => {
+    if (!live()) return;
+    const error = event.error instanceof Error ? event.error : new Error("unhandled");
+    emit(debugEventFromError(error, "unhandled_failure"));
+  };
+  const onRejection = (event: PromiseRejectionEvent) => {
+    if (!live()) return;
+    emit(debugEventFromError(event.reason, "unhandled_failure"));
+  };
+
+  if (options.debugReporting && typeof window !== "undefined") {
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
   }
 
   return {
-    captureError(error: Error, context?: Record<string, unknown>) {
-      Sentry.captureException(error, {
-        extra: context ? sanitizeContext(context) : undefined,
-      });
-    },
+    kind: "sentry",
 
-    captureMessage(
-      message: string,
-      level: "info" | "warning" | "error",
-      context?: Record<string, unknown>,
-    ) {
-      const eventId = Sentry.captureMessage(sanitizeString(message), {
-        level: level === "error" ? "error" : level === "warning" ? "warning" : "info",
-        extra: context ? sanitizeContext(context) : undefined,
-      });
-      return eventId;
-    },
-
-    addBreadcrumb(breadcrumb: TelemetryBreadcrumb) {
-      Sentry.addBreadcrumb({
-        category: breadcrumb.category,
-        message: sanitizeString(breadcrumb.message),
-        level: breadcrumb.level || "info",
-        data: breadcrumb.data ? sanitizeContext(breadcrumb.data) : undefined,
-      });
-    },
-
-    setUser(user: { id: string } | null) {
-      Sentry.setUser(user ? { id: user.id } : null);
-    },
-
-    setTags(tags: Record<string, string>) {
-      const sanitized: Record<string, string> = {};
-      for (const [key, value] of Object.entries(tags)) {
-        sanitized[sanitizeString(key)] = sanitizeString(value);
+    send(event) {
+      if (event.eventClass === "support") {
+        // Support is only reachable through reportIssue(), which is debug/epoch gated.
+        if (!options.debugReporting) return undefined;
+        return emit(event);
       }
-      Sentry.setTags(sanitized);
-    },
-
-    setDebugReporting(enabled: boolean) {
-      if (replay) {
-        if (enabled) {
-          replay.start();
-        } else {
-          replay.stop();
-        }
-      }
+      if (event.eventClass === "usage" && !options.usageAnalytics) return undefined;
+      if (event.eventClass === "debug" && !options.debugReporting) return undefined;
+      return emit(event);
     },
 
     async flush() {
-      await Sentry.flush(2000);
+      if (disposed) return;
+      await client.flush(2000);
+    },
+
+    dispose() {
+      if (disposed) return;
+      // Publish the closed state before anything can flush.
+      disposed = true;
+      consentTransport?.dispose();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("error", onError);
+        window.removeEventListener("unhandledrejection", onRejection);
+      }
+      scope.clear();
+      scope.setClient(undefined);
+      const refs = client.getOptions();
+      refs.enabled = false;
+      // Bounded close behind the sealed transport: its flush can never upload.
+      void client.close(1);
     },
   };
 }

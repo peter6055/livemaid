@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { useTheme } from "next-themes";
 import { DiagramCard, DiagramDocument } from "@/components/DiagramCard";
 import { FolderCard, Folder } from "@/components/FolderCard";
@@ -8,7 +8,16 @@ import { FolderTree } from "@/components/FolderTree";
 import { CreateDiagramDialog, type CreateDiagramPayload } from "@/components/CreateDiagramDialog";
 import { Button } from "@/components/ui/button";
 import { BrandLogo } from "@/components/BrandLogo";
-import { broadcastDashboardRefresh, onDashboardRefresh } from "@/lib/dashboardSync";
+import {
+  broadcastDashboardRefresh,
+  onDashboardRefresh,
+  type DashboardRefreshScope,
+} from "@/lib/dashboardSync";
+import { appUrl } from "@/lib/api/url";
+import { apiFetch } from "@/lib/api/client";
+import { fetchAllPages } from "@/lib/api/listClient";
+import { MAX_SEARCH_LENGTH, NEXT_AFTER_HEADER, NEXT_OFFSET_HEADER } from "@/lib/api/limits";
+import { captureClientLifetime, isCurrentClientLifetime } from "@/lib/clientIdentity";
 import {
   Plus,
   LayoutTemplate,
@@ -28,10 +37,15 @@ import {
   List,
   Settings,
   Star,
+  User,
+  LogOut,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useUserPreferences } from "@/hooks/useUserPreferences";
+import { usePreferences } from "@/lib/preferences/provider";
+import type { SortBy } from "@/lib/preferences/core";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
+import { hasClientWorkAtRisk, signOutClient } from "@/lib/auth/signOutClient";
+import type { Session } from "@/lib/auth";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
@@ -75,50 +89,217 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 const ALLOW_NESTED_FOLDERS = false;
 
 const OFFLINE_ACTION_MESSAGE = "This action requires an internet connection.";
+const DIAGRAM_PAGE_SIZE = 12;
+type DiagramContinuation = { offset: number } | { after: string };
+type DashboardPage = {
+  items: DiagramDocument[];
+  total: number;
+  recent: Pick<DiagramDocument, "id" | "name" | "updatedAt">[];
+  folderCounts: Record<string, number>;
+  workspaceTotal: number;
+};
+
+// URL query values are untrusted: only exact known enums are accepted, anything else is ignored.
+function isQuickView(value: string | null): value is "all" | "recent" | "starred" {
+  return value === "all" || value === "recent" || value === "starred";
+}
+
+function isSortBy(value: string | null): value is SortBy {
+  return value === "edited" || value === "created" || value === "name";
+}
+
+// Absolute URL for a dashboard location, mirroring `?folder=`, `?view=`, `?sort=`, and `?q=`.
+function dashboardUrl(
+  folderId: string | null,
+  view: "all" | "recent" | "starred" | null,
+  sort: SortBy,
+  query: string,
+) {
+  const params = new URLSearchParams();
+  if (folderId) params.set("folder", folderId);
+  if (view) params.set("view", view);
+  if (sort !== "edited") params.set("sort", sort);
+  const q = query.trim();
+  if (q) params.set("q", q);
+  const qs = params.toString();
+  return `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+}
+
+function DiagramCardSkeleton() {
+  return (
+    <Card className="flex flex-col h-full bg-background border-border shadow-sm">
+      <CardHeader className="pb-2">
+        <div className="flex items-start justify-between w-full">
+          <Skeleton className="h-6 w-2/3 rounded-md bg-zinc-200/60 dark:bg-zinc-800/60" />
+          <div className="flex gap-1">
+            <Skeleton className="h-8 w-8 rounded-full bg-zinc-200/60 dark:bg-zinc-800/60" />
+            <Skeleton className="h-8 w-8 rounded-full bg-zinc-200/60 dark:bg-zinc-800/60" />
+          </div>
+        </div>
+        <div className="flex items-center mt-2 gap-2">
+          <Skeleton className="h-3.5 w-4 rounded-full bg-zinc-200/60 dark:bg-zinc-800/60" />
+          <Skeleton className="h-4 w-1/4 rounded bg-zinc-200/60 dark:bg-zinc-800/60" />
+        </div>
+      </CardHeader>
+      <CardContent className="flex-grow">
+        <div className="w-full h-32 bg-white rounded-md border border-border flex items-center justify-center overflow-hidden relative">
+          {/* High fidelity animated flowchart node shapes inside skeleton */}
+          <div className="flex items-center justify-center gap-3 w-full h-full px-4 opacity-50 dark:opacity-40 animate-pulse">
+            {/* Node 1: Start (stadium) */}
+            <div className="h-7 w-12 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+              <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
+            </div>
+            {/* Connector Arrow 1 */}
+            <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
+              <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
+            </div>
+            {/* Node 2: Decision (diamond) */}
+            <div className="h-8 w-8 rotate-45 border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+              <div className="-rotate-45 h-2 w-2 bg-zinc-200 dark:bg-zinc-700 rounded-sm" />
+            </div>
+            {/* Connector Arrow 2 */}
+            <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
+              <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
+            </div>
+            {/* Node 3: End (rectangle) */}
+            <div className="h-7 w-12 rounded border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+              <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
+            </div>
+          </div>
+        </div>
+      </CardContent>
+      <CardFooter className="pt-3 border-t border-border text-xs text-muted-foreground flex items-center mt-2">
+        <Skeleton className="h-3.5 w-24 bg-zinc-200/60 dark:bg-zinc-800/60" />
+      </CardFooter>
+    </Card>
+  );
+}
+
+function DiagramSkeletonGrid({ count }: { count: number }) {
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      {Array.from({ length: count }).map((_, i) => (
+        <DiagramCardSkeleton key={i} />
+      ))}
+    </div>
+  );
+}
 
 export default function Dashboard({
   isDemo = false,
   appVersion,
   rawVersion,
+  workspaceId,
+  workspacesEnabled = false,
+  session = null,
 }: {
   isDemo?: boolean;
   appVersion?: string;
   rawVersion?: string;
+  workspaceId?: string;
+  workspacesEnabled?: boolean;
+  session?: Session | null;
 }) {
   const { setTheme, resolvedTheme } = useTheme();
   // next-themes resolves the active theme only on the client, so theme-dependent UI must wait until
   // after mount to avoid a server/client hydration mismatch (server has no theme, client does).
   const [mounted, setMounted] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
+  const handleSignOut = useCallback(async () => {
+    if (signingOutRef.current) return;
+    // Warn first when unsaved/persisted/other-tab work could be lost; cancel changes nothing.
+    if (
+      hasClientWorkAtRisk() &&
+      !window.confirm("You have unsaved or offline work. Sign out and discard it?")
+    ) {
+      return;
+    }
+    signingOutRef.current = true;
+    setSigningOut(true);
+    try {
+      await signOutClient();
+      window.location.assign(appUrl("/login"));
+    } catch (error) {
+      signingOutRef.current = false;
+      setSigningOut(false);
+      toast.error(error instanceof Error ? error.message : "Failed to sign out");
+    }
+  }, []);
   useEffect(() => {
     setMounted(true);
   }, []);
   const isDark = resolvedTheme === "dark";
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState("appearance");
 
-  const openSettings = () => setSettingsOpen(true);
+  const openSettings = () => {
+    setSettingsTab("appearance");
+    setSettingsOpen(true);
+  };
   const closeSettings = () => setSettingsOpen(false);
   const [diagrams, setDiagrams] = useState<DiagramDocument[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const isOnline = useOnlineStatus();
-  const { prefs: userPrefs, hydrated, update: setUserPref } = useUserPreferences();
+  const { prefs: userPrefs, hydrated, update: setUserPref } = usePreferences();
   const { viewMode, sortBy, currentFolderId: savedFolderId } = userPrefs;
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [folderLoading, setFolderLoading] = useState(false);
-  const folderSwitchTimer = useRef<NodeJS.Timeout | null>(null);
-  // `searchInput` is the raw, instant value bound to the text field; `searchQuery` is the DEBOUNCED
-  // value that actually drives filtering. `searchLoading` is true during the debounce window so the
-  // grid shows a brief loading state instead of filtering on every keystroke.
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchLoading, setSearchLoading] = useState(false);
-  const searchTimer = useRef<NodeJS.Timeout | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(true);
-  const [displayCount, setDisplayCount] = useState(12);
   const sentinelRef = useRef<HTMLDivElement>(null);
-
-  // Guard against overlapping fetches triggered by visibility changes and sync messages.
-  const isFetchingRef = useRef(false);
+  const [locationReady, setLocationReady] = useState(false);
+  const [foldersLoaded, setFoldersLoaded] = useState(false);
+  const [refreshIndex, setRefreshIndex] = useState(0);
+  const [folderRefreshIndex, setFolderRefreshIndex] = useState(0);
+  const refreshTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const refreshFoldersRef = useRef(false);
+  const refreshDiagramsRef = useRef(false);
+  const folderRevision = useRef(0);
+  const deletingFolders = useRef(new Set<string>());
+  const folderRefreshWaiters = useRef(new Set<() => void>());
+  const [folderError, setFolderError] = useState(false);
+  const [pendingActions, setPendingActions] = useState<Record<string, string>>({});
+  const pendingActionIds = useRef(new Set<string>());
+  const refreshWaiters = useRef(new Set<() => void>());
+  const beginAction = (id: string, label: string) => {
+    if (pendingActionIds.current.has(id)) return false;
+    pendingActionIds.current.add(id);
+    setPendingActions((previous) => ({ ...previous, [id]: label }));
+    return true;
+  };
+  const endAction = (id: string) => {
+    pendingActionIds.current.delete(id);
+    setPendingActions((previous) => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  };
+  const [diagramTotal, setDiagramTotal] = useState(0);
+  const [workspaceTotal, setWorkspaceTotal] = useState(0);
+  const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
+  const [recentDiagrams, setRecentDiagrams] = useState<DashboardPage["recent"]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [listError, setListError] = useState(false);
+  const pagingRef = useRef<{
+    url: string;
+    controller: AbortController;
+    busy: boolean;
+    next: DiagramContinuation | null;
+    seen: Set<string>;
+    ids: Set<string>;
+    total: number;
+    restarted: boolean;
+    windowSize: number;
+    background: boolean;
+    revision: number;
+  } | null>(null);
 
   // Dialog states
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -167,86 +348,470 @@ export default function Dashboard({
   // True once the initial folder has been hydrated from the URL, so the URL-sync effect below
   // doesn't clear `?folder=` on the very first render (before hydration runs).
   const didHydrateFolderRef = useRef(false);
+  const [hasFolderSelection, setHasFolderSelection] = useState(false);
 
-  const fetchData = useCallback(async (options: { silent?: boolean } = {}) => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
-    try {
-      const startTime = Date.now();
-      const [diagRes, folderRes] = await Promise.all([
-        fetch("/api/diagrams"),
-        fetch("/api/folders"),
-      ]);
-      if (!diagRes.ok) throw new Error("Failed to fetch");
-      const { items } = await diagRes.json();
-      const folderData = folderRes.ok ? await folderRes.json() : [];
+  const searchTooLong = Array.from(searchInput.trim()).length > MAX_SEARCH_LENGTH;
+  const listUrl = useMemo(() => {
+    const params = new URLSearchParams({
+      dashboard: "1",
+      view: quickView ?? (currentFolderId ? "folder" : "root"),
+      sort: sortBy,
+      limit: String(DIAGRAM_PAGE_SIZE),
+      offset: "0",
+    });
+    if (currentFolderId && !quickView) params.set("folderId", currentFolderId);
+    if (workspaceId) params.set("workspaceId", workspaceId);
+    if (searchQuery.trim()) params.set("search", searchQuery.trim());
+    return appUrl(`/api/diagrams?${params}`);
+  }, [workspaceId, currentFolderId, quickView, sortBy, searchQuery]);
 
-      const elapsedTime = Date.now() - startTime;
-      // Only enforce the minimum skeleton duration for the initial load; silent refreshes
-      // (e.g., after returning from another tab) should feel instant.
-      if (!options.silent && elapsedTime < 600) {
-        await new Promise((resolve) => setTimeout(resolve, 600 - elapsedTime));
+  const snapshotRef = useRef({ listUrl, searchInput, searchQuery, listError });
+  useLayoutEffect(() => {
+    snapshotRef.current = { listUrl, searchInput, searchQuery, listError };
+  });
+
+  const fetchData = useCallback((scope: DashboardRefreshScope = "all") => {
+    refreshFoldersRef.current ||= scope !== "diagrams";
+    refreshDiagramsRef.current ||= scope !== "folders";
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      if (refreshDiagramsRef.current) setRefreshIndex((index) => index + 1);
+      if (refreshFoldersRef.current) setFolderRefreshIndex((index) => index + 1);
+      refreshFoldersRef.current = false;
+      refreshDiagramsRef.current = false;
+    }, 100);
+  }, []);
+
+  const waitForRefresh = (signal: AbortSignal, scope: DashboardRefreshScope = "all") =>
+    new Promise<void>((resolve) => {
+      const finish = () => {
+        refreshWaiters.current.delete(finish);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      if (signal.aborted) return finish();
+      refreshWaiters.current.add(finish);
+      signal.addEventListener("abort", finish, { once: true });
+      fetchData(scope);
+    });
+
+  const waitForFolderRefresh = (signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      const finish = () => {
+        folderRefreshWaiters.current.delete(finish);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      if (signal.aborted) return finish();
+      folderRefreshWaiters.current.add(finish);
+      signal.addEventListener("abort", finish, { once: true });
+      fetchData("folders");
+    });
+
+  const captureMutationSnapshot = (id: string) => ({
+    paging: pagingRef.current,
+    revision: pagingRef.current?.revision,
+    idle: !pagingRef.current?.busy,
+    diagram: diagrams.find((diagram) => diagram.id === id),
+    listUrl,
+  });
+
+  const canApplyMutation = (snapshot: ReturnType<typeof captureMutationSnapshot>) => {
+    const paging = snapshot.paging;
+    const current = snapshotRef.current;
+    return Boolean(
+      !isDemo &&
+      paging &&
+      snapshot.idle &&
+      paging === pagingRef.current &&
+      !paging.controller.signal.aborted &&
+      !paging.busy &&
+      paging.revision === snapshot.revision &&
+      paging.ids.has(snapshot.diagram?.id ?? "") &&
+      paging.url === snapshot.listUrl &&
+      current.listUrl === snapshot.listUrl &&
+      current.searchInput === current.searchQuery &&
+      !current.listError &&
+      !refreshTimerRef.current &&
+      pendingActionIds.current.size === 1,
+    );
+  };
+
+  const applyMetadata = (
+    snapshot: ReturnType<typeof captureMutationSnapshot>,
+    updated: DiagramDocument | null,
+    kind: "name" | "starred",
+  ) => {
+    const original = snapshot.diagram;
+    if (
+      !original ||
+      !updated ||
+      !canApplyMutation(snapshot) ||
+      updated.id !== original.id ||
+      (updated as DiagramDocument & { deletedAt?: unknown }).deletedAt != null ||
+      typeof updated.name !== "string" ||
+      typeof updated.starred !== "boolean" ||
+      updated.createdAt !== original.createdAt ||
+      updated.updatedAt !== original.updatedAt ||
+      (updated.folderId ?? null) !== (original.folderId ?? null) ||
+      updated.type !== original.type ||
+      updated.code !== original.code ||
+      (kind === "name" && Boolean(updated.starred) !== Boolean(original.starred)) ||
+      (kind === "starred" && updated.name !== original.name) ||
+      (kind === "name" && sortBy === "name" && updated.name !== original.name) ||
+      (kind === "name" && !updated.name.toLowerCase().includes(searchQuery.trim().toLowerCase())) ||
+      (kind === "starred" && quickView === "starred" && !updated.starred)
+    )
+      return false;
+    snapshot.paging!.revision++;
+    setDiagrams((previous) => previous.map((item) => (item.id === updated.id ? updated : item)));
+    setRecentDiagrams((previous) =>
+      previous.map((item) => (item.id === updated.id ? { ...item, name: updated.name } : item)),
+    );
+    return true;
+  };
+
+  const loadDiagramPage = useCallback(
+    async (append: boolean) => {
+      const paging = pagingRef.current;
+      if (!paging || paging.url !== listUrl || paging.busy || (append && !paging.next)) return;
+      const lifetime = captureClientLifetime();
+      const isCurrent = () =>
+        pagingRef.current === paging &&
+        !paging.controller.signal.aborted &&
+        (!lifetime || isCurrentClientLifetime(lifetime));
+      paging.busy = true;
+      paging.revision++;
+      const waiters = append ? [] : [...refreshWaiters.current];
+      setRefreshing(!append && paging.background);
+      setListError(false);
+      if (append) setLoadingMore(true);
+      else if (!paging.background) setLoading(true);
+      try {
+        let continuation = append ? paging.next : null;
+        let items: DiagramDocument[] = [];
+        const seen = new Set(append ? paging.seen : []);
+        const ids = new Set(append ? paging.ids : []);
+        for (;;) {
+          const url = new URL(listUrl, window.location.origin);
+          if (continuation && "after" in continuation) {
+            url.searchParams.set("after", continuation.after);
+          } else if (continuation) {
+            url.searchParams.set("offset", String(continuation.offset));
+          }
+          const response = await apiFetch(
+            `${url.pathname}${url.search}`,
+            { signal: paging.controller.signal },
+            lifetime ?? undefined,
+          );
+          if (!isCurrent()) return;
+          if (response.status === 409 && append && !paging.restarted) {
+            // A deleted/moved cursor anchor invalidates this snapshot. Restart once, never loop.
+            paging.restarted = true;
+            seen.clear();
+            ids.clear();
+            items = [];
+            continuation = null;
+            append = false;
+            continue;
+          }
+          if (!response.ok) throw new Error("Failed to load diagrams");
+          const page = (await response.json()) as DashboardPage;
+          if (!isCurrent()) return;
+          if (
+            !Array.isArray(page.items) ||
+            page.items.length > DIAGRAM_PAGE_SIZE ||
+            !Number.isSafeInteger(page.total) ||
+            page.total < 0 ||
+            !Number.isSafeInteger(page.workspaceTotal) ||
+            page.workspaceTotal < 0 ||
+            !Array.isArray(page.recent) ||
+            !page.folderCounts ||
+            typeof page.folderCounts !== "object"
+          )
+            throw new Error("Invalid dashboard page");
+          // Numeric pages can shift when another tab mutates the list. Rebase instead of skipping rows.
+          if (
+            append &&
+            !paging.restarted &&
+            (page.total !== paging.total || page.items.some((item) => paging.ids.has(item.id)))
+          ) {
+            paging.restarted = true;
+            seen.clear();
+            ids.clear();
+            items = [];
+            continuation = null;
+            append = false;
+            continue;
+          }
+          const after = response.headers.get(NEXT_AFTER_HEADER);
+          const offset = response.headers.get(NEXT_OFFSET_HEADER);
+          let next: DiagramContinuation | null = null;
+          if (after !== null) {
+            if (!/^[A-Za-z0-9_-]{1,250}$/.test(after) || offset !== null) {
+              throw new Error("Invalid diagram continuation");
+            }
+            next = { after };
+          } else if (offset !== null) {
+            const value = Number(offset);
+            if (
+              !/^\d+$/.test(offset) ||
+              !Number.isSafeInteger(value) ||
+              value <= (continuation && "offset" in continuation ? continuation.offset : 0) ||
+              (continuation && "after" in continuation)
+            ) {
+              throw new Error("Invalid diagram continuation");
+            }
+            next = { offset: value };
+          }
+          const newItems = page.items.filter((item) => !ids.has(item.id));
+          const nextKey = JSON.stringify(next);
+          if (next && (!newItems.length || seen.has(nextKey))) {
+            throw new Error("Diagram continuation did not advance");
+          }
+          items.push(...newItems);
+          page.items.forEach((item) => ids.add(item.id));
+          if (next) seen.add(nextKey);
+          // Replay the loaded window offscreen; publish only once its data and cursor agree.
+          if (!append && next && items.length < paging.windowSize) {
+            continuation = next;
+            continue;
+          }
+          if (
+            !append &&
+            paging.background &&
+            !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ) {
+            const animations = Array.from(
+              document.querySelectorAll<HTMLElement>("[data-diagram-id]"),
+            )
+              .filter((card) => !ids.has(card.dataset.diagramId!))
+              .map((card) =>
+                card.animate(
+                  [
+                    { opacity: 1, transform: "scale(1)" },
+                    { opacity: 0, transform: "scale(0.96)" },
+                  ],
+                  { duration: 180, easing: "ease-out", fill: "forwards" },
+                ),
+              );
+            const cancel = () => animations.forEach((animation) => animation.cancel());
+            paging.controller.signal.addEventListener("abort", cancel, { once: true });
+            await Promise.all(animations.map((animation) => animation.finished.catch(() => {})));
+            paging.controller.signal.removeEventListener("abort", cancel);
+            if (!isCurrent()) {
+              cancel();
+              return;
+            }
+          }
+          paging.ids = ids;
+          paging.seen = seen;
+          paging.next = next;
+          paging.total = page.total;
+          paging.windowSize = ids.size;
+          setDiagrams((previous) => (append ? [...previous, ...items] : items));
+          setDiagramTotal(page.total);
+          setWorkspaceTotal(page.workspaceTotal);
+          setRecentDiagrams(page.recent);
+          setFolderCounts(page.folderCounts);
+          setHasMore(next !== null);
+          break;
+        }
+      } catch {
+        if (isCurrent()) {
+          setListError(true);
+          if (paging.background) toast.error("Failed to refresh diagrams");
+        }
+      } finally {
+        paging.busy = false;
+        if (isCurrent()) {
+          setLoading(false);
+          setLoadingMore(false);
+          setRefreshing(false);
+          setFolderLoading(false);
+          setSearchLoading(false);
+          waiters.forEach((finish) => finish());
+        }
       }
-      setDiagrams(items);
-      setFolders(folderData);
-    } catch (error) {
-      toast.error("Failed to load diagrams");
-    } finally {
-      isFetchingRef.current = false;
-      if (!options.silent) {
-        setLoading(false);
-      }
+    },
+    [listUrl, isDemo],
+  );
+
+  useEffect(() => {
+    if (!locationReady) return;
+    if (searchTooLong) {
+      refreshWaiters.current.forEach((finish) => finish());
+      return;
     }
+    if (searchInput !== searchQuery) return;
+    const previous = pagingRef.current;
+    const background = previous?.url === listUrl && previous.ids.size > 0;
+    const paging = {
+      url: listUrl,
+      controller: new AbortController(),
+      busy: false,
+      next: null,
+      seen: new Set<string>(),
+      ids: new Set(background ? previous.ids : []),
+      total: 0,
+      restarted: false,
+      windowSize: background ? previous.ids.size : 0,
+      background,
+      revision: 0,
+    };
+    pagingRef.current = paging;
+    if (!background) {
+      setDiagrams([]);
+      setHasMore(false);
+    }
+    void loadDiagramPage(false);
+    return () => paging.controller.abort();
+  }, [
+    locationReady,
+    searchTooLong,
+    searchInput,
+    searchQuery,
+    listUrl,
+    loadDiagramPage,
+    refreshIndex,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshWaiters.current.forEach((finish) => finish());
+      folderRefreshWaiters.current.forEach((finish) => finish());
+    };
   }, []);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
-  // Refresh the file list when the Dashboard tab becomes visible again after being backgrounded.
-  // This keeps the dashboard synchronized when the user creates or edits diagrams in other tabs.
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        fetchData({ silent: true });
-      }
+    if (!locationReady) return;
+    const controller = new AbortController();
+    const revision = folderRevision.current;
+    const waiters = [...folderRefreshWaiters.current];
+    const lifetime = captureClientLifetime();
+    const foldersUrl = workspaceId
+      ? appUrl(`/api/folders?workspaceId=${encodeURIComponent(workspaceId)}`)
+      : appUrl("/api/folders");
+    const abort = () => controller.abort();
+    if (lifetime?.signal.aborted) abort();
+    else lifetime?.signal.addEventListener("abort", abort, { once: true });
+    const { signal } = controller;
+    void fetchAllPages<Folder>(
+      foldersUrl,
+      (body) => {
+        if (!Array.isArray(body)) throw new Error("Invalid folder list");
+        return body as Folder[];
+      },
+      signal,
+    )
+      .then((items) => {
+        if (signal.aborted || (lifetime && !isCurrentClientLifetime(lifetime))) return;
+        if (revision !== folderRevision.current) {
+          fetchData("folders");
+          return;
+        }
+        setFolders((previous) => [
+          ...items,
+          ...previous.filter(
+            (folder) =>
+              deletingFolders.current.has(folder.id) &&
+              !items.some((item) => item.id === folder.id),
+          ),
+        ]);
+        setFoldersLoaded(true);
+        setFolderError(false);
+        waiters.forEach((finish) => finish());
+      })
+      .catch(() => {
+        if (!signal.aborted && (!lifetime || isCurrentClientLifetime(lifetime))) {
+          setFolderError(true);
+          toast.error("Failed to load folders");
+          waiters.forEach((finish) => finish());
+        }
+      });
+    return () => {
+      lifetime?.signal.removeEventListener("abort", abort);
+      controller.abort();
     };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-  }, [fetchData]);
+  }, [locationReady, workspaceId, isDemo, folderRefreshIndex, fetchData]);
 
   // Listen for cross-tab refresh notifications (e.g., an editor tab created a new diagram).
   useEffect(() => {
-    return onDashboardRefresh(() => fetchData({ silent: true }));
+    return onDashboardRefresh(fetchData);
   }, [fetchData]);
 
-  // Hydrate the current folder from the URL (`?folder=<id>`) on mount so deep-links and page
-  // refreshes restore the folder view. If no URL param is present, restore from saved preferences.
-  // Done in an effect (client-only) rather than a lazy initial state to avoid SSR/hydration
-  // mismatch. If the folder no longer exists, the existing validation effect falls back to root
-  // and the URL is cleared by the sync effect below.
+  // Hydrate the dashboard's place from the URL (`?folder=`, `?view=`, `?sort=`, `?q=`) on mount so
+  // deep-links and page refreshes restore the folder, quick view, sort, and search the user left.
+  // If no URL param is present, restore from saved preferences. Done in an effect (client-only)
+  // rather than a lazy initial state to avoid SSR/hydration mismatch. If the folder no longer
+  // exists, the existing validation effect falls back to root and the URL is cleared by the sync
+  // effect below. An explicit URL view is the whole page context, so it wins over the saved folder.
   useEffect(() => {
-    const f = new URLSearchParams(window.location.search).get("folder");
-    if (f) {
-      setCurrentFolderId(f);
-    } else if (savedFolderId && hydrated) {
-      setCurrentFolderId(savedFolderId);
+    if (!hydrated) return;
+    setLocationReady(true);
+    if (hasFolderSelection) return;
+    if (!didHydrateFolderRef.current) {
+      didHydrateFolderRef.current = true;
+      const params = new URLSearchParams(window.location.search);
+      const q = params.get("q");
+      if (q) {
+        setSearchInput(q);
+        setSearchQuery(q);
+      }
+      const view = params.get("view");
+      const explicitView = isQuickView(view);
+      if (explicitView) {
+        setHasFolderSelection(true);
+        setQuickView(view);
+      }
+      const sort = params.get("sort");
+      if (isSortBy(sort)) setUserPref("sortBy", sort);
+      const f = params.get("folder");
+      if (f) {
+        setHasFolderSelection(true);
+        setCurrentFolderId(f);
+        setUserPref("currentFolderId", f);
+        return;
+      }
+      if (explicitView) return;
     }
-    didHydrateFolderRef.current = true;
-  }, [hydrated, savedFolderId]);
+    // Cache hydration precedes the server response; keep following it until the user chooses.
+    setCurrentFolderId(savedFolderId);
+  }, [hydrated, savedFolderId, setUserPref, hasFolderSelection]);
 
-  // Keep the URL in sync with the selected folder using replaceState (no Next navigation / re-fetch
-  // and no history spam — folder switches stay bookmarkable/refresh-safe without polluting history).
-  // Also persist the selection to user preferences so it survives browser restart.
+  // Keep the URL in sync with the active dashboard view using replaceState (no Next navigation /
+  // re-fetch and no history spam). Folder selection pushes a history entry separately (see
+  // navigateToFolder), so Back returns to the previous folder; everything else replaces in place.
   useEffect(() => {
     if (!didHydrateFolderRef.current) return;
-    const params = new URLSearchParams(window.location.search);
-    if (currentFolderId) params.set("folder", currentFolderId);
-    else params.delete("folder");
-    const qs = params.toString();
-    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
-    setUserPref("currentFolderId", currentFolderId);
-  }, [currentFolderId, setUserPref]);
+    window.history.replaceState(
+      null,
+      "",
+      dashboardUrl(currentFolderId, quickView, sortBy, searchQuery),
+    );
+  }, [currentFolderId, quickView, sortBy, searchQuery]);
+
+  // Restore the dashboard's place when the user navigates history (browser Back/Forward).
+  useEffect(() => {
+    const applyUrlState = () => {
+      if (!didHydrateFolderRef.current) return;
+      const params = new URLSearchParams(window.location.search);
+      const view = params.get("view");
+      const sort = params.get("sort");
+      setHasFolderSelection(true);
+      setCurrentFolderId(params.get("folder"));
+      setQuickView(isQuickView(view) ? view : null);
+      setUserPref("sortBy", isSortBy(sort) ? sort : "edited");
+      const q = params.get("q") ?? "";
+      setSearchInput(q);
+      setSearchQuery(q);
+      setFolderLoading(false);
+    };
+    window.addEventListener("popstate", applyUrlState);
+    return () => window.removeEventListener("popstate", applyUrlState);
+  }, [setUserPref]);
 
   const openCreateDialog = () => {
     setCreateName("Untitled Diagram");
@@ -256,35 +821,58 @@ export default function Dashboard({
   const handleCreateSubmit = async (payload: CreateDiagramPayload) => {
     if (!isOnline) {
       toast.error(OFFLINE_ACTION_MESSAGE);
-      return;
+      return false;
     }
-    if (!payload.name.trim()) return;
-    setIsCreateOpen(false);
+    if (!payload.name.trim()) return false;
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction("__create__", "Creating diagram")) return false;
+    // Open while the submit gesture is active so browsers do not block the editor tab.
+    const editor = window.open("", "_blank");
+    if (editor) editor.opener = null;
+    let editorOpened = false;
 
     try {
-      const res = await fetch("/api/diagrams", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: payload.name,
-          type: payload.type,
-          templateId: payload.templateId,
-          code: payload.code,
-          folderId: currentFolderId,
-        }),
-      });
+      const res = await apiFetch(
+        appUrl("/api/diagrams"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: payload.name,
+            type: payload.type,
+            templateId: payload.templateId,
+            code: payload.code,
+            folderId: currentFolderId,
+            ...(workspaceId && { workspaceId }),
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to create");
       const newDoc = await res.json();
-      setDiagrams((prev) => [newDoc, ...prev]);
-      // Notify other open Dashboard tabs that a new file exists so they can refresh.
+      if (!isCurrentClientLifetime(lifetime)) return;
+      if (editor) {
+        editor.location.href = appUrl(`/editor/${newDoc.id}`);
+        editorOpened = true;
+      }
       broadcastDashboardRefresh();
-      window.open(`/editor/${newDoc.id}`, "_blank", "noopener,noreferrer");
+      await waitForRefresh(lifetime.signal);
+      if (isCurrentClientLifetime(lifetime)) setIsCreateOpen(false);
+      return true;
     } catch (error) {
+      editor?.close();
+      if (!isCurrentClientLifetime(lifetime)) return false;
       toast.error("Failed to create diagram");
+      return false;
+    } finally {
+      if (!editorOpened) editor?.close();
+      endAction("__create__");
     }
   };
 
   const openDeleteDialog = (id: string) => {
+    if (pendingActionIds.current.has(id)) return;
     setDeleteId(id);
     setIsDeleteOpen(true);
   };
@@ -295,17 +883,80 @@ export default function Dashboard({
       return;
     }
     setIsDeleteOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(deleteId, "Deleting diagram")) return;
+    const snapshot = captureMutationSnapshot(deleteId);
     try {
-      const res = await fetch(`/api/diagrams/${deleteId}`, { method: "DELETE" });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${deleteId}`),
+        { method: "DELETE" },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete");
-      setDiagrams(diagrams.filter((d) => d.id !== deleteId));
-      toast.success("Diagram deleted");
+      broadcastDashboardRefresh("diagrams");
+      const diagram = snapshot.diagram;
+      const canRemove = () =>
+        canApplyMutation(snapshot) &&
+        !snapshot.paging?.next &&
+        !!diagram &&
+        (!diagram.folderId ||
+          (Object.hasOwn(folderCounts, diagram.folderId) && folderCounts[diagram.folderId] > 0)) &&
+        (!recentDiagrams.some((item) => item.id === deleteId) || workspaceTotal <= 5) &&
+        (quickView !== "recent" || workspaceTotal <= 20);
+      if (canRemove()) {
+        const element = Array.from(
+          document.querySelectorAll<HTMLElement>("[data-diagram-id]"),
+        ).find((card) => card.dataset.diagramId === deleteId);
+        const animation =
+          element && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? element.animate(
+                [
+                  { opacity: 1, transform: "scale(1)" },
+                  { opacity: 0, transform: "scale(0.96)" },
+                ],
+                { duration: 180, easing: "ease-out", fill: "forwards" },
+              )
+            : null;
+        const cancel = () => animation?.cancel();
+        snapshot.paging!.controller.signal.addEventListener("abort", cancel, { once: true });
+        lifetime.signal.addEventListener("abort", cancel, { once: true });
+        await animation?.finished.catch(() => {});
+        snapshot.paging!.controller.signal.removeEventListener("abort", cancel);
+        lifetime.signal.removeEventListener("abort", cancel);
+        if (!isCurrentClientLifetime(lifetime)) {
+          animation?.cancel();
+          return;
+        }
+        if (canRemove()) {
+          const paging = snapshot.paging!;
+          paging.revision++;
+          paging.ids.delete(deleteId);
+          paging.total--;
+          paging.windowSize = paging.ids.size;
+          setDiagrams((previous) => previous.filter((item) => item.id !== deleteId));
+          setDiagramTotal((previous) => previous - 1);
+          setWorkspaceTotal((previous) => previous - 1);
+          setRecentDiagrams((previous) => previous.filter((item) => item.id !== deleteId));
+          if (diagram?.folderId) {
+            const folderId = diagram.folderId;
+            setFolderCounts((previous) => ({ ...previous, [folderId]: previous[folderId] - 1 }));
+          }
+          return;
+        }
+        animation?.cancel();
+      }
+      await waitForRefresh(lifetime.signal, "diagrams");
     } catch (error) {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to delete diagram");
+    } finally {
+      endAction(deleteId);
     }
   };
 
   const openRenameDialog = (id: string, currentName: string) => {
+    if (pendingActionIds.current.has(id)) return;
     setRenameId(id);
     setRenameName(currentName);
     setIsRenameOpen(true);
@@ -318,29 +969,49 @@ export default function Dashboard({
     }
     if (!renameName.trim()) return;
     setIsRenameOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(renameId, "Renaming diagram")) return;
+    const snapshot = captureMutationSnapshot(renameId);
 
     try {
-      const res = await fetch(`/api/diagrams/${renameId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: renameName }),
-      });
-      if (!res.ok) throw new Error("Failed to rename");
-
-      setDiagrams(
-        diagrams.map((d) =>
-          d.id === renameId ? { ...d, name: renameName, updatedAt: new Date().toISOString() } : d,
-        ),
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${renameId}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: renameName }),
+        },
+        lifetime,
       );
-      toast.success("Diagram renamed");
+      if (!isCurrentClientLifetime(lifetime)) return;
+      if (!res.ok) throw new Error("Failed to rename");
+      const updated = (await res.json().catch(() => null)) as DiagramDocument | null;
+      if (!isCurrentClientLifetime(lifetime)) return;
+      broadcastDashboardRefresh();
+      if (!applyMetadata(snapshot, updated, "name")) await waitForRefresh(lifetime.signal);
     } catch (error) {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to rename diagram");
+    } finally {
+      endAction(renameId);
     }
   };
 
   // ---- Folder handlers ----------------------------------------------------
 
+  const folderActionId = (id: string) => `folder:id:${id}`;
+  const applyFolder = (updated: Folder, created = false) => {
+    folderRevision.current++;
+    setFolders((previous) => {
+      const exists = previous.some((folder) => folder.id === updated.id);
+      return created && !exists
+        ? [...previous, updated]
+        : previous.map((folder) => (folder.id === updated.id ? updated : folder));
+    });
+  };
+
   const openCreateFolderDialog = () => {
+    if (pendingActionIds.current.has("folder:create")) return;
     setCreateFolderName("New Folder");
     setIsCreateFolderOpen(true);
   };
@@ -351,28 +1022,42 @@ export default function Dashboard({
       return;
     }
     if (!createFolderName.trim()) return;
-    setIsCreateFolderOpen(false);
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction("folder:create", "Creating folder")) return;
     try {
-      const res = await fetch("/api/folders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        // Nesting disabled → always create at root. When ALLOW_NESTED_FOLDERS is enabled, new
-        // folders are created inside the folder the user is currently viewing.
-        body: JSON.stringify({
-          name: createFolderName,
-          parentId: ALLOW_NESTED_FOLDERS ? currentFolderId : null,
-        }),
-      });
+      const res = await apiFetch(
+        appUrl("/api/folders"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // Nesting disabled → always create at root. When ALLOW_NESTED_FOLDERS is enabled, new
+          // folders are created inside the folder the user is currently viewing.
+          body: JSON.stringify({
+            name: createFolderName,
+            parentId: ALLOW_NESTED_FOLDERS ? currentFolderId : null,
+            ...(workspaceId && { workspaceId }),
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to create folder");
       const newFolder = await res.json();
-      setFolders((prev) => [...prev, newFolder]);
+      if (!isCurrentClientLifetime(lifetime)) return;
+      applyFolder(newFolder, true);
+      broadcastDashboardRefresh("folders");
+      setIsCreateFolderOpen(false);
       toast.success("Folder created");
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to create folder");
+    } finally {
+      endAction("folder:create");
     }
   };
 
   const openRenameFolderDialog = (id: string, currentName: string) => {
+    if (pendingActionIds.current.has(folderActionId(id))) return;
     setRenameFolderId(id);
     setRenameFolderName(currentName);
     setIsRenameFolderOpen(true);
@@ -384,24 +1069,36 @@ export default function Dashboard({
       return;
     }
     if (!renameFolderName.trim()) return;
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(folderActionId(renameFolderId), "Renaming folder")) return;
     setIsRenameFolderOpen(false);
     try {
-      const res = await fetch(`/api/folders/${renameFolderId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: renameFolderName }),
-      });
-      if (!res.ok) throw new Error("Failed to rename folder");
-      setFolders((prev) =>
-        prev.map((f) => (f.id === renameFolderId ? { ...f, name: renameFolderName } : f)),
+      const res = await apiFetch(
+        appUrl(`/api/folders/${renameFolderId}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: renameFolderName }),
+        },
+        lifetime,
       );
+      if (!isCurrentClientLifetime(lifetime)) return;
+      if (!res.ok) throw new Error("Failed to rename folder");
+      const updated = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
+      applyFolder(updated);
+      broadcastDashboardRefresh("folders");
       toast.success("Folder renamed");
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to rename folder");
+    } finally {
+      endAction(folderActionId(renameFolderId));
     }
   };
 
   const openDeleteFolderDialog = (id: string) => {
+    if (pendingActionIds.current.has(folderActionId(id))) return;
     setDeleteFolderId(id);
     setIsDeleteFolderOpen(true);
   };
@@ -411,15 +1108,31 @@ export default function Dashboard({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(folderActionId(deleteFolderId), "Deleting folder")) return;
+    deletingFolders.current.add(deleteFolderId);
     setIsDeleteFolderOpen(false);
     try {
-      const res = await fetch(`/api/folders/${deleteFolderId}`, { method: "DELETE" });
+      const res = await apiFetch(
+        appUrl(`/api/folders/${deleteFolderId}`),
+        { method: "DELETE" },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete folder");
-      // Folder delete reparents contents to the deleted folder's parent — refetch to resync.
-      await fetchData();
-      toast.success("Folder deleted");
+      // Keep the folder visible while the reparented diagrams are refreshed.
+      folderRevision.current++;
+      broadcastDashboardRefresh();
+      await waitForRefresh(lifetime.signal, "diagrams");
+      if (!isCurrentClientLifetime(lifetime)) return;
+      deletingFolders.current.delete(deleteFolderId);
+      await waitForFolderRefresh(lifetime.signal);
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to delete folder");
+    } finally {
+      deletingFolders.current.delete(deleteFolderId);
+      endAction(folderActionId(deleteFolderId));
     }
   };
 
@@ -428,20 +1141,33 @@ export default function Dashboard({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(folderActionId(id), "Moving folder")) return;
     try {
-      const res = await fetch(`/api/folders/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ parentId }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/folders/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ parentId }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Failed to move folder");
       }
-      setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, parentId } : f)));
+      const updated = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
+      applyFolder(updated);
+      broadcastDashboardRefresh("folders");
       toast.success("Folder moved");
     } catch (e) {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error(e instanceof Error ? e.message : "Failed to move folder");
+    } finally {
+      endAction(folderActionId(id));
     }
   };
 
@@ -450,20 +1176,27 @@ export default function Dashboard({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(id, "Moving diagram")) return;
     try {
-      const res = await fetch(`/api/diagrams/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folderId }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folderId }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to move diagram");
-      setDiagrams((prev) => prev.map((d) => (d.id === id ? { ...d, folderId } : d)));
-      const dest = folderId
-        ? (folders.find((f) => f.id === folderId)?.name ?? "folder")
-        : "Workspace";
-      toast.success(`Moved to ${dest}`);
+      broadcastDashboardRefresh();
+      await waitForRefresh(lifetime.signal);
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to move diagram");
+    } finally {
+      endAction(id);
     }
   };
 
@@ -476,29 +1209,36 @@ export default function Dashboard({
       toast.info("Demo mode — this is read only, changes won't be saved");
       return;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(id, "Duplicating diagram")) return;
     try {
-      const sourceRes = await fetch(`/api/diagrams/${id}`);
-      if (!sourceRes.ok) throw new Error("Source diagram not found");
-      const source = await sourceRes.json();
-      const createRes = await fetch("/api/diagrams", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: `${source.name} (Copy)`,
-          code: source.code,
-          type: source.type,
-          folderId: source.folderId ?? null,
-        }),
-      });
+      const source = diagrams.find((d) => d.id === id);
+      if (!source) throw new Error("Source diagram not found");
+      const createRes = await apiFetch(
+        appUrl(`/api/diagrams/${id}/duplicate`),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: `${source.name} (Copy)`,
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!createRes.ok) throw new Error("Failed to duplicate diagram");
       const newDiagram = await createRes.json();
-      setDiagrams((prev) => [newDiagram, ...prev]);
+      if (!isCurrentClientLifetime(lifetime)) return;
+      broadcastDashboardRefresh();
       setHighlightedId(newDiagram.id);
       if (highlightTimer.current) clearTimeout(highlightTimer.current);
       highlightTimer.current = setTimeout(() => setHighlightedId(null), 1500);
-      toast.success("Diagram duplicated");
+      await waitForRefresh(lifetime.signal);
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to duplicate diagram");
+    } finally {
+      endAction(id);
     }
   };
 
@@ -511,21 +1251,30 @@ export default function Dashboard({
       toast.info("Demo mode — this is read only, changes won't be saved");
       return;
     }
-    const starredAt = starred ? new Date().toISOString() : null;
-    const previous = diagrams;
-    setDiagrams((prev) => prev.map((d) => (d.id === id ? { ...d, starred, starredAt } : d)));
+    const lifetime = captureClientLifetime();
+    if (!lifetime || !beginAction(id, starred ? "Starring diagram" : "Unstarring diagram")) return;
+    const snapshot = captureMutationSnapshot(id);
     try {
-      const res = await fetch(`/api/diagrams/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ starred, starredAt }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ starred }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to update star");
-      const updated = await res.json();
-      setDiagrams((prev) => prev.map((d) => (d.id === id ? updated : d)));
+      const updated = (await res.json().catch(() => null)) as DiagramDocument | null;
+      if (!isCurrentClientLifetime(lifetime)) return;
+      broadcastDashboardRefresh();
+      if (!applyMetadata(snapshot, updated, "starred")) await waitForRefresh(lifetime.signal);
     } catch {
-      setDiagrams(previous);
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to update diagram star");
+    } finally {
+      endAction(id);
     }
   };
 
@@ -538,28 +1287,44 @@ export default function Dashboard({
       toast.info("Demo mode — this is read only, changes won't be saved");
       return;
     }
-    const starredAt = starred ? new Date().toISOString() : null;
-    const previous = folders;
-    setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, starred, starredAt } : f)));
+    const lifetime = captureClientLifetime();
+    if (
+      !lifetime ||
+      !beginAction(folderActionId(id), starred ? "Starring folder" : "Unstarring folder")
+    )
+      return;
     try {
-      const res = await fetch(`/api/folders/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ starred, starredAt }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/folders/${id}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ starred }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to update star");
       const updated = await res.json();
-      setFolders((prev) => prev.map((f) => (f.id === id ? updated : f)));
+      if (!isCurrentClientLifetime(lifetime)) return;
+      applyFolder(updated);
+      broadcastDashboardRefresh("folders");
     } catch {
-      setFolders(previous);
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to update folder star");
+    } finally {
+      endAction(folderActionId(id));
     }
   };
 
   // Open the move-confirmation dialog (non-demo only). Captures the target names so the dialog
   // can display them before the user confirms.
   const requestMoveDiagram = (id: string, folderId: string | null) => {
-    const diagramName = diagrams.find((d) => d.id === id)?.name ?? "diagram";
+    if (pendingActionIds.current.has(id)) return;
+    const diagramName =
+      diagrams.find((d) => d.id === id)?.name ??
+      recentDiagrams.find((d) => d.id === id)?.name ??
+      "diagram";
     const targetName = folderId
       ? (folders.find((f) => f.id === folderId)?.name ?? "folder")
       : "Workspace";
@@ -589,37 +1354,20 @@ export default function Dashboard({
 
   const isSearching = searchQuery.trim().length > 0;
 
-  // Debounce the search: typing updates `searchInput` instantly, but the actual filter
-  // (`searchQuery`) only updates ~450ms after the user stops typing. During that window
-  // `searchLoading` shows a spinner + skeletons so the result swap feels like a deliberate fetch
-  // rather than a jittery per-keystroke filter. Clearing the field applies immediately (no delay).
-  const SEARCH_DEBOUNCE_MS = 450;
+  // Debounce server search, but keep navigation/clear actions immediate via resetSearch.
   useEffect(() => {
-    if (searchTimer.current) clearTimeout(searchTimer.current);
     if (searchInput === searchQuery) {
       setSearchLoading(false);
       return;
     }
-    if (searchInput.trim() === "") {
-      // Instant clear — no spinner.
-      setSearchQuery("");
-      setSearchLoading(false);
-      return;
-    }
     setSearchLoading(true);
-    searchTimer.current = setTimeout(() => {
-      setSearchQuery(searchInput);
-      setSearchLoading(false);
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      if (searchTimer.current) clearTimeout(searchTimer.current);
-    };
+    const timer = setTimeout(() => setSearchQuery(searchInput), 300);
+    return () => clearTimeout(timer);
   }, [searchInput, searchQuery]);
 
   // Apply (or clear) the search field and its debounced value together. Used by folder navigation
   // and the "clear" affordances so they reset both the input and the applied filter atomically.
   const resetSearch = () => {
-    if (searchTimer.current) clearTimeout(searchTimer.current);
     setSearchInput("");
     setSearchQuery("");
     setSearchLoading(false);
@@ -642,7 +1390,6 @@ export default function Dashboard({
       if (e.key === "Escape" && document.activeElement === searchInputRef.current) {
         if (searchInput.trim() || searchQuery.trim()) {
           e.preventDefault();
-          if (searchTimer.current) clearTimeout(searchTimer.current);
           setSearchInput("");
           setSearchQuery("");
           setSearchLoading(false);
@@ -675,10 +1422,11 @@ export default function Dashboard({
   // so it never fires while folders are still being fetched — otherwise a folder hydrated from the
   // URL (`?folder=`) on a fresh load would be wiped before its folder list arrives.
   useEffect(() => {
-    if (!loading && currentFolderId && !folders.some((f) => f.id === currentFolderId)) {
+    if (foldersLoaded && currentFolderId && !folders.some((f) => f.id === currentFolderId)) {
       setCurrentFolderId(null);
+      if (hasFolderSelection) setUserPref("currentFolderId", null);
     }
-  }, [folders, currentFolderId, loading]);
+  }, [folders, currentFolderId, foldersLoaded, hasFolderSelection, setUserPref]);
 
   // Flattened move-target list (Workspace root + every folder, depth-indented).
   const moveTargets = useMemo(() => {
@@ -699,47 +1447,33 @@ export default function Dashboard({
 
   const childCountOf = (folderId: string) => {
     const subFolders = folders.filter((f) => f.parentId === folderId).length;
-    const docs = diagrams.filter((d) => (d.folderId ?? null) === folderId).length;
-    return subFolders + docs;
+    return subFolders + (Object.hasOwn(folderCounts, folderId) ? folderCounts[folderId] : 0);
   };
 
-  // Recently-edited diagrams for the sidebar "Recent" section (most recent first).
-  const recentDiagrams = useMemo(() => {
-    return [...diagrams]
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-      .slice(0, 5);
-  }, [diagrams]);
-
-  // Switch the current folder with a brief loading transition. Even though folder contents are
-  // already in client state (so switching is instant), a short skeleton avoids a jarring flash and
-  // reassures the user that content is being prepared — matching the perceived-load pattern used
-  // elsewhere. Clearing the search keeps the destination folder's contents in scope.
+  // Navigation starts a fresh server-selected page; never filter a partial local collection.
   const navigateToFolder = (id: string | null) => {
+    setHasFolderSelection(true);
+    setUserPref("currentFolderId", id);
     if (id === currentFolderId && searchInput.trim() === "" && searchQuery.trim() === "") return;
     resetSearch();
-    setFolderLoading(true);
+    setFolderLoading(false);
     setQuickView(null);
     setCurrentFolderId(id);
-    if (folderSwitchTimer.current) clearTimeout(folderSwitchTimer.current);
-    folderSwitchTimer.current = setTimeout(() => setFolderLoading(false), 350);
+    // Push a history entry so the browser Back button returns to the previous folder/location.
+    const next = dashboardUrl(id, null, sortBy, "");
+    if (next !== `${window.location.pathname}${window.location.search}`) {
+      window.history.pushState(null, "", next);
+    }
   };
 
   const selectQuickView = (view: "all" | "recent" | "starred") => {
+    setHasFolderSelection(true);
+    setUserPref("currentFolderId", null);
     resetSearch();
-    setFolderLoading(true);
+    setFolderLoading(false);
     setQuickView(view);
     setCurrentFolderId(null);
-    if (folderSwitchTimer.current) clearTimeout(folderSwitchTimer.current);
-    folderSwitchTimer.current = setTimeout(() => setFolderLoading(false), 350);
   };
-
-  // Clean up the folder-switch timer on unmount.
-  useEffect(
-    () => () => {
-      if (folderSwitchTimer.current) clearTimeout(folderSwitchTimer.current);
-    },
-    [],
-  );
 
   // Folders shown in the current view. Searching filters within that same view so the search scope
   // matches the selected sidebar/folder context.
@@ -757,87 +1491,38 @@ export default function Dashboard({
     return list.sort((a, b) => a.name.localeCompare(b.name));
   }, [folders, currentFolderId, isSearching, searchQuery, quickView]);
 
-  const filteredDiagrams = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const inScope =
-      quickView === "starred"
-        ? diagrams.filter((d) => d.starred)
-        : quickView === "recent"
-          ? [...diagrams]
-              .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-              .slice(0, 20)
-          : quickView === "all"
-            ? diagrams
-            : // The workspace behaves like a file-explorer root: it shows the folders plus only the
-              // diagrams that live directly at this level (unfiled at root, or owned by the current
-              // folder). Diagrams moved into a folder leave the root view and surface inside that folder.
-              diagrams.filter((d) => (d.folderId ?? null) === currentFolderId);
-    const sorted = isSearching
-      ? inScope.filter((d) => d.name.toLowerCase().includes(q))
-      : [...inScope];
-    if (sortBy === "name") {
-      sorted.sort((a, b) => a.name.localeCompare(b.name));
-    } else if (sortBy === "created") {
-      sorted.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    } else {
-      sorted.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    }
-    return sorted;
-  }, [diagrams, searchQuery, isSearching, currentFolderId, sortBy, quickView]);
-
-  // Lazy-load: show 12 items at a time, reveal next batch via IntersectionObserver.
-  const LAZY_BATCH = 12;
-  const LAZY_DELAY_MS = 1500;
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loadMoreTimer = useRef<NodeJS.Timeout | null>(null);
-
   useEffect(() => {
-    setDisplayCount(12);
-    setLoadingMore(false);
-    if (loadMoreTimer.current) clearTimeout(loadMoreTimer.current);
-  }, [currentFolderId, searchQuery, sortBy, quickView]);
-
-  const displayedDiagrams = useMemo(() => {
-    return filteredDiagrams.slice(0, displayCount);
-  }, [filteredDiagrams, displayCount]);
-
-  useEffect(() => {
-    if (loading || folderLoading || searchLoading) return;
+    if (
+      loading ||
+      folderLoading ||
+      searchLoading ||
+      loadingMore ||
+      refreshing ||
+      listError ||
+      !hasMore
+    )
+      return;
     const sentinel = sentinelRef.current;
     if (!sentinel) return;
-
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && !loadingMore && displayCount < filteredDiagrams.length) {
-          setLoadingMore(true);
-          if (loadMoreTimer.current) clearTimeout(loadMoreTimer.current);
-          loadMoreTimer.current = setTimeout(() => {
-            setDisplayCount((prev) => Math.min(prev + LAZY_BATCH, filteredDiagrams.length));
-            setLoadingMore(false);
-          }, LAZY_DELAY_MS);
-        }
+        if (entries[0].isIntersecting) void loadDiagramPage(true);
       },
       { threshold: 0.1 },
     );
-
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [displayCount, filteredDiagrams.length, loadingMore, loading, folderLoading, searchLoading]);
-
-  useEffect(
-    () => () => {
-      if (loadMoreTimer.current) clearTimeout(loadMoreTimer.current);
-    },
-    [],
-  );
-
-  // Clean up the search debounce timer on unmount.
-  useEffect(
-    () => () => {
-      if (searchTimer.current) clearTimeout(searchTimer.current);
-    },
-    [],
-  );
+  }, [
+    hasMore,
+    diagrams.length,
+    loadingMore,
+    refreshing,
+    loading,
+    folderLoading,
+    searchLoading,
+    listError,
+    loadDiagramPage,
+  ]);
 
   const headerTitle =
     quickView === "all"
@@ -868,12 +1553,25 @@ export default function Dashboard({
           ? "Search starred items"
           : currentFolderId
             ? `Search in ${headerTitle}`
-            : "Search workspace";
-  const searchResultCount = visibleFolders.length + filteredDiagrams.length;
+            : workspacesEnabled
+              ? "Search workspace"
+              : "Search files";
+  const searchResultCount = visibleFolders.length + diagramTotal;
   const searchResultLabel = `${searchResultCount} result${searchResultCount === 1 ? "" : "s"}`;
+  const loadError = (
+    <div role="alert" className="flex flex-col items-center gap-3 py-6">
+      <p className="text-sm text-muted-foreground">Could not load diagrams. Please try again.</p>
+      <Button
+        variant="outline"
+        onClick={() => void loadDiagramPage(Boolean(pagingRef.current?.next))}
+      >
+        Retry loading diagrams
+      </Button>
+    </div>
+  );
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col font-sans">
+    <div className="dashboard min-h-screen bg-background text-foreground flex flex-col font-sans">
       {/* Demo-mode notification bar — full-width, sticky to the very top above the sidebar + content. */}
       {isDemo && (
         <div className="sticky top-0 z-50">
@@ -881,24 +1579,90 @@ export default function Dashboard({
         </div>
       )}
 
+      {/* App header */}
+      <header
+        className={`hidden md:block border-b border-border bg-background/95 backdrop-blur z-40 ${isDemo ? "sticky top-[41px]" : "sticky top-0"}`}
+      >
+        <div className="px-5 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <BrandLogo className="w-8 h-8 rounded-lg" />
+            <span className="font-semibold text-base tracking-tight">LiveMaid</span>
+            <span className="inline-flex h-6 items-center gap-1 rounded-md bg-muted/70 px-2 text-xs font-medium text-muted-foreground">
+              {workspacesEnabled ? <Home className="h-3 w-3" /> : <User className="h-3 w-3" />}
+              {isDemo ? "Demo" : workspacesEnabled ? "Workspace" : "Standalone"}
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            {session?.user && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      className="h-10 cursor-pointer gap-2.5 rounded-lg px-2"
+                      aria-label="Account menu"
+                    />
+                  }
+                >
+                  {session.user.image ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- OIDC avatar on an arbitrary host
+                    <img
+                      src={session.user.image}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="h-8 w-8 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#5B2FD0]/10 text-xs font-semibold text-[#5B2FD0] dark:bg-[#5B2FD0]/25 dark:text-purple-200">
+                      {(session.user.name ?? session.user.email ?? "?").charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  <span className="max-w-[180px] truncate text-sm font-normal text-muted-foreground">
+                    {session.user.email}
+                  </span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-60">
+                  <div className="px-2 py-2">
+                    <p className="truncate text-sm font-medium text-foreground">
+                      {session.user.name ?? session.user.email}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">{session.user.email}</p>
+                  </div>
+                  <DropdownMenuItem
+                    disabled={signingOut}
+                    aria-busy={signingOut}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handleSignOut();
+                    }}
+                    className="cursor-pointer gap-2"
+                  >
+                    {signingOut ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <LogOut className="w-4 h-4" />
+                    )}
+                    {signingOut ? "Signing out…" : "Sign out"}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        </div>
+      </header>
+
       <div className="flex flex-1 min-h-0">
         {/* ---- Left Sidebar ---- */}
         <aside
-          className={`hidden md:flex w-80 shrink-0 flex-col border-r border-border bg-background/60 sticky ${isDemo ? "top-[41px] h-[calc(100vh-41px)]" : "top-0 h-screen"}`}
+          className={`hidden md:flex w-72 shrink-0 flex-col border-r border-border bg-muted/20 sticky ${isDemo ? "top-[97px] h-[calc(100vh-97px)]" : "top-14 h-[calc(100vh-3.5rem)]"}`}
         >
-          {/* Brand */}
-          <div className="flex items-center gap-2.5 px-4 h-16 border-b border-border shrink-0">
-            <BrandLogo className="w-8 h-8 rounded-lg" />
-            <span className="font-semibold text-lg tracking-tight">LiveMaid</span>
-          </div>
-
           {/* Sidebar navigation: Recent + Folders */}
-          <div className="flex-1 overflow-y-auto px-2 py-3 flex flex-col gap-5">
+          <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-5">
             {/* Quick views */}
-            <div>
-              <div className="flex items-center gap-1.5 px-2 mb-2">
-                <LayoutGrid className="w-3.5 h-3.5 text-muted-foreground" />
-                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="mt-2">
+              <div className="flex items-center gap-2 px-2 mb-2">
+                <LayoutGrid className="w-4 h-4 text-muted-foreground" />
+                <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                   Quick views
                 </span>
               </div>
@@ -913,7 +1677,7 @@ export default function Dashboard({
                     <button
                       key={item.id}
                       onClick={() => selectQuickView(item.id)}
-                      className={`flex items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-sm transition-colors text-left ${quickView === item.id ? "bg-accent text-foreground" : "text-foreground/80 hover:bg-accent hover:text-foreground"}`}
+                      className={`flex h-9 items-center gap-2.5 rounded-lg px-3 text-sm transition-colors text-left ${quickView === item.id ? "bg-[#5B2FD0]/10 text-[#5B2FD0] dark:bg-[#5B2FD0]/25 dark:text-purple-200" : "text-foreground/75 hover:bg-accent hover:text-foreground"}`}
                     >
                       <Icon className="w-4 h-4 shrink-0 text-muted-foreground" />
                       <span className="truncate">{item.label}</span>
@@ -925,9 +1689,9 @@ export default function Dashboard({
 
             {/* Recent */}
             <div>
-              <div className="flex items-center gap-1.5 px-2 mb-2">
-                <Clock className="w-3.5 h-3.5 text-muted-foreground" />
-                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="flex items-center gap-2 px-2 mb-2">
+                <Clock className="w-4 h-4 text-muted-foreground" />
+                <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                   Recent
                 </span>
               </div>
@@ -938,7 +1702,7 @@ export default function Dashboard({
                   {recentDiagrams.map((d) => (
                     <a
                       key={d.id}
-                      href={`/editor/${d.id}`}
+                      href={appUrl(`/editor/${d.id}`)}
                       target="_blank"
                       rel="noopener noreferrer"
                       draggable
@@ -947,7 +1711,7 @@ export default function Dashboard({
                         e.dataTransfer.effectAllowed = "move";
                       }}
                       title={d.name}
-                      className="flex items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-sm text-foreground/80 hover:bg-accent hover:text-foreground transition-colors text-left"
+                      className="flex h-9 items-center gap-2.5 rounded-lg px-3 text-sm text-foreground/75 hover:bg-accent hover:text-foreground transition-colors text-left"
                     >
                       <FileText className="w-4 h-4 shrink-0 text-muted-foreground" />
                       <span className="truncate">{d.name}</span>
@@ -957,29 +1721,19 @@ export default function Dashboard({
               )}
             </div>
 
-            {/* Folders */}
+            {/* Workspace hierarchy: the Workspace root with its folders beneath it */}
             <div>
-              <div className="border-t border-border -mx-2 mb-4" />
-              <div className="flex items-center justify-between px-2 mb-2">
-                <div className="flex items-center gap-1.5">
-                  <FolderPlus className="w-3.5 h-3.5 text-muted-foreground" />
-                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Folders
-                  </span>
-                </div>
-                {!isDemo && (
-                  <button
-                    onClick={openCreateFolderDialog}
-                    title="New folder"
-                    className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-                  >
-                    <FolderPlus className="w-4 h-4" />
-                  </button>
-                )}
+              <div className="border-t border-border -mx-4 mb-4" />
+              <div className="mb-2 flex items-center gap-2 px-2">
+                <Home className="h-4 w-4 text-muted-foreground" />
+                <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                  LiveMaid
+                </span>
               </div>
               <FolderTree
                 folders={folders}
                 currentFolderId={currentFolderId}
+                pendingActions={pendingActions}
                 onSelect={(id) => navigateToFolder(id)}
                 onDropDiagram={handleFolderDrop}
                 onRename={openRenameFolderDialog}
@@ -990,10 +1744,11 @@ export default function Dashboard({
           </div>
 
           {/* Sidebar footer: settings + version */}
-          <div className="border-t border-border p-3 shrink-0">
+          <div className="border-t border-border p-4 shrink-0 bg-background/30">
             <button
+              aria-label="Settings"
               onClick={openSettings}
-              className="flex items-center gap-2 rounded-md px-2 py-2 text-sm text-foreground/80 hover:bg-accent hover:text-foreground transition-colors w-full text-left"
+              className="flex h-9 items-center gap-2.5 rounded-lg px-3 text-sm text-foreground/75 hover:bg-accent hover:text-foreground transition-colors w-full text-left"
             >
               <Settings className="w-4 h-4" />
               Settings
@@ -1018,7 +1773,7 @@ export default function Dashboard({
         {/* ---- Right Main Area ---- */}
         <div className="flex-1 flex flex-col min-w-0">
           {/* Mobile top bar (sidebar hidden) */}
-          <nav className="md:hidden h-16 border-b border-border bg-background flex items-center px-4 shrink-0 sticky top-0 z-10">
+          <nav className="md:hidden h-14 border-b border-border bg-background/95 backdrop-blur flex items-center px-4 shrink-0 sticky top-0 z-10">
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="mr-2" />}>
                 <Menu className="w-5 h-5" />
@@ -1035,7 +1790,9 @@ export default function Dashboard({
                 <DropdownMenuItem
                   onClick={(e) => {
                     e.preventDefault();
-                    setTheme(isDark ? "light" : "dark");
+                    const next = isDark ? "light" : "dark";
+                    setUserPref("theme", next);
+                    setTheme(next);
                   }}
                   className="cursor-pointer gap-2"
                 >
@@ -1050,62 +1807,55 @@ export default function Dashboard({
                 >
                   <Settings className="w-4 h-4" /> Settings
                 </DropdownMenuItem>
+                {session?.user && (
+                  <DropdownMenuItem
+                    disabled={signingOut}
+                    aria-busy={signingOut}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handleSignOut();
+                    }}
+                    className="cursor-pointer gap-2"
+                  >
+                    {signingOut ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <LogOut className="w-4 h-4" />
+                    )}
+                    {signingOut ? "Signing out…" : "Sign out"}
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
-            <BrandLogo className="w-8 h-8 mr-2 rounded-lg" />
+            <BrandLogo className="w-10 h-10 mr-3 rounded-xl" />
             <span className="font-semibold text-lg tracking-tight">LiveMaid</span>
           </nav>
 
           {/* Main Content */}
-          <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-5 md:py-7 flex-grow">
-            <div className="mb-6 border-b border-border pb-4">
-              <div className="flex flex-col gap-3">
+          <div className="w-full max-w-[1280px] mx-auto px-4 sm:px-6 md:px-8 py-4 md:py-5 flex-grow">
+            <div className="mb-5 border-b border-border pb-4">
+              <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
                   <div className="min-w-0">
-                    <nav className="mb-1.5 flex items-center gap-1 text-xs font-medium text-muted-foreground flex-wrap">
-                      <button
-                        onClick={() => navigateToFolder(null)}
-                        onDragOver={(e) => {
-                          if (e.dataTransfer.types.includes("application/x-livemaid-diagram")) {
-                            e.preventDefault();
-                            setBreadcrumbDragOverId("__root__");
-                          }
-                        }}
-                        onDragLeave={() => setBreadcrumbDragOverId(null)}
-                        onDrop={(e) => {
-                          const diagramId = e.dataTransfer.getData(
-                            "application/x-livemaid-diagram",
-                          );
-                          setBreadcrumbDragOverId(null);
-                          if (diagramId) {
-                            e.preventDefault();
-                            handleFolderDrop(diagramId, null);
-                          }
-                        }}
-                        className={`flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-accent hover:text-foreground ${currentFolderId === null && !quickView ? "text-foreground" : ""} ${breadcrumbDragOverId === "__root__" ? "ring-2 ring-indigo-500/50 bg-indigo-500/10" : ""}`}
-                      >
-                        <Home className="w-3.5 h-3.5" /> Workspace
-                      </button>
-                      {quickViewBreadcrumb && (
-                        <span className="flex min-w-0 items-center gap-1">
-                          <ChevronRight className="w-3.5 h-3.5 opacity-50" />
-                          <span className="truncate rounded-full bg-accent px-2 py-1 text-foreground">
-                            {quickViewBreadcrumb}
+                    {(quickViewBreadcrumb || !quickView) && (
+                      <nav className="mb-1.5 flex items-center gap-1 text-xs font-medium text-muted-foreground flex-wrap">
+                        {quickViewBreadcrumb && (
+                          <span className="flex min-w-0 items-center gap-1">
+                            <span className="truncate rounded-full bg-accent px-2 py-1 text-foreground">
+                              {quickViewBreadcrumb}
+                            </span>
                           </span>
-                        </span>
-                      )}
-                      {!quickView &&
-                        breadcrumb.map((f) => (
-                          <span key={f.id} className="flex min-w-0 items-center gap-1">
-                            <ChevronRight className="w-3.5 h-3.5 opacity-50" />
+                        )}
+                        {!quickView && (
+                          <span className="flex min-w-0 items-center gap-1">
                             <button
-                              onClick={() => navigateToFolder(f.id)}
+                              onClick={() => navigateToFolder(null)}
                               onDragOver={(e) => {
                                 if (
                                   e.dataTransfer.types.includes("application/x-livemaid-diagram")
                                 ) {
                                   e.preventDefault();
-                                  setBreadcrumbDragOverId(f.id);
+                                  setBreadcrumbDragOverId("workspace-root");
                                 }
                               }}
                               onDragLeave={() => setBreadcrumbDragOverId(null)}
@@ -1116,18 +1866,50 @@ export default function Dashboard({
                                 setBreadcrumbDragOverId(null);
                                 if (diagramId) {
                                   e.preventDefault();
-                                  handleFolderDrop(diagramId, f.id);
+                                  handleFolderDrop(diagramId, null);
                                 }
                               }}
-                              className={`max-w-[180px] truncate rounded-full px-2 py-1 transition-colors hover:bg-accent hover:text-foreground ${f.id === currentFolderId ? "bg-accent text-foreground" : ""} ${breadcrumbDragOverId === f.id ? "ring-2 ring-indigo-500/50 bg-indigo-500/10" : ""}`}
+                              className={`max-w-[180px] truncate rounded-full px-2 py-1 transition-colors hover:bg-accent hover:text-foreground ${currentFolderId === null ? "bg-accent text-foreground" : ""} ${breadcrumbDragOverId === "workspace-root" ? "ring-2 ring-indigo-500/50 bg-indigo-500/10" : ""}`}
                             >
-                              {f.name}
+                              Workspace
                             </button>
                           </span>
-                        ))}
-                    </nav>
+                        )}
+                        {!quickView &&
+                          breadcrumb.map((f) => (
+                            <span key={f.id} className="flex min-w-0 items-center gap-1">
+                              <ChevronRight className="w-3.5 h-3.5 opacity-50" />
+                              <button
+                                onClick={() => navigateToFolder(f.id)}
+                                onDragOver={(e) => {
+                                  if (
+                                    e.dataTransfer.types.includes("application/x-livemaid-diagram")
+                                  ) {
+                                    e.preventDefault();
+                                    setBreadcrumbDragOverId(f.id);
+                                  }
+                                }}
+                                onDragLeave={() => setBreadcrumbDragOverId(null)}
+                                onDrop={(e) => {
+                                  const diagramId = e.dataTransfer.getData(
+                                    "application/x-livemaid-diagram",
+                                  );
+                                  setBreadcrumbDragOverId(null);
+                                  if (diagramId) {
+                                    e.preventDefault();
+                                    handleFolderDrop(diagramId, f.id);
+                                  }
+                                }}
+                                className={`max-w-[180px] truncate rounded-full px-2 py-1 transition-colors hover:bg-accent hover:text-foreground ${f.id === currentFolderId ? "bg-accent text-foreground" : ""} ${breadcrumbDragOverId === f.id ? "ring-2 ring-indigo-500/50 bg-indigo-500/10" : ""}`}
+                              >
+                                {f.name}
+                              </button>
+                            </span>
+                          ))}
+                      </nav>
+                    )}
 
-                    <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
+                    <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
                       {headerTitle}
                     </h1>
                   </div>
@@ -1138,7 +1920,7 @@ export default function Dashboard({
                         <Button
                           onClick={openCreateFolderDialog}
                           variant="outline"
-                          className="h-10 w-[168px] justify-center gap-2 whitespace-nowrap"
+                          className="h-10 w-[160px] justify-center gap-2 whitespace-nowrap rounded-lg"
                         >
                           <FolderPlus className="w-4 h-4" />
                           New Folder
@@ -1151,7 +1933,7 @@ export default function Dashboard({
                             <TooltipTrigger render={<span className="inline-flex" />}>
                               <Button
                                 disabled
-                                className="bg-[#7a3dff]/40 text-white rounded-lg h-10 w-[168px] justify-center gap-2 text-sm font-medium whitespace-nowrap pointer-events-none opacity-60"
+                                className="bg-[#7a3dff]/40 text-white rounded-lg h-10 w-[160px] justify-center gap-2 text-sm font-medium whitespace-nowrap pointer-events-none opacity-60"
                               >
                                 <Plus className="w-5 h-5" />
                                 New Diagram
@@ -1163,7 +1945,7 @@ export default function Dashboard({
                       ) : (
                         <Button
                           onClick={openCreateDialog}
-                          className="bg-[#7a3dff] hover:bg-[#6b33e6] text-white rounded-lg h-10 w-[168px] justify-center gap-2 text-sm font-medium shadow-sm transition-all hover:shadow-md whitespace-nowrap"
+                          className="bg-[#7a3dff] hover:bg-[#5B2FD0] text-white rounded-lg h-10 w-[160px] justify-center gap-2 text-sm font-medium shadow-sm transition-all hover:shadow-md whitespace-nowrap"
                         >
                           <Plus className="w-5 h-5" />
                           New Diagram
@@ -1174,7 +1956,7 @@ export default function Dashboard({
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         render={
-                          <Button className="h-10 gap-2 bg-[#7a3dff] text-white hover:bg-[#6b33e6] sm:hidden" />
+                          <Button className="h-10 gap-2 rounded-lg bg-[#7a3dff] text-white hover:bg-[#5B2FD0] sm:hidden" />
                         }
                       >
                         <Plus className="w-4 h-4" />
@@ -1211,7 +1993,9 @@ export default function Dashboard({
                         onChange={(e) => setSearchInput(e.target.value)}
                         placeholder={searchPlaceholder}
                         aria-label="Search dashboard"
-                        className="h-10 pl-9 pr-9"
+                        aria-invalid={searchTooLong}
+                        aria-describedby={searchTooLong ? "dashboard-search-error" : undefined}
+                        className="h-10 rounded-lg pl-10 pr-10 text-sm shadow-sm bg-background"
                       />
                       {searchLoading ? (
                         <Loader2 className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground animate-spin" />
@@ -1235,13 +2019,13 @@ export default function Dashboard({
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-nowrap sm:pt-0.5">
-                    <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/20 p-1">
+                    <div className="flex h-10 items-center gap-1 rounded-lg border border-border bg-muted/20 p-1">
                       <DropdownMenu>
                         <DropdownMenuTrigger
                           render={
                             <Button
                               variant="ghost"
-                              className="h-8 gap-2 px-2.5 text-sm whitespace-nowrap"
+                              className="h-8 gap-2 px-2.5 text-sm whitespace-nowrap rounded-md"
                               aria-label="Sort diagrams"
                             />
                           }
@@ -1312,73 +2096,39 @@ export default function Dashboard({
               </div>
             </div>
 
-            {loading || folderLoading || searchLoading ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <Card
-                    key={i}
-                    className="flex flex-col h-full bg-background border-border shadow-sm"
-                  >
-                    <CardHeader className="pb-2">
-                      <div className="flex items-start justify-between w-full">
-                        <Skeleton className="h-6 w-2/3 rounded-md bg-zinc-200/60 dark:bg-zinc-800/60" />
-                        <div className="flex gap-1">
-                          <Skeleton className="h-8 w-8 rounded-full bg-zinc-200/60 dark:bg-zinc-800/60" />
-                          <Skeleton className="h-8 w-8 rounded-full bg-zinc-200/60 dark:bg-zinc-800/60" />
-                        </div>
-                      </div>
-                      <div className="flex items-center mt-2 gap-2">
-                        <Skeleton className="h-3.5 w-4 rounded-full bg-zinc-200/60 dark:bg-zinc-800/60" />
-                        <Skeleton className="h-4 w-1/4 rounded bg-zinc-200/60 dark:bg-zinc-800/60" />
-                      </div>
-                    </CardHeader>
-                    <CardContent className="flex-grow">
-                      <div className="w-full h-32 bg-white rounded-md border border-border flex items-center justify-center overflow-hidden relative">
-                        {/* High fidelity animated flowchart node shapes inside skeleton */}
-                        <div className="flex items-center justify-center gap-3 w-full h-full px-4 opacity-50 dark:opacity-40 animate-pulse">
-                          {/* Node 1: Start (stadium) */}
-                          <div className="h-7 w-12 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                            <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
-                          </div>
-                          {/* Connector Arrow 1 */}
-                          <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
-                            <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
-                          </div>
-                          {/* Node 2: Decision (diamond) */}
-                          <div className="h-8 w-8 rotate-45 border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                            <div className="-rotate-45 h-2 w-2 bg-zinc-200 dark:bg-zinc-700 rounded-sm" />
-                          </div>
-                          {/* Connector Arrow 2 */}
-                          <div className="h-[2px] flex-grow max-w-[24px] bg-zinc-200 dark:bg-zinc-800 shrink-0 relative flex items-center justify-end">
-                            <div className="absolute right-0 w-0 h-0 border-t-[3px] border-t-transparent border-b-[3px] border-b-transparent border-l-[5px] border-l-zinc-300 dark:border-l-zinc-700" />
-                          </div>
-                          {/* Node 3: End (rectangle) */}
-                          <div className="h-7 w-12 rounded border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                            <div className="h-1.5 w-6 bg-zinc-200 dark:bg-zinc-700 rounded-full" />
-                          </div>
-                        </div>
-                      </div>
-                    </CardContent>
-                    <CardFooter className="pt-3 border-t border-border text-xs text-muted-foreground flex items-center mt-2">
-                      <Skeleton className="h-3.5 w-24 bg-zinc-200/60 dark:bg-zinc-800/60" />
-                    </CardFooter>
-                  </Card>
-                ))}
+            {folderError && (
+              <div
+                role="alert"
+                className="flex items-center gap-3 py-3 text-sm text-muted-foreground"
+              >
+                Could not load folders.
+                <Button variant="outline" onClick={() => fetchData("folders")}>
+                  Retry loading folders
+                </Button>
               </div>
-            ) : filteredDiagrams.length === 0 && visibleFolders.length === 0 ? (
-              <div className="flex flex-col items-center justify-center h-64 border-2 border-dashed border-border rounded-lg bg-background/50 backdrop-blur-sm">
-                <div className="bg-muted p-4 rounded-full mb-4">
-                  <LayoutTemplate className="w-8 h-8 text-muted-foreground" />
+            )}
+            {searchTooLong ? (
+              <p id="dashboard-search-error" role="alert" className="py-6 text-sm text-destructive">
+                Search must be {MAX_SEARCH_LENGTH} characters or fewer.
+              </p>
+            ) : loading || folderLoading || searchLoading ? (
+              <DiagramSkeletonGrid count={6} />
+            ) : listError && diagrams.length === 0 ? (
+              loadError
+            ) : diagramTotal === 0 && visibleFolders.length === 0 ? (
+              <div className="flex min-h-56 flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-muted/10 px-6 py-6">
+                <div className="bg-[#5B2FD0]/10 p-3.5 rounded-xl mb-3 dark:bg-[#5B2FD0]/20">
+                  <LayoutTemplate className="w-8 h-8 text-[#5B2FD0] dark:text-purple-200" />
                 </div>
                 <h3 className="text-lg font-semibold text-foreground">
-                  {diagrams.length === 0
+                  {workspaceTotal === 0
                     ? "No diagrams yet"
                     : isSearching
                       ? `No results found for "${searchQuery}"`
                       : "No diagrams found"}
                 </h3>
-                <p className="text-muted-foreground text-sm mb-6 max-w-xs text-center">
-                  {diagrams.length === 0
+                <p className="text-muted-foreground text-sm mb-4 max-w-xs text-center">
+                  {workspaceTotal === 0
                     ? "Get started by creating your first diagram. Choose a template above or create from scratch."
                     : isSearching
                       ? "Try a different name, diagram type, or folder."
@@ -1391,7 +2141,7 @@ export default function Dashboard({
                         <TooltipTrigger render={<span className="inline-flex" />}>
                           <Button
                             disabled
-                            className="bg-[#7a3dff]/40 text-white rounded-lg px-6 shadow-sm pointer-events-none opacity-60"
+                            className="bg-[#7a3dff]/40 text-white rounded-lg h-10 px-6 shadow-sm pointer-events-none opacity-60"
                           >
                             Create Diagram
                           </Button>
@@ -1402,13 +2152,17 @@ export default function Dashboard({
                   ) : (
                     <Button
                       onClick={openCreateDialog}
-                      className="bg-[#7a3dff] hover:bg-[#6b33e6] text-white rounded-lg px-6 shadow-sm"
+                      className="bg-[#7a3dff] hover:bg-[#5B2FD0] text-white rounded-lg h-10 px-6 shadow-sm"
                     >
                       Create Diagram
                     </Button>
                   )}
-                  {diagrams.length > 0 && (
-                    <Button variant="outline" onClick={resetSearch}>
+                  {isSearching && (
+                    <Button
+                      variant="outline"
+                      onClick={resetSearch}
+                      className="h-10 rounded-lg px-6"
+                    >
                       Clear Search
                     </Button>
                   )}
@@ -1417,7 +2171,7 @@ export default function Dashboard({
             ) : (
               <>
                 {visibleFolders.length > 0 && (
-                  <div className="mb-8">
+                  <div className="mb-5">
                     <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground mb-3">
                       Folders{" "}
                       <span className="text-muted-foreground/60">({visibleFolders.length})</span>
@@ -1433,6 +2187,7 @@ export default function Dashboard({
                         <FolderCard
                           key={folder.id}
                           folder={folder}
+                          pendingAction={pendingActions[folderActionId(folder.id)]}
                           childCount={childCountOf(folder.id)}
                           onOpen={(id) => navigateToFolder(id)}
                           onRename={openRenameFolderDialog}
@@ -1451,13 +2206,12 @@ export default function Dashboard({
                 )}
 
                 {/** Diagrams section header (only shown when folders are also visible) */}
-                {filteredDiagrams.length > 0 && visibleFolders.length > 0 && (
+                {diagramTotal > 0 && visibleFolders.length > 0 && (
                   <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground mb-3">
-                    Diagrams{" "}
-                    <span className="text-muted-foreground/60">({filteredDiagrams.length})</span>
+                    Diagrams <span className="text-muted-foreground/60">({diagramTotal})</span>
                   </h2>
                 )}
-                {filteredDiagrams.length > 0 && (
+                {diagramTotal > 0 && (
                   <div
                     className={
                       viewMode === "list"
@@ -1465,10 +2219,19 @@ export default function Dashboard({
                         : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
                     }
                   >
-                    {displayedDiagrams.map((diagram) => (
+                    {diagrams.map((diagram) => (
                       <DiagramCard
                         key={diagram.id}
                         diagram={diagram}
+                        pendingAction={pendingActions[diagram.id]}
+                        creator={
+                          diagram.createdBy
+                            ? {
+                                name: session?.user?.name ?? session?.user?.email ?? "Unknown",
+                                image: session?.user?.image ?? null,
+                              }
+                            : null
+                        }
                         onRename={openRenameDialog}
                         onDelete={openDeleteDialog}
                         onDuplicate={handleDuplicateDiagram}
@@ -1482,9 +2245,31 @@ export default function Dashboard({
                     ))}
                   </div>
                 )}
-                {displayCount < filteredDiagrams.length && (
-                  <div ref={sentinelRef} className="flex justify-center py-8">
-                    <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
+                {listError && !hasMore && loadError}
+                {hasMore && (
+                  <div ref={sentinelRef} className="py-8" data-testid="dashboard-load-more">
+                    {listError ? (
+                      loadError
+                    ) : loadingMore ? (
+                      viewMode === "list" ? (
+                        <div
+                          className="flex flex-col gap-2"
+                          data-testid="dashboard-load-more-skeleton"
+                        >
+                          {Array.from({ length: 3 }).map((_, i) => (
+                            <Skeleton key={i} className="h-[60px] w-full rounded-xl" />
+                          ))}
+                        </div>
+                      ) : (
+                        <div data-testid="dashboard-load-more-skeleton">
+                          <DiagramSkeletonGrid count={3} />
+                        </div>
+                      )
+                    ) : (
+                      <div className="flex justify-center">
+                        <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
+                      </div>
+                    )}
                   </div>
                 )}
               </>
@@ -1497,6 +2282,7 @@ export default function Dashboard({
         open={isCreateOpen}
         onOpenChange={setIsCreateOpen}
         defaultName={createName || "Untitled Diagram"}
+        pending={Boolean(pendingActions.__create__)}
         onCreate={handleCreateSubmit}
       />
 
@@ -1548,14 +2334,23 @@ export default function Dashboard({
       </AlertDialog>
 
       {/* Create Folder Dialog */}
-      <Dialog open={isCreateFolderOpen} onOpenChange={setIsCreateFolderOpen}>
-        <DialogContent>
+      <Dialog
+        open={isCreateFolderOpen}
+        onOpenChange={(open) => {
+          if (!pendingActionIds.current.has("folder:create")) setIsCreateFolderOpen(open);
+        }}
+      >
+        <DialogContent
+          aria-busy={Boolean(pendingActions["folder:create"])}
+          showCloseButton={!pendingActions["folder:create"]}
+        >
           <DialogHeader>
             <DialogTitle>Create New Folder</DialogTitle>
           </DialogHeader>
           <div className="py-4">
             <Input
               value={createFolderName}
+              disabled={Boolean(pendingActions["folder:create"])}
               onChange={(e) => setCreateFolderName(e.target.value)}
               placeholder="Folder name"
               autoFocus
@@ -1563,14 +2358,26 @@ export default function Dashboard({
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsCreateFolderOpen(false)}>
+            <Button
+              variant="outline"
+              disabled={Boolean(pendingActions["folder:create"])}
+              onClick={() => setIsCreateFolderOpen(false)}
+            >
               Cancel
             </Button>
             <Button
               onClick={handleCreateFolderSubmit}
+              disabled={Boolean(pendingActions["folder:create"])}
               className="bg-black text-white hover:bg-zinc-800"
             >
-              Create
+              {pendingActions["folder:create"] ? (
+                <span role="status">
+                  <Loader2 aria-hidden="true" className="inline h-4 w-4 motion-safe:animate-spin" />{" "}
+                  Creating folder
+                </span>
+              ) : (
+                "Create"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1648,7 +2455,13 @@ export default function Dashboard({
         </AlertDialogContent>
       </AlertDialog>
 
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        workspaceId={workspaceId}
+        isAdmin={session?.user?.role === "admin"}
+        defaultTab={settingsTab}
+      />
     </div>
   );
 }

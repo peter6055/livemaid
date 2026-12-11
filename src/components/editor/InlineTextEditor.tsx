@@ -248,8 +248,8 @@ export function InlineTextEditor({
     const el = inlineInputRef.current;
     if (!el) return;
     // Sanitize before injecting into the DOM: the label text originates from
-    // the diagram source, which may contain active/disallowed HTML that Mermaid
-    // would otherwise render verbatim (securityLevel: "loose", htmlLabels: true).
+    // the diagram source, which may contain active/disallowed HTML. Mermaid
+    // still renders labels as HTML (htmlLabels: true) under strict security.
     const safeText = sanitizeHtml(editingText);
     // Only update if the content differs to avoid cursor jumps
     if (el.innerHTML !== safeText) {

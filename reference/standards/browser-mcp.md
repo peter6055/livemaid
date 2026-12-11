@@ -58,6 +58,6 @@
         /root/.opencode/browser-profile/SingletonCookie
   ```
 - **Prefer Playwright specs.** The project suite already handles cold compiles correctly:
-  `scripts/playwright-global-setup.mjs` waits for "Ready in", uses a random port + unique `distDir`,
+  `tests/setup/playwright-global-setup.mjs` waits for "Ready in", uses a random port + unique `distDir`,
   and specs use generous timeouts/retries. Cold-compile flakiness on first `page.goto` still exists
   (passes on retry); if it matters, add a warm-up `page.goto` before the assertions.

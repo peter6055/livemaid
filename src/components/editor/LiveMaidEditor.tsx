@@ -2,6 +2,15 @@
 
 import { getTelemetry } from "@/lib/telemetry";
 import { broadcastDashboardRefresh } from "@/lib/dashboardSync";
+import { appUrl } from "@/lib/api/url";
+import { apiFetch } from "@/lib/api/client";
+import { fetchAllPages } from "@/lib/api/listClient";
+import {
+  captureClientLifetime,
+  isCurrentClientLifetime,
+  type ClientLifetime,
+} from "@/lib/clientIdentity";
+import { saveDuplicateSnapshot } from "@/lib/api/duplicateSnapshot";
 import { useEditorState } from "@/hooks/useEditorState";
 import { useCanvasInteraction } from "@/hooks/useCanvasInteraction";
 import {
@@ -23,7 +32,7 @@ import {
   findFlowchartEdgeLine,
   findFlowchartSubgraphLine,
 } from "@/lib/diagrams/flowchart/selectionLineMap";
-import { deleteFlowchartSubgraph } from "@/lib/diagrams/flowchart/deletion";
+import { deleteFlowchartNode, deleteFlowchartSubgraph } from "@/lib/diagrams/flowchart/deletion";
 import {
   isSubgraphTitleId,
   subgraphIdFromTitleId,
@@ -63,6 +72,7 @@ import {
   PanelLeftOpen,
   FileQuestion,
   MessageSquarePlus,
+  TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -84,7 +94,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
-import * as htmlToImage from "html-to-image";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -205,7 +214,7 @@ import { format } from "date-fns";
 
 const DEFAULT_HISTORY_PREVIEW_SCALE = 2;
 import { Star } from "lucide-react";
-import mermaid from "mermaid";
+import { nextMermaidRenderId, renderSafeMermaid } from "@/lib/mermaid-client";
 import type { VersionHistoryEntry, Folder } from "@/lib/api/storage";
 import { nanoid } from "nanoid";
 import type { MonacoCodeEditor, ConfirmOptions } from "@/lib/diagrams/types";
@@ -261,9 +270,11 @@ const OFFLINE_ACTION_MESSAGE = "This action requires an internet connection.";
 export function LiveMaidEditor({
   documentId,
   isDemo = false,
+  workspaceId,
 }: {
   documentId: string;
   isDemo?: boolean;
+  workspaceId?: string;
 }) {
   const IS_DEMO_MODE = isDemo;
   const router = useRouter();
@@ -274,6 +285,7 @@ export function LiveMaidEditor({
     code,
     loading,
     notFound,
+    unavailable,
     saving,
     svgContent,
     currentTheme,
@@ -283,6 +295,7 @@ export function LiveMaidEditor({
     isBlankDiagram,
     renderIdRef,
     handleCodeChange,
+    rollbackToCode,
     hasUnsavedChangesRef,
     isOffline,
     offlinePending,
@@ -318,8 +331,21 @@ export function LiveMaidEditor({
   }, [code]);
   useEffect(() => {
     const name = doc?.name;
-    document.title = name ? `${name} — LiveMaid` : "LiveMaid Editor";
-  }, [doc?.name]);
+    const title = name ? `${name} — LiveMaid` : "LiveMaid Editor";
+    document.title = title;
+    // Next.js metadata can re-apply the route title after this effect; re-assert once after paint
+    // (and once more after the metadata flush) so the tab reliably shows the diagram name.
+    const raf = requestAnimationFrame(() => {
+      document.title = title;
+    });
+    const timer = window.setTimeout(() => {
+      document.title = title;
+    }, 150);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [doc?.name, doc?.id]);
   useEffect(() => {
     return () => {
       document.title = "LiveMaid Editor";
@@ -341,14 +367,11 @@ export function LiveMaidEditor({
     url: string;
     message: string;
   } | null>(null);
-  const [isExportOpen, setIsExportOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [historyDrafts, setHistoryDrafts] = useState<Record<string, string>>({});
   const [previewVersionId, setPreviewVersionId] = useState<string | null>(null);
   const [previewSvgContent, setPreviewSvgContent] = useState("");
   const [previewParseError, setPreviewParseError] = useState<string | null>(null);
-  const [exportFormat, setExportFormat] = useState("PNG");
-  const [exportBg, setExportBg] = useState("transparent");
   const [isCommentsOpen, setIsCommentsOpen] = useState(false);
   const [isCommentMode, setIsCommentMode] = useState(false);
   const [showResolvedComments, setShowResolvedComments] = useState(false);
@@ -363,6 +386,10 @@ export function LiveMaidEditor({
   const [commentDraft, setCommentDraft] = useState("");
   const [commentReplyDrafts, setCommentReplyDrafts] = useState<Record<string, string>>({});
   const allowBrowserBackRef = useRef(false);
+  // URL of the history entry the user tried to go Back to while unsaved.
+  const leftUrlRef = useRef<string | null>(null);
+  // Set once the user confirms leaving; later popstates must not re-open the dialog.
+  const leavingEditorRef = useRef(false);
   // Ref so useCanvasInteraction can trigger shape-comment placement without creating a
   // circular dependency: the helper needs getSequenceMessageEndpointGeometry from the hook.
   const openShapeCommentComposerRef = useRef<
@@ -458,17 +485,28 @@ export function LiveMaidEditor({
   // Load folders so the header breadcrumb can show the diagram's folder path.
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/folders")
-      .then((res) => (res.ok ? res.json() : []))
+    const lifetime = captureClientLifetime();
+    const foldersUrl = workspaceId
+      ? appUrl(`/api/folders?workspaceId=${encodeURIComponent(workspaceId)}`)
+      : appUrl("/api/folders");
+    fetchAllPages<Folder>(
+      foldersUrl,
+      (body) => {
+        if (!Array.isArray(body)) throw new Error("Invalid folder list");
+        return body as Folder[];
+      },
+      lifetime?.signal,
+    )
       .then((data) => {
-        if (!cancelled) setFolders(Array.isArray(data) ? data : []);
+        if (cancelled) return;
+        if (lifetime && !isCurrentClientLifetime(lifetime)) return;
+        setFolders(data);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, []);
-
+  }, [workspaceId]);
   const handleShapeCommentPlace = useCallback(
     (
       nodeId: string,
@@ -772,8 +810,10 @@ export function LiveMaidEditor({
   // Double-click routing for class diagrams: a class node opens the property panel; the diagram
   // title or a note enters inline text-edit mode. The browser does NOT reliably fire a native
   // `dblclick` here — the first click selects the node and mounts a selection overlay, so the
-  // second click lands on a different target and no `dblclick` is dispatched. So we detect a
-  // double-click by TIMING: two mousedowns at (nearly) the same point within 400 ms.
+  // second click lands on a different target and no native `dblclick` is dispatched. So we detect a
+  // double-click by TIMING: two mousedowns at (nearly) the same point. The window is generous
+  // (1.5 s) because the first click's selection re-render can delay the second press on slow
+  // hardware; a second click on an already-selected object has no other meaning.
   // `elementsFromPoint` then sees through any overlay div to find the real SVG target underneath.
   useEffect(() => {
     if (determineDiagramType(code) !== "classDiagram") return;
@@ -913,7 +953,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0; // reset so a third quick press doesn't re-trigger
       } else {
@@ -923,7 +963,14 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code]);
 
   // Open the ER relationship-label inline editor (US4) at a viewport point. The shared
@@ -1008,7 +1055,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0;
       } else {
@@ -1018,12 +1065,19 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code, openErEdgeLabelEditor]);
 
   // Double-click routing for state diagrams: the diagram TITLE, a NOTE, a COMPOSITE container, or a
   // regular STATE enters inline label-edit mode. Same TIMING detection as the class/ER routers (the
-  // first click mounts the selection overlay, so the browser never dispatches a native `dblclick`);
+  // first click mounts the selection overlay, so the browser never dispatches a native `dblclick`).
   // `elementsFromPoint` sees through the overlay to the underlying SVG element.
   useEffect(() => {
     if (determineDiagramType(code) !== "stateDiagram") return;
@@ -1177,7 +1231,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0;
       } else {
@@ -1187,7 +1241,14 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code]);
 
   // Double-click routing for timeline diagrams: the diagram title (`.timelineDiagramTitleText`)
@@ -1227,7 +1288,7 @@ export function LiveMaidEditor({
     const onDown = (e: MouseEvent) => {
       const now = Date.now();
       const near = Math.abs(e.clientX - last.x) <= 6 && Math.abs(e.clientY - last.y) <= 6;
-      if (last.t && now - last.t <= 400 && near) {
+      if (last.t && now - last.t <= 1500 && near) {
         route(e.clientX, e.clientY);
         last.t = 0;
       } else {
@@ -1237,7 +1298,14 @@ export function LiveMaidEditor({
       }
     };
     document.addEventListener("mousedown", onDown, true);
-    return () => document.removeEventListener("mousedown", onDown, true);
+    // Native dblclick as the primary trigger (the platform handles timing); the timing listener
+    // above remains a fallback for browsers where the overlay changes the event target.
+    const onDblClick = (e: MouseEvent) => route(e.clientX, e.clientY);
+    document.addEventListener("dblclick", onDblClick, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("dblclick", onDblClick, true);
+    };
   }, [code]);
 
   // Commit the state-diagram inline edit (title / state-or-composite label / note text / transition
@@ -2171,7 +2239,26 @@ export function LiveMaidEditor({
     });
     newCode = filteredLines.join("\n");
 
-    // 2. Remove inline HTML formatting tags from label
+    // 2. Drop `class <id> <classes>` assignments for this node (a reset should clear the
+    // class-based styling too, not only `style` lines). Shared statements keep their other ids.
+    const withoutClasses = newCode
+      .split("\n")
+      .flatMap((line) => {
+        const m = line.match(/^(\s*class\s+)([\w,\s]+?)(\s+)(\w+)\s*$/);
+        if (!m) return [line];
+        const ids = m[2]
+          .split(",")
+          .map((v) => v.trim())
+          .filter(Boolean);
+        if (!ids.includes(selectedNodeId)) return [line];
+        const remaining = ids.filter((id) => id !== selectedNodeId);
+        if (remaining.length === 0) return [];
+        return [`${m[1]}${remaining.join(",")}${m[3]}${m[4]}`];
+      })
+      .join("\n");
+    newCode = withoutClasses;
+
+    // 3. Remove inline HTML formatting tags from label
     const nodeRegex = new RegExp(
       `(^|[^a-zA-Z0-9_])(${escapeRegExp(selectedNodeId)}\\s*(?:\\@\\{\\s*shape:[^,]+,\\s*label:\\s*|\\(\\(\\(|\\[\\/|\\[\\\\|\\[\\(|\\[\\[|\\(\\[|\\(\\(|\\{\\{|\\[|\\(|\\{|\\>)\\s*["']?)([\\s\\S]*?)(["']?\\s*(?:\\)\\)\\)|\\)\\]|\\)\\)|\\}\\}|\\/\\]|\\\\\\]|\\]\\]|\\s*\\}|\\]|\\)|\\}))`,
       "m",
@@ -2232,9 +2319,41 @@ export function LiveMaidEditor({
       const { src, dst, occurrenceIndex } = parseEdgeId(selectedNodeId);
       if (!src || !dst) return;
       const updatedCode = updateLinkAnimation(code, src, dst, occurrenceIndex, animate);
+      const keepSelected = selectedNodeId;
       handleCodeChange(updatedCode);
+      // Animation adds (or removes) an explicit edge id, so Mermaid re-creates the edge element
+      // under a different data-id (`e_A_B_0` vs `L_A_B_0`) and the old selection id no longer
+      // resolves — the toolbar would vanish mid-edit. Re-select the rendered edge after the
+      // re-render using the same canonicalisation the click path uses.
+      const canonicalEdgeId = (el: Element) => {
+        const raw = (el.getAttribute("data-id") || el.id || "").replace("-hit-target", "");
+        const m = raw.match(/^L[_-]([a-zA-Z0-9]+)[_-]([a-zA-Z0-9]+)[_-](\d+)$/);
+        if (m) return `L_${m[1]}_${m[2]}_${2 * Math.floor(parseInt(m[3], 10) / 2)}`;
+        return raw.replace(/[-_]\d+$/, "");
+      };
+      // The re-render can take a few frames on a slow device; retry until the NEW edge exists.
+      // Match only the id family we are switching to, otherwise the stale element (still in the DOM
+      // for a frame) matches and the selection never moves.
+      const selector = animate
+        ? `[data-id="e_${src}_${dst}_${occurrenceIndex}"]`
+        : `[data-id^="L_${src}_${dst}_"]`;
+      let attempts = 0;
+      const reselect = () => {
+        const el = containerRef.current?.querySelector(selector);
+        if (el) {
+          setSelectedNodeId(canonicalEdgeId(el));
+          window.setTimeout(() => {}, 300);
+          return;
+        }
+        // A Mermaid re-render can take a second or two on a large diagram; keep looking.
+        if (attempts++ < 60) window.setTimeout(reselect, 100);
+        else {
+          setSelectedNodeId(keepSelected);
+        }
+      };
+      window.setTimeout(reselect, 40);
     },
-    [code, handleCodeChange, selectedNodeId],
+    [code, containerRef, handleCodeChange, selectedNodeId, setSelectedNodeId],
   );
 
   const handleDeleteEdge = useCallback(() => {
@@ -2450,6 +2569,8 @@ export function LiveMaidEditor({
     async (composer: NonNullable<typeof commentComposer>, content: string) => {
       const trimmed = content.trim();
       if (!trimmed) return;
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       const tempCommentId = `temp-comment-${nanoid()}`;
       const tempMessageId = `temp-message-${nanoid()}`;
       const now = new Date().toISOString();
@@ -2477,17 +2598,22 @@ export function LiveMaidEditor({
       setCommentComposer(null);
       setActiveCommentId(tempCommentId);
       try {
-        const response = await fetch(`/api/diagrams/${documentId}/comments`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            content: trimmed,
-            authorId: "anonymous",
-            anchor: composer.anchor,
-          }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              content: trimmed,
+              anchor: composer.anchor,
+            }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to create comment");
         const created = (await response.json()) as DiagramComment;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!created) throw new Error("Failed to create comment");
         replaceCommentInDoc(tempCommentId, created);
         setActiveCommentId(created.id);
@@ -2498,6 +2624,7 @@ export function LiveMaidEditor({
           },
         });
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         setDoc((prev) =>
           prev
             ? {
@@ -2598,6 +2725,8 @@ export function LiveMaidEditor({
     async (commentId: string) => {
       const content = (commentReplyDrafts[commentId] ?? "").trim();
       if (!content) return;
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       const originalComment = doc?.comments.find((comment) => comment.id === commentId);
       if (!originalComment) return;
       const tempMessageId = `temp-message-${nanoid()}`;
@@ -2619,21 +2748,27 @@ export function LiveMaidEditor({
       replaceCommentInDoc(commentId, optimisticComment);
       setCommentReplyDrafts((current) => ({ ...current, [commentId]: "" }));
       try {
-        const response = await fetch(`/api/diagrams/${documentId}/comments`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            commentId,
-            content,
-            authorId: "anonymous",
-          }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              commentId,
+              content,
+            }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to update comment");
         const updated = (await response.json()) as DiagramComment | null;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!updated) throw new Error("Failed to update comment");
         replaceCommentInDoc(commentId, updated);
         toast.success("Reply added");
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         replaceCommentInDoc(commentId, originalComment);
         setCommentReplyDrafts((current) => ({ ...current, [commentId]: previousDraft }));
         toast.error("Failed to add reply");
@@ -2644,18 +2779,27 @@ export function LiveMaidEditor({
 
   const toggleCommentResolved = useCallback(
     async (commentId: string, resolved: boolean) => {
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       try {
-        const response = await fetch(`/api/diagrams/${documentId}/comments`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ commentId, resolved }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ commentId, resolved }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to update comment");
         const updated = (await response.json()) as DiagramComment | null;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (updated) {
           replaceCommentInDoc(commentId, updated);
         }
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         toast.error("Failed to update comment");
       }
     },
@@ -2664,18 +2808,27 @@ export function LiveMaidEditor({
 
   const toggleCommentStar = useCallback(
     async (commentId: string, starred: boolean) => {
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
       try {
-        const response = await fetch(`/api/diagrams/${documentId}/comments`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ commentId, starred }),
-        });
+        const response = await apiFetch(
+          appUrl(`/api/diagrams/${documentId}/comments`),
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ commentId, starred }),
+          },
+          lifetime,
+        );
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (!response.ok) throw new Error("Failed to update comment");
         const updated = (await response.json()) as DiagramComment | null;
+        if (!isCurrentClientLifetime(lifetime)) return;
         if (updated) {
           replaceCommentInDoc(commentId, updated);
         }
       } catch {
+        if (!isCurrentClientLifetime(lifetime)) return;
         toast.error("Failed to update comment");
       }
     },
@@ -2690,48 +2843,79 @@ export function LiveMaidEditor({
     }
   }, []);
 
-  const persistHistoryEntries = useCallback(
-    async (updatedHistory: VersionHistoryEntry[]) => {
-      if (!doc) return;
+  const historyPatchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-      try {
-        const response = await fetch(`/api/diagrams/${documentId}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ versionHistory: updatedHistory }),
-        });
+  const persistHistoryPatch = useCallback(
+    (patch: { id: string; label?: string | null; starred?: boolean }) => {
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
 
-        if (!response.ok) {
-          throw new Error("Failed to update version history");
+      // Serialize per-owner metadata sends so two rapid edits cannot race; the server remains the
+      // authority for ids/code/timestamps and only merges the supplied fields.
+      historyPatchQueueRef.current = historyPatchQueueRef.current.then(async () => {
+        if (!isCurrentClientLifetime(lifetime)) return;
+        try {
+          const response = await apiFetch(
+            appUrl(`/api/diagrams/${documentId}`),
+            {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ historyPatch: patch }),
+            },
+            lifetime,
+          );
+
+          if (!isCurrentClientLifetime(lifetime)) return;
+          if (!response.ok) {
+            throw new Error("Failed to update version history");
+          }
+
+          const updated = (await response.json()) as { versionHistory?: VersionHistoryEntry[] };
+          if (!isCurrentClientLifetime(lifetime)) return;
+          // Merge only the acknowledged snapshot array; unsaved code/name/document fields stay.
+          setDoc((current) =>
+            current
+              ? { ...current, versionHistory: updated.versionHistory ?? current.versionHistory }
+              : current,
+          );
+          setHistoryDrafts((current) => {
+            const next = { ...current };
+            (updated.versionHistory ?? []).forEach((version, index) => {
+              if (next[version.id] === undefined) {
+                next[version.id] = defaultHistoryLabel(version, index);
+              }
+            });
+            return next;
+          });
+        } catch (error) {
+          if (!isCurrentClientLifetime(lifetime)) return;
+          toast.error("Failed to update version history");
         }
-
-        const updatedDoc = await response.json();
-        setDoc(updatedDoc);
-        setHistoryDrafts(
-          Object.fromEntries(
-            (updatedDoc.versionHistory ?? []).map((version: VersionHistoryEntry, index: number) => [
-              version.id,
-              defaultHistoryLabel(version, index),
-            ]),
-          ),
-        );
-      } catch (error) {
-        toast.error("Failed to update version history");
-      }
+      });
     },
-    [defaultHistoryLabel, doc, documentId, setDoc],
+    [defaultHistoryLabel, documentId, setDoc],
   );
 
   const handleRollbackToVersion = useCallback(
-    (versionCode: string) => {
-      setIsHistoryOpen(false);
-      setPreviewVersionId(null);
-      handleCodeChange(versionCode);
-      toast.success("Rolled back successfully", {
-        description: "The diagram has been restored to the selected version.",
-      });
+    async (versionCode: string) => {
+      const outcome = await rollbackToCode(versionCode);
+      if (outcome === "saved") {
+        setIsHistoryOpen(false);
+        setPreviewVersionId(null);
+        toast.success("Rolled back successfully", {
+          description: "The diagram has been restored to the selected version.",
+        });
+        return;
+      }
+      // A cancelled/denied owner redirects or tears down; every other outcome is a real failure.
+      if (outcome === "cancelled") return;
+      toast.error(
+        outcome === "conflict"
+          ? "Rollback conflict: the server changed, so nothing was overwritten"
+          : "Failed to roll back",
+      );
     },
-    [handleCodeChange],
+    [rollbackToCode],
   );
 
   useEffect(() => {
@@ -2749,14 +2933,7 @@ export function LiveMaidEditor({
     const renderPreview = async () => {
       try {
         setPreviewParseError(null);
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: "default",
-          securityLevel: "loose",
-          flowchart: { htmlLabels: true },
-        });
-        await mermaid.parse(previewVersion.code, { suppressErrors: true });
-        const { svg } = await mermaid.render(`history-preview-${Date.now()}`, previewVersion.code);
+        const { svg } = await renderSafeMermaid(nextMermaidRenderId(), previewVersion.code);
         if (!cancelled) {
           setPreviewSvgContent(svg);
         }
@@ -2782,30 +2959,30 @@ export function LiveMaidEditor({
       if (!doc) return;
 
       const trimmedLabel = label.trim();
-      const updatedHistory = (doc.versionHistory ?? []).map((version) =>
-        version.id === versionId ? { ...version, label: trimmedLabel || undefined } : version,
-      );
+      if (trimmedLabel.length > 256) {
+        toast.error("Version name is too long");
+        return;
+      }
 
       setHistoryDrafts((current) => ({
         ...current,
         [versionId]: trimmedLabel || current[versionId] || "",
       }));
-      void persistHistoryEntries(updatedHistory);
+      // Empty/null clears the server label; only the label field is sent.
+      void persistHistoryPatch({ id: versionId, label: trimmedLabel || null });
     },
-    [doc, persistHistoryEntries],
+    [doc, persistHistoryPatch],
   );
 
   const handleToggleHistoryStar = useCallback(
     (versionId: string) => {
       if (!doc) return;
-
-      const updatedHistory = (doc.versionHistory ?? []).map((version) =>
-        version.id === versionId ? { ...version, starred: !version.starred } : version,
-      );
-
-      void persistHistoryEntries(updatedHistory);
+      const version = (doc.versionHistory ?? []).find((entry) => entry.id === versionId);
+      if (!version) return;
+      // Only the star flag is sent; the server derives the timestamp.
+      void persistHistoryPatch({ id: versionId, starred: !version.starred });
     },
-    [doc, persistHistoryEntries],
+    [doc, persistHistoryPatch],
   );
 
   const handleFontChange = (font: (typeof FONT_OPTIONS)[0]) => {
@@ -3195,9 +3372,9 @@ export function LiveMaidEditor({
     let latestEditingText = inlineInputRef.current?.innerHTML ?? editingText;
 
     // Sanitize before anything is written back into the diagram source: the
-    // label is rendered as live HTML by Mermaid (securityLevel: "loose",
-    // htmlLabels: true), so scripts, iframes, event-handler attributes and
-    // other active/disallowed content must never be stored.
+    // label is rendered as HTML by Mermaid (htmlLabels: true, strict security),
+    // so scripts, iframes, event-handler attributes and other active/disallowed
+    // content must never be stored.
     latestEditingText = sanitizeHtml(latestEditingText);
 
     // The browser auto-closes unclosed HTML tags (e.g. <div>...) when set as innerHTML.
@@ -4174,53 +4351,8 @@ export function LiveMaidEditor({
       // Flowchart subgraph container deletion: unwrap children to the parent scope.
       newCode = deleteFlowchartSubgraph(code, selectedNodeId);
     } else {
-      // Flowchart deletion logic
-      const escapedDeleteId = escapeRegExp(selectedNodeId);
-      const toRegex = new RegExp(
-        `([a-zA-Z0-9_]+)\\s*(-->|==>|-\\.->)\\s*${escapedDeleteId}([^a-zA-Z0-9_]|$)`,
-        "g",
-      );
-      const fromRegex = new RegExp(
-        `(^|[^a-zA-Z0-9_])${escapedDeleteId}\\s*(-->|==>|-\\.->)\\s*([a-zA-Z0-9_]+)`,
-        "g",
-      );
-
-      const parents = [];
-      let matchTo;
-      while ((matchTo = toRegex.exec(code)) !== null) {
-        parents.push({ id: matchTo[1], arrow: matchTo[2] });
-      }
-
-      const children = [];
-      let matchFrom;
-      while ((matchFrom = fromRegex.exec(code)) !== null) {
-        children.push({ id: matchFrom[3], arrow: matchFrom[2] });
-      }
-
-      const nodesToPreserve = new Set([...parents.map((p) => p.id), ...children.map((c) => c.id)]);
-      const preservedDefinitions = [];
-      for (const nodeId of nodesToPreserve) {
-        const nodeRegex = new RegExp(
-          `(^|[^a-zA-Z0-9_])(${nodeId}\\s*(?:\\@\\{\\s*shape:[^,]+,\\s*label:\\s*|\\(\\(\\(|\\[\\/|\\[\\\\|\\[\\(|\\[\\[|\\(\\[|\\(\\(|\\{\\{|\\[|\\(|\\{|\\>)\\s*["']?)([\\s\\S]*?)(["']?\\s*(?:\\)\\)\\)|\\)\\]|\\)\\)|\\}\\}|\\/\\]|\\\\\\]|\\]\\]|\\s*\\}|\\]|\\)|\\}))`,
-          "m",
-        );
-        const match = newCode.match(nodeRegex);
-        if (match) {
-          preservedDefinitions.push(`\n    ${match[2]}${match[3]}${match[4]}`);
-        } else {
-          preservedDefinitions.push(`\n    ${nodeId}`);
-        }
-      }
-
-      const lines = newCode.split("\n");
-      const filteredLines = lines.filter((line) => {
-        const mentionRegex = new RegExp(
-          `(^|[^a-zA-Z0-9_])${escapeRegExp(selectedNodeId)}([^a-zA-Z0-9_]|$)`,
-        );
-        return !mentionRegex.test(line);
-      });
-
-      newCode = filteredLines.join("\n") + preservedDefinitions.join("");
+      // Flowchart node deletion: keep every other endpoint's inline definition.
+      newCode = deleteFlowchartNode(code, selectedNodeId);
     }
 
     handleCodeChange(newCode);
@@ -4244,7 +4376,7 @@ export function LiveMaidEditor({
     (url: string, message: string) => {
       setNavigatingState({ isNavigating: true, message });
       setTimeout(() => {
-        router.push(url);
+        router.push(appUrl(url));
       }, 400);
     },
     [router],
@@ -4268,8 +4400,15 @@ export function LiveMaidEditor({
     setPendingNavigation(null);
     setIsExitConfirmOpen(false);
     if (next.url === "__browser_back__") {
-      allowBrowserBackRef.current = true;
-      window.history.back();
+      const target = leftUrlRef.current;
+      leftUrlRef.current = null;
+      leavingEditorRef.current = true;
+      if (target && target !== window.location.href) {
+        window.location.assign(target);
+      } else {
+        // The first Back landed on our own guard entry (same URL); skip it and the editor entry.
+        window.history.go(-2);
+      }
       return;
     }
     performNavigation(next.url, next.message);
@@ -4285,6 +4424,8 @@ export function LiveMaidEditor({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return null;
     }
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return null;
     if (!doc) return null;
 
     const token =
@@ -4292,17 +4433,21 @@ export function LiveMaidEditor({
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-    window.localStorage.setItem(
-      `livemaid:duplicate:${token}`,
-      JSON.stringify({
-        name: `${doc.name} (Copy)`,
-        code,
-        type: doc.type,
-        folderId: doc.folderId ?? null,
-      }),
-    );
+    const saved = saveDuplicateSnapshot(lifetime.owner, doc.id, token, {
+      name: `${doc.name} (Copy)`,
+      code,
+      type: doc.type,
+      folderId: doc.folderId ?? null,
+    });
 
-    return `/editor/${doc.id}/duplicate?token=${encodeURIComponent(token)}`;
+    // If storage was unavailable, navigate without a token: the page copies the live source
+    // instead of erroring on an absent snapshot.
+    const tokenQuery = saved ? `?token=${encodeURIComponent(token)}` : "";
+    return appUrl(
+      workspaceId
+        ? `/workspace/${workspaceId}/editor/${doc.id}/duplicate${tokenQuery}`
+        : `/editor/${doc.id}/duplicate${tokenQuery}`,
+    );
   };
 
   const handleCreateSubmit = async (payload: CreateDiagramPayload) => {
@@ -4311,28 +4456,41 @@ export function LiveMaidEditor({
       return;
     }
     if (!payload.name.trim()) return;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return;
     try {
-      const res = await fetch("/api/diagrams", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: payload.name,
-          type: payload.type,
-          templateId: payload.templateId,
-          code: payload.code,
-          folderId: doc?.folderId ?? null,
-        }),
-      });
+      const res = await apiFetch(
+        appUrl("/api/diagrams"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: payload.name,
+            type: payload.type,
+            templateId: payload.templateId,
+            code: payload.code,
+            folderId: doc?.folderId ?? null,
+            ...(workspaceId && { workspaceId }),
+          }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return;
       if (res.ok) {
         const newDiagram = await res.json();
+        if (!isCurrentClientLifetime(lifetime)) return;
         setIsNewDiagramOpen(false);
         // Notify any open Dashboard tabs that the file list should refresh.
         broadcastDashboardRefresh();
-        handleNavigate(`/editor/${newDiagram.id}`, "Loading Workspace...");
+        const editorUrl = workspaceId
+          ? `/workspace/${workspaceId}/editor/${newDiagram.id}`
+          : `/editor/${newDiagram.id}`;
+        handleNavigate(editorUrl, "Loading Workspace...");
       } else {
         toast.error("Failed to create diagram");
       }
     } catch {
+      if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to create diagram");
     }
   };
@@ -4351,12 +4509,19 @@ export function LiveMaidEditor({
     const trimmed = name.trim();
     if (!trimmed) return false;
     if (trimmed === doc?.name) return true;
+    const lifetime = captureClientLifetime();
+    if (!lifetime) return false;
     try {
-      const res = await fetch(`/api/diagrams/${documentId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed }),
-      });
+      const res = await apiFetch(
+        appUrl(`/api/diagrams/${documentId}`),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: trimmed }),
+        },
+        lifetime,
+      );
+      if (!isCurrentClientLifetime(lifetime)) return false;
       if (res.ok) {
         setDoc((prev) => (prev ? { ...prev, name: trimmed } : prev));
         toast.success("Diagram renamed");
@@ -4365,86 +4530,9 @@ export function LiveMaidEditor({
       toast.error("Failed to rename");
       return false;
     } catch (e) {
+      if (!isCurrentClientLifetime(lifetime)) return false;
       toast.error("Failed to rename");
       return false;
-    }
-  };
-
-  const handleExport = async () => {
-    getTelemetry()?.addBreadcrumb({
-      category: "export",
-      message: "Export triggered",
-      data: { format: exportFormat, background: exportBg },
-    });
-
-    let finalSvgContent = svgContent;
-
-    // Inject background if needed for SVG/PNG
-    if (exportBg !== "transparent") {
-      const bgRect = `<rect width="100%" height="100%" fill="${exportBg}" />`;
-      finalSvgContent = finalSvgContent.replace(/(<svg[^>]*>)/, `$1${bgRect}`);
-    }
-
-    if (exportFormat === "SVG") {
-      const blob = new Blob([finalSvgContent], { type: "image/svg+xml" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${doc?.name || "diagram"}.svg`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } else if (exportFormat === "PNG") {
-      try {
-        const svgContainer = containerRef.current?.querySelector("svg");
-        if (!svgContainer) throw new Error("No SVG found");
-
-        let w = 800;
-        let h = 600;
-        const viewBoxMatch = svgContainer.outerHTML.match(
-          /viewBox="[\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)"/,
-        );
-        if (viewBoxMatch) {
-          w = parseFloat(viewBoxMatch[1]);
-          h = parseFloat(viewBoxMatch[2]);
-        }
-
-        // Use html-to-image to properly render foreignObjects and bypass canvas taint
-        const dataUrl = await htmlToImage.toPng(svgContainer as unknown as HTMLElement, {
-          backgroundColor: exportBg === "transparent" ? undefined : exportBg,
-          pixelRatio: 5,
-          skipFonts: true,
-          fontEmbedCSS: "",
-          width: w,
-          height: h,
-          style: {
-            transform: "none",
-            transformOrigin: "top left",
-            width: `${w}px`,
-            height: `${h}px`,
-          },
-        });
-
-        const a = document.createElement("a");
-        a.href = dataUrl;
-        a.download = `${doc?.name || "diagram"}.png`;
-        a.click();
-      } catch (err) {
-        console.error("PNG export error", err);
-        getTelemetry()?.captureError(err instanceof Error ? err : new Error("PNG export failed"), {
-          format: exportFormat,
-        });
-        toast.error("Failed to export PNG");
-      }
-    } else if (exportFormat === "MMD") {
-      const blob = new Blob([code], { type: "text/plain" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${doc?.name || "diagram"}.mmd`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } else {
-      toast.info(`${exportFormat} export coming soon!`);
     }
   };
 
@@ -4627,10 +4715,18 @@ export function LiveMaidEditor({
   }, [hasUnsavedChangesRef]);
 
   useEffect(() => {
+    // Capture the editor URL before pushing the sentinel: after a popstate the address bar already
+    // points at the entry the user tried to reach, so we need this to restore/leave correctly.
+    const editorUrl = window.location.href;
     const guardState = { __editorGuard: true };
-    window.history.pushState(guardState, "", window.location.href);
+    // React StrictMode mounts effects twice in development; pushing twice would make Back need two
+    // presses. Only install the sentinel when it is not already the current entry.
+    if (!(window.history.state && window.history.state.__editorGuard)) {
+      window.history.pushState(guardState, "", editorUrl);
+    }
 
     const handlePopState = () => {
+      if (leavingEditorRef.current) return;
       if (allowBrowserBackRef.current) {
         allowBrowserBackRef.current = false;
         return;
@@ -4642,12 +4738,13 @@ export function LiveMaidEditor({
         return;
       }
 
+      leftUrlRef.current = window.location.href;
       setPendingNavigation({
         url: "__browser_back__",
         message: "Leaving editor...",
       });
       setIsExitConfirmOpen(true);
-      window.history.pushState(guardState, "", window.location.href);
+      window.history.pushState(guardState, "", editorUrl);
     };
 
     window.addEventListener("popstate", handlePopState);
@@ -4693,7 +4790,7 @@ export function LiveMaidEditor({
             The diagram you&apos;re looking for doesn&apos;t exist or may have been deleted.
           </p>
         </div>
-        <Button onClick={() => router.push("/")} className="mt-1">
+        <Button onClick={() => router.push(appUrl("/"))} className="mt-1">
           Back to Workspace
         </Button>
       </div>
@@ -4744,14 +4841,6 @@ export function LiveMaidEditor({
           setIsRenameOpen(true);
         }}
         onRenameInline={renameDiagram}
-        onExport={() => {
-          getTelemetry()?.addBreadcrumb({
-            category: "interaction",
-            message: "Export panel opened",
-            data: { diagramType: determineDiagramType(code) },
-          });
-          setIsExportOpen(true);
-        }}
         onVersionHistory={() => {
           getTelemetry()?.addBreadcrumb({
             category: "interaction",
@@ -5076,8 +5165,8 @@ export function LiveMaidEditor({
           {isCodePanelOpen && (
             <>
               <ResizablePanel
-                defaultSize={26}
-                minSize={15}
+                defaultSize="26%"
+                minSize="15%"
                 className="bg-background flex flex-col border-r border-border"
               >
                 <EditorCodePanel
@@ -5093,10 +5182,13 @@ export function LiveMaidEditor({
           )}
 
           <ResizablePanel
-            defaultSize={isCodePanelOpen ? 74 : 100}
+            defaultSize={isCodePanelOpen ? "74%" : "100%"}
             className="bg-white relative overflow-hidden text-zinc-900 min-w-0"
           >
-            <div className="absolute top-4 left-4 z-10 flex gap-3 pointer-events-auto">
+            <div
+              data-canvas-toolbar
+              className="absolute top-4 left-4 z-10 flex gap-3 pointer-events-auto"
+            >
               <div className="flex items-center gap-2 rounded-xl bg-background p-2 border border-border shadow-sm">
                 <Button
                   variant="ghost"
@@ -5331,8 +5423,8 @@ export function LiveMaidEditor({
               onApplyClassEdits={handleApplyClassEdits}
               onCloseClassPanel={handleDeselect}
               onClassPanelValidityChange={handleClassPanelValidityChange}
-              onAddClassRelationship={handleAddClassRelationship}
               onLinkNoteToClass={handleLinkNoteToClass}
+              onAddClassRelationship={handleAddClassRelationship}
               onCreateClassLinked={handleCreateClassLinked}
               onCreateNoteForClass={handleCreateNoteForClass}
               onUpdateClassRelationshipType={handleUpdateClassRelationshipType}
@@ -5572,6 +5664,40 @@ export function LiveMaidEditor({
         </DialogContent>
       </Dialog>
 
+      <Dialog open={unavailable}>
+        <DialogContent
+          showCloseButton={false}
+          className="sm:max-w-2xl"
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="flex justify-center" aria-hidden="true">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-500/10">
+              <TriangleAlert className="h-6 w-6 text-red-500" />
+            </div>
+          </div>
+          <DialogHeader>
+            <DialogTitle>This diagram may have been deleted or is no longer available</DialogTitle>
+            <DialogDescription>
+              {offlinePending
+                ? "Your changes could not be saved. Return to the workspace."
+                : "Return to the workspace."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                hasUnsavedChangesRef.current = false;
+                window.location.assign(appUrl("/"));
+              }}
+            >
+              Back to Workspace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Offline conflict dialog — the server changed while the user was offline. */}
       <Dialog
         open={conflict !== null}
@@ -5634,114 +5760,6 @@ export function LiveMaidEditor({
               onClick={() => void resolveConflict("mine")}
             >
               Keep mine
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Export Dialog */}
-      <Dialog open={isExportOpen} onOpenChange={setIsExportOpen}>
-        <DialogContent className="sm:max-w-[1200px] w-[90vw] max-w-[1200px]">
-          <DialogHeader>
-            <DialogTitle>Export diagram</DialogTitle>
-          </DialogHeader>
-          <div className="flex gap-6 py-4">
-            {/* Left Column (Options) */}
-            <div className="w-1/3 flex flex-col gap-4">
-              <div>
-                <p className="text-sm font-semibold mb-2">Export format</p>
-                <div className="flex flex-col gap-2">
-                  {[
-                    { id: "PNG", label: "PNG", desc: "High quality raster image" },
-                    { id: "SVG", label: "SVG", desc: "Scalable vector graphics" },
-                    { id: "MMD", label: "MMD", desc: "Mermaid syntax code" },
-                  ].map((fmt) => (
-                    <div
-                      key={fmt.id}
-                      onClick={() => {
-                        setExportFormat(fmt.id);
-                        if (fmt.id !== "PNG" && exportBg === "transparent") setExportBg("white");
-                      }}
-                      className={`p-3 border rounded-lg cursor-pointer transition-colors ${exportFormat === fmt.id ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-950/30" : "border-border hover:border-foreground/20"}`}
-                    >
-                      <div className="flex items-center gap-2 mb-1">
-                        <div
-                          className={`w-4 h-4 rounded-full border flex items-center justify-center ${exportFormat === fmt.id ? "border-indigo-500" : "border-border"}`}
-                        >
-                          {exportFormat === fmt.id && (
-                            <div className="w-2 h-2 rounded-full bg-indigo-500" />
-                          )}
-                        </div>
-                        <span className="font-semibold text-foreground">{fmt.label}</span>
-                      </div>
-                      <p className="text-xs text-muted-foreground ml-6">{fmt.desc}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="text-sm font-semibold mb-2">Background color</p>
-                <div className="flex gap-2">
-                  {(exportFormat === "PNG"
-                    ? ["transparent", "white", "black"]
-                    : ["white", "black"]
-                  ).map((c) => (
-                    <div
-                      key={c}
-                      onClick={() => setExportBg(c)}
-                      className={`w-8 h-8 rounded-md border-2 cursor-pointer ${exportBg === c ? "border-indigo-500" : "border-border"} ${c === "white" ? "bg-white" : c === "black" ? "bg-black" : ""}`}
-                      style={
-                        c === "transparent"
-                          ? {
-                              backgroundImage:
-                                "conic-gradient(#e5e7eb 90deg, #fff 90deg 180deg, #e5e7eb 180deg 270deg, #fff 270deg)",
-                              backgroundSize: "10px 10px",
-                            }
-                          : undefined
-                      }
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-            {/* Right Column (Preview) */}
-            <div className="w-2/3 flex flex-col">
-              <p className="text-sm font-semibold mb-2">Preview</p>
-              <div
-                className="flex-grow border border-border rounded-lg overflow-hidden relative flex items-center justify-center min-h-[300px]"
-                style={{
-                  backgroundColor: exportBg === "transparent" ? "transparent" : exportBg,
-                  backgroundImage:
-                    exportBg === "transparent"
-                      ? "conic-gradient(#e5e7eb 90deg, #fff 90deg 180deg, #e5e7eb 180deg 270deg, #fff 270deg)"
-                      : "none",
-                  backgroundSize: "10px 10px",
-                }}
-              >
-                <div
-                  dangerouslySetInnerHTML={{ __html: svgContent }}
-                  className="max-w-full max-h-full object-contain p-4 relative z-10"
-                />
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="absolute top-2 right-2 bg-white/80 backdrop-blur-sm z-20"
-                  onClick={() => {
-                    navigator.clipboard.writeText(svgContent);
-                    toast.success("SVG code copied to clipboard!");
-                  }}
-                >
-                  <Copy className="w-4 h-4" />
-                </Button>
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsExportOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleExport} className="bg-black text-white hover:bg-zinc-800">
-              Export
             </Button>
           </DialogFooter>
         </DialogContent>

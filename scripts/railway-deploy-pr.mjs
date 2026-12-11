@@ -87,6 +87,84 @@ export async function resolveServiceId(tokenInfo, projectId, serviceName) {
   return match.id;
 }
 
+function normalizeDomain(domain) {
+  if (typeof domain !== "string") return undefined;
+  const cleaned = domain
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "")
+    .trim();
+  return cleaned || undefined;
+}
+
+export function parseDomainList(jsonText) {
+  try {
+    const parsed = JSON.parse(jsonText);
+    const list = Array.isArray(parsed) ? parsed : parsed?.domains;
+    if (!Array.isArray(list)) return undefined;
+    for (const entry of list) {
+      const domain = normalizeDomain(typeof entry === "string" ? entry : entry?.domain);
+      if (domain) return domain;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolvePrBaseUrl({ serviceName, environmentName, domain }) {
+  const resolved = normalizeDomain(domain) ?? `${serviceName}-${environmentName}.up.railway.app`;
+  return `https://${resolved}`;
+}
+
+export function fetchServiceDomain({ projectId, environmentName, serviceName, env }) {
+  try {
+    const result = spawnSync(
+      "railway",
+      [
+        "domain",
+        "list",
+        "--project",
+        projectId,
+        "--environment",
+        environmentName,
+        "--service",
+        serviceName,
+        "--json",
+      ],
+      { env, encoding: "utf8" },
+    );
+    if (result.status !== 0 || !result.stdout) return undefined;
+    return parseDomainList(result.stdout);
+  } catch {
+    return undefined;
+  }
+}
+
+export function setBaseUrlVariable({ baseUrl, projectId, environmentName, serviceName, env }) {
+  const result = spawnSync(
+    "railway",
+    [
+      "variable",
+      "set",
+      `BASE_URL=${baseUrl}`,
+      "--skip-deploys",
+      "--project",
+      projectId,
+      "--environment",
+      environmentName,
+      "--service",
+      serviceName,
+    ],
+    { stdio: "inherit", env },
+  );
+  if (result.status !== 0) {
+    throw new Error(
+      `railway variable set BASE_URL failed with exit code ${result.status ?? result.error?.message}`,
+    );
+  }
+}
+
 export async function updateRegion(tokenInfo, serviceId, environmentId, regionId) {
   const input = {
     multiRegionConfig: { [regionId]: { numReplicas: 1 } },
@@ -138,6 +216,23 @@ async function main() {
     RAILWAY_API_TOKEN: tokenInfo.isProject ? undefined : tokenInfo.token,
     RAILWAY_TOKEN: tokenInfo.isProject ? tokenInfo.token : undefined,
   };
+
+  const domain = fetchServiceDomain({
+    projectId,
+    environmentName: env.name,
+    serviceName,
+    env: childEnv,
+  });
+  const baseUrl = resolvePrBaseUrl({ serviceName, environmentName: env.name, domain });
+  console.log(`Setting BASE_URL=${baseUrl} on ${env.name} before deploy`);
+  setBaseUrlVariable({
+    baseUrl,
+    projectId,
+    environmentName: env.name,
+    serviceName,
+    env: childEnv,
+  });
+
   const result = spawnSync(
     "railway",
     [

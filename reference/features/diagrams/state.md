@@ -1,6 +1,6 @@
 # State Diagram Plugin
 
-## 3. State Diagrams
+## State Diagrams
 
 - State diagrams are implemented as a dedicated plugin registered under `stateDiagram`, while
   the emitted Mermaid header remains `stateDiagram-v2`.
@@ -20,6 +20,7 @@
   block. Concurrency emits a pre-seeded composite containing a `--` divider because Mermaid
   concurrency is a composite-region divider, not an independent node shape. Fork emits the fork node
   plus two outgoing target-state transitions so the fork is useful immediately.
-- Composite container selection intentionally shows only Rename and a destructive Delete action in
-  the floating toolbar. State-specific actions such as Style, Note, Divider, and Move into
-  composite stay off the composite container toolbar.
+- Composite container selection shows Rename, a destructive Delete, Move into composite, Style,
+  Note, and a Divider action that inserts `addConcurrencyDivider`'s `--` region, in the floating
+  toolbar (same visual actions as a regular state; `node-style-toolbar.spec.ts` asserts this and
+  `state-divider.spec.ts` covers the divider edit).

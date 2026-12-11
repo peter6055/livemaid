@@ -1,4 +1,7 @@
 node_modules
+.git
+.gitignore
+tmp
 .github
 .next
 
@@ -8,6 +11,7 @@ playwright-report
 test-results
 
 .config
+.openchamber
 *.log
 tsconfig.tsbuildinfo
 

@@ -7,6 +7,7 @@ import {
   Braces,
   GitBranch,
   ListTree,
+  Loader2,
   Network,
   PieChart,
   Route,
@@ -41,7 +42,8 @@ interface CreateDiagramDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultName?: string;
-  onCreate: (payload: CreateDiagramPayload) => void | Promise<void>;
+  pending?: boolean;
+  onCreate: (payload: CreateDiagramPayload) => void | boolean | Promise<void | boolean>;
 }
 
 const PRIMARY_TYPES = [
@@ -157,6 +159,7 @@ export function CreateDiagramDialog({
   open,
   onOpenChange,
   defaultName = "Untitled Diagram",
+  pending = false,
   onCreate,
 }: CreateDiagramDialogProps) {
   const [name, setName] = useState(defaultName);
@@ -179,21 +182,22 @@ export function CreateDiagramDialog({
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (pending) return;
     if (!nextOpen) reset();
     onOpenChange(nextOpen);
   };
 
   const submit = async () => {
     const trimmedName = name.trim();
-    if (!trimmedName) return;
+    if (!trimmedName || pending) return;
 
-    await onCreate({
+    const created = await onCreate({
       name: trimmedName,
       type: selectedTemplate?.type ?? selected.id,
       templateId: selectedTemplate?.id,
       code: selectedTemplate ? undefined : selected.defaultCode,
     });
-    reset();
+    if (created !== false) reset();
   };
 
   const renderOption = (item: DiagramCatalogItem) => {
@@ -204,6 +208,7 @@ export function CreateDiagramDialog({
       <button
         key={item.id}
         type="button"
+        disabled={pending}
         onClick={() => setSelectedId(item.id)}
         className={`group rounded-xl border p-4 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-background h-full ${
           active
@@ -229,7 +234,11 @@ export function CreateDiagramDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="flex max-h-[calc(100vh-2rem)] flex-col overflow-hidden sm:max-w-6xl">
+      <DialogContent
+        aria-busy={pending}
+        showCloseButton={!pending}
+        className="flex max-h-[calc(100vh-2rem)] flex-col overflow-hidden sm:max-w-6xl"
+      >
         <DialogHeader>
           <DialogTitle>Create diagram</DialogTitle>
         </DialogHeader>
@@ -242,6 +251,7 @@ export function CreateDiagramDialog({
               </label>
               <Input
                 id="create-diagram-name"
+                disabled={pending}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Untitled Diagram"
@@ -272,6 +282,7 @@ export function CreateDiagramDialog({
 
             <button
               type="button"
+              disabled={pending}
               onClick={() => setSelectedId("blank")}
               className={`w-full rounded-xl border p-4 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
                 selectedId === "blank"
@@ -310,15 +321,23 @@ export function CreateDiagramDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => handleOpenChange(false)}>
+          <Button variant="outline" disabled={pending} onClick={() => handleOpenChange(false)}>
             Cancel
           </Button>
           <Button
             onClick={() => void submit()}
-            disabled={!canCreate}
+            disabled={!canCreate || pending}
+            aria-label={pending ? "Creating diagram" : undefined}
             className="bg-[#7a3dff] hover:bg-[#6b33e6] text-white"
           >
-            Create diagram
+            {pending ? (
+              <>
+                <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
+                <span role="status">Creating diagram</span>
+              </>
+            ) : (
+              "Create diagram"
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

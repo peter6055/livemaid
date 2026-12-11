@@ -20,7 +20,6 @@ interface ClassConnectDragDeps {
   setClassConnect: Dispatch<SetStateAction<ConnectDragPreview>>;
   setClassConnectMenu: Dispatch<SetStateAction<ClassConnectMenuState | null>>;
   onLinkNoteToClass?: (noteIndex: number, className: string) => void;
-  onAddClassRelationship?: (source: string, target: string, operator: string) => void;
 }
 
 export function makeClassConnectDrag({
@@ -30,7 +29,6 @@ export function makeClassConnectDrag({
   setClassConnect,
   setClassConnectMenu,
   onLinkNoteToClass,
-  onAddClassRelationship,
 }: ClassConnectDragDeps) {
   return (
     e: React.MouseEvent<HTMLButtonElement>,
@@ -143,10 +141,14 @@ export function makeClassConnectDrag({
         return;
       }
       if (tgt?.kind === "class") {
-        // Dropping onto an existing class creates the connection directly with the default
-        // association operator (`-->`); the user can change the relationship type afterwards via
-        // the edge toolbar. No relationship-type prompt is shown.
-        onAddClassRelationship?.(source.name, tgt.name, "-->");
+        // Ask which UML relationship to draw before creating it (CL-03: 8 types).
+        setClassConnectMenu({
+          source: source.name,
+          target: tgt.name,
+          step: "relationship",
+          x: menuX,
+          y: menuY,
+        });
       } else if (tgt?.kind === "note") {
         onLinkNoteToClass?.(tgt.noteIndex, source.name);
       } else {

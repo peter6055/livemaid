@@ -1,45 +1,32 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { initTelemetry, getTelemetry, STORAGE_KEY } from "./index";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
+import {
+  getTelemetryEpochToken,
+  initTelemetry,
+  revokeTelemetry,
+  setConsent,
+  setDiagnosticsConsentSetters,
+} from "./index";
 import type { TelemetryConfig } from "./types";
+import { usePreferences } from "@/lib/preferences/provider";
+import { useClientIdentity } from "@/lib/clientIdentityProvider";
+import { isCurrentClientLifetime, ownerKey } from "@/lib/clientIdentity";
 
 interface TelemetryContextValue {
   usageAnalytics: boolean;
   debugReporting: boolean;
   setUsageAnalytics: (enabled: boolean) => void;
   setDebugReporting: (enabled: boolean) => void;
-}
-
-interface TelemetryPreferences {
-  usageAnalytics: boolean;
-  debugReporting: boolean;
-}
-
-function loadTelemetryPreferences(): TelemetryPreferences {
-  if (typeof window === "undefined") {
-    return { usageAnalytics: false, debugReporting: false };
-  }
-
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { usageAnalytics: false, debugReporting: false };
-    const parsed = JSON.parse(raw);
-    return {
-      usageAnalytics: parsed.usageAnalytics === true,
-      debugReporting: parsed.debugReporting === true,
-    };
-  } catch {
-    return { usageAnalytics: false, debugReporting: false };
-  }
-}
-
-function saveTelemetryPreferences(usageAnalytics: boolean, debugReporting: boolean) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ usageAnalytics, debugReporting }));
-  } catch {
-    // Ignore storage failures so privacy toggles still work for the current session.
-  }
 }
 
 const TelemetryContext = createContext<TelemetryContextValue>({
@@ -53,6 +40,8 @@ export function useTelemetry() {
   return useContext(TelemetryContext);
 }
 
+const useCommitEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 export function TelemetryProvider({
   children,
   config,
@@ -60,38 +49,89 @@ export function TelemetryProvider({
   children: ReactNode;
   config: TelemetryConfig;
 }) {
-  const [{ usageAnalytics, debugReporting }, setTelemetryPreferences] =
-    useState(loadTelemetryPreferences);
+  const { prefs, hydrated, update } = usePreferences();
+  const identity = useClientIdentity();
+  const { status, generation, captureClientLifetime, registerClientCleanup } = identity;
 
-  useEffect(() => {
-    const prefs = loadTelemetryPreferences();
-    initTelemetry(config, prefs);
-    setTelemetryPreferences(prefs);
+  // The consent key is the user projection (#243); the full lifetime is validated separately.
+  const lifetime = status === "ready" ? captureClientLifetime() : null;
+  const ownerConsentKey =
+    lifetime && isCurrentClientLifetime(lifetime)
+      ? ownerKey({ ...lifetime.owner, workspaceId: null })
+      : null;
+  const ready = Boolean(lifetime) && ownerConsentKey !== null && hydrated;
+  // Checking/offline/anonymous/demo render as off, even if a cached preference says true.
+  const usageAnalytics = ready && prefs.usageAnalytics === true;
+  const debugReporting = ready && prefs.debugReporting === true;
+
+  const persistUsage = useCallback(
+    (value: boolean) => update("usageAnalytics", value === true),
+    [update],
+  );
+  const persistDebug = useCallback(
+    (value: boolean) => update("debugReporting", value === true),
+    [update],
+  );
+
+  const epochTokenRef = useRef<symbol | null>(null);
+
+  // Synchronous opt-out before the preference write. A failed persistence can never undo it.
+  const setUsageAnalytics = useCallback(
+    (value: boolean) => {
+      revokeTelemetry();
+      persistUsage(value);
+    },
+    [persistUsage],
+  );
+  const setDebugReporting = useCallback(
+    (value: boolean) => {
+      revokeTelemetry();
+      persistDebug(value);
+    },
+    [persistDebug],
+  );
+
+  useCommitEffect(() => {
+    initTelemetry(config);
   }, [config]);
 
-  const setUsageAnalytics = (value: boolean) => {
-    setTelemetryPreferences((prev) => {
-      const next = { ...prev, usageAnalytics: value };
-      saveTelemetryPreferences(next.usageAnalytics, next.debugReporting);
-      return next;
-    });
-    getTelemetry()?.setUsageAnalytics(value);
-  };
+  // Identity invalidation is a synchronous teardown hook. Register before any client can exist.
+  useCommitEffect(() => {
+    const unbind = registerClientCleanup(() => revokeTelemetry());
+    return () => {
+      unbind();
+      revokeTelemetry();
+    };
+  }, [registerClientCleanup]);
 
-  const setDebugReporting = (value: boolean) => {
-    setTelemetryPreferences((prev) => {
-      const next = { ...prev, debugReporting: value };
-      saveTelemetryPreferences(next.usageAnalytics, next.debugReporting);
-      return next;
-    });
-    getTelemetry()?.setDebugReporting(value);
-  };
+  // At commit, not in a passive effect: no permission gap between render and SDK allocation.
+  useCommitEffect(() => {
+    setConsent({ ownerKey: ownerConsentKey, usageAnalytics, debugReporting });
+    epochTokenRef.current = getTelemetryEpochToken();
+  }, [config, ownerConsentKey, usageAnalytics, debugReporting, generation]);
 
-  return (
-    <TelemetryContext.Provider
-      value={{ usageAnalytics, debugReporting, setUsageAnalytics, setDebugReporting }}
-    >
-      {children}
-    </TelemetryContext.Provider>
+  // Unmount retires only the epoch this provider captured; another instance is untouched.
+  useCommitEffect(
+    () => () => {
+      const token = epochTokenRef.current;
+      if (token) revokeTelemetry(token);
+    },
+    [],
   );
+
+  // Console setters share the provider path and are unbound with this provider instance.
+  useCommitEffect(() => {
+    setDiagnosticsConsentSetters({
+      setUsageAnalytics: (value) => setUsageAnalytics(value === true),
+      setDebugReporting: (value) => setDebugReporting(value === true),
+    });
+    return () => setDiagnosticsConsentSetters(null);
+  }, [setUsageAnalytics, setDebugReporting]);
+
+  const value = useMemo(
+    () => ({ usageAnalytics, debugReporting, setUsageAnalytics, setDebugReporting }),
+    [usageAnalytics, debugReporting, setUsageAnalytics, setDebugReporting],
+  );
+
+  return <TelemetryContext.Provider value={value}>{children}</TelemetryContext.Provider>;
 }

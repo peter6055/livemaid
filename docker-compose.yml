@@ -1,29 +1,22 @@
+# Normal LiveMaid deployment: the app plus MongoDB. The app listens on 3000; put it
+# behind your own reverse proxy/TLS if it is public.
 services:
-  livemaid:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        VERSION: ${VERSION:-}
-    ports:
-      - "3000:3000"
+  mongo:
+    image: mongo:7
+    container_name: livemaid-mongo
     volumes:
-      - ./data:/app/data
-    environment:
-      - NODE_ENV=production
+      - ./mongo-data:/data/db
     restart: unless-stopped
 
-  livemaid-demo:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        VERSION: ${VERSION:-}
+  livemaid:
+    build: .
+    container_name: livemaid
     ports:
-      - "3001:3000"
+      - "3000:3000"
+    depends_on:
+      - mongo
     volumes:
-      - ./demo:/app/demo:ro
-    environment:
-      - NODE_ENV=production
-      - DEMO_MODE=true
+      - ./data:/app/data
+    env_file:
+      - .env
     restart: unless-stopped
