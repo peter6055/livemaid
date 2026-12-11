@@ -101,8 +101,8 @@ describe("Renderer artifact contains one self-contained hash-authorized script",
   it("builds exactly one inline script and no external or worker runtime", () => {
     const html = artifact.html;
     const script = scriptOf(html);
-    expect(html.match(/<script>/g)).toHaveLength(1);
-    expect(html.match(/<\/script>/g)).toHaveLength(1);
+    expect(html.match(/<script>/gi)).toHaveLength(1);
+    expect(html.match(/<\/script>/gi)).toHaveLength(1);
     expect(script).not.toMatch(/<\/script/i);
     expect(script).not.toMatch(/<!--/);
     expect(script).not.toMatch(/\bnew\s+Worker\s*\(/);
