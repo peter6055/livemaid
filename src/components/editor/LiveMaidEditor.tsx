@@ -72,6 +72,7 @@ import {
   PanelLeftOpen,
   FileQuestion,
   MessageSquarePlus,
+  TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -93,7 +94,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
-import * as htmlToImage from "html-to-image";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -285,6 +285,7 @@ export function LiveMaidEditor({
     code,
     loading,
     notFound,
+    unavailable,
     saving,
     svgContent,
     currentTheme,
@@ -366,14 +367,11 @@ export function LiveMaidEditor({
     url: string;
     message: string;
   } | null>(null);
-  const [isExportOpen, setIsExportOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [historyDrafts, setHistoryDrafts] = useState<Record<string, string>>({});
   const [previewVersionId, setPreviewVersionId] = useState<string | null>(null);
   const [previewSvgContent, setPreviewSvgContent] = useState("");
   const [previewParseError, setPreviewParseError] = useState<string | null>(null);
-  const [exportFormat, setExportFormat] = useState("PNG");
-  const [exportBg, setExportBg] = useState("transparent");
   const [isCommentsOpen, setIsCommentsOpen] = useState(false);
   const [isCommentMode, setIsCommentMode] = useState(false);
   const [showResolvedComments, setShowResolvedComments] = useState(false);
@@ -4538,90 +4536,6 @@ export function LiveMaidEditor({
     }
   };
 
-  const handleExport = async () => {
-    getTelemetry()?.addBreadcrumb({
-      category: "export",
-      message: "Export triggered",
-      data: { format: exportFormat, background: exportBg },
-    });
-    const lifetime = captureClientLifetime();
-    const exportLive = () => !lifetime || isCurrentClientLifetime(lifetime);
-
-    let finalSvgContent = svgContent;
-
-    // Inject background if needed for SVG/PNG
-    if (exportBg !== "transparent") {
-      const bgRect = `<rect width="100%" height="100%" fill="${exportBg}" />`;
-      finalSvgContent = finalSvgContent.replace(/(<svg[^>]*>)/, `$1${bgRect}`);
-    }
-
-    if (exportFormat === "SVG") {
-      if (!exportLive()) return;
-      const blob = new Blob([finalSvgContent], { type: "image/svg+xml" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${doc?.name || "diagram"}.svg`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } else if (exportFormat === "PNG") {
-      try {
-        const svgContainer = containerRef.current?.querySelector("svg");
-        if (!svgContainer) throw new Error("No SVG found");
-
-        let w = 800;
-        let h = 600;
-        const viewBoxMatch = svgContainer.outerHTML.match(
-          /viewBox="[\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)"/,
-        );
-        if (viewBoxMatch) {
-          w = parseFloat(viewBoxMatch[1]);
-          h = parseFloat(viewBoxMatch[2]);
-        }
-
-        // Use html-to-image to properly render foreignObjects and bypass canvas taint
-        const dataUrl = await htmlToImage.toPng(svgContainer as unknown as HTMLElement, {
-          backgroundColor: exportBg === "transparent" ? undefined : exportBg,
-          pixelRatio: 5,
-          skipFonts: true,
-          fontEmbedCSS: "",
-          width: w,
-          height: h,
-          style: {
-            transform: "none",
-            transformOrigin: "top left",
-            width: `${w}px`,
-            height: `${h}px`,
-          },
-        });
-
-        if (!exportLive()) return;
-        const a = document.createElement("a");
-        a.href = dataUrl;
-        a.download = `${doc?.name || "diagram"}.png`;
-        a.click();
-      } catch (err) {
-        if (!exportLive()) return;
-        console.error("PNG export error", err);
-        getTelemetry()?.captureError(err instanceof Error ? err : new Error("PNG export failed"), {
-          format: exportFormat,
-        });
-        toast.error("Failed to export PNG");
-      }
-    } else if (exportFormat === "MMD") {
-      if (!exportLive()) return;
-      const blob = new Blob([code], { type: "text/plain" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${doc?.name || "diagram"}.mmd`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } else {
-      toast.info(`${exportFormat} export coming soon!`);
-    }
-  };
-
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isLocked) return;
@@ -4927,14 +4841,6 @@ export function LiveMaidEditor({
           setIsRenameOpen(true);
         }}
         onRenameInline={renameDiagram}
-        onExport={() => {
-          getTelemetry()?.addBreadcrumb({
-            category: "interaction",
-            message: "Export panel opened",
-            data: { diagramType: determineDiagramType(code) },
-          });
-          setIsExportOpen(true);
-        }}
         onVersionHistory={() => {
           getTelemetry()?.addBreadcrumb({
             category: "interaction",
@@ -5758,6 +5664,40 @@ export function LiveMaidEditor({
         </DialogContent>
       </Dialog>
 
+      <Dialog open={unavailable}>
+        <DialogContent
+          showCloseButton={false}
+          className="sm:max-w-2xl"
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="flex justify-center" aria-hidden="true">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-500/10">
+              <TriangleAlert className="h-6 w-6 text-red-500" />
+            </div>
+          </div>
+          <DialogHeader>
+            <DialogTitle>This diagram may have been deleted or is no longer available</DialogTitle>
+            <DialogDescription>
+              {offlinePending
+                ? "Your changes could not be saved. Return to the workspace."
+                : "Return to the workspace."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                hasUnsavedChangesRef.current = false;
+                window.location.assign(appUrl("/"));
+              }}
+            >
+              Back to Workspace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Offline conflict dialog — the server changed while the user was offline. */}
       <Dialog
         open={conflict !== null}
@@ -5820,114 +5760,6 @@ export function LiveMaidEditor({
               onClick={() => void resolveConflict("mine")}
             >
               Keep mine
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Export Dialog */}
-      <Dialog open={isExportOpen} onOpenChange={setIsExportOpen}>
-        <DialogContent className="sm:max-w-[1200px] w-[90vw] max-w-[1200px]">
-          <DialogHeader>
-            <DialogTitle>Export diagram</DialogTitle>
-          </DialogHeader>
-          <div className="flex gap-6 py-4">
-            {/* Left Column (Options) */}
-            <div className="w-1/3 flex flex-col gap-4">
-              <div>
-                <p className="text-sm font-semibold mb-2">Export format</p>
-                <div className="flex flex-col gap-2">
-                  {[
-                    { id: "PNG", label: "PNG", desc: "High quality raster image" },
-                    { id: "SVG", label: "SVG", desc: "Scalable vector graphics" },
-                    { id: "MMD", label: "MMD", desc: "Mermaid syntax code" },
-                  ].map((fmt) => (
-                    <div
-                      key={fmt.id}
-                      onClick={() => {
-                        setExportFormat(fmt.id);
-                        if (fmt.id !== "PNG" && exportBg === "transparent") setExportBg("white");
-                      }}
-                      className={`p-3 border rounded-lg cursor-pointer transition-colors ${exportFormat === fmt.id ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-950/30" : "border-border hover:border-foreground/20"}`}
-                    >
-                      <div className="flex items-center gap-2 mb-1">
-                        <div
-                          className={`w-4 h-4 rounded-full border flex items-center justify-center ${exportFormat === fmt.id ? "border-indigo-500" : "border-border"}`}
-                        >
-                          {exportFormat === fmt.id && (
-                            <div className="w-2 h-2 rounded-full bg-indigo-500" />
-                          )}
-                        </div>
-                        <span className="font-semibold text-foreground">{fmt.label}</span>
-                      </div>
-                      <p className="text-xs text-muted-foreground ml-6">{fmt.desc}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="text-sm font-semibold mb-2">Background color</p>
-                <div className="flex gap-2">
-                  {(exportFormat === "PNG"
-                    ? ["transparent", "white", "black"]
-                    : ["white", "black"]
-                  ).map((c) => (
-                    <div
-                      key={c}
-                      onClick={() => setExportBg(c)}
-                      className={`w-8 h-8 rounded-md border-2 cursor-pointer ${exportBg === c ? "border-indigo-500" : "border-border"} ${c === "white" ? "bg-white" : c === "black" ? "bg-black" : ""}`}
-                      style={
-                        c === "transparent"
-                          ? {
-                              backgroundImage:
-                                "conic-gradient(#e5e7eb 90deg, #fff 90deg 180deg, #e5e7eb 180deg 270deg, #fff 270deg)",
-                              backgroundSize: "10px 10px",
-                            }
-                          : undefined
-                      }
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-            {/* Right Column (Preview) */}
-            <div className="w-2/3 flex flex-col">
-              <p className="text-sm font-semibold mb-2">Preview</p>
-              <div
-                className="flex-grow border border-border rounded-lg overflow-hidden relative flex items-center justify-center min-h-[300px]"
-                style={{
-                  backgroundColor: exportBg === "transparent" ? "transparent" : exportBg,
-                  backgroundImage:
-                    exportBg === "transparent"
-                      ? "conic-gradient(#e5e7eb 90deg, #fff 90deg 180deg, #e5e7eb 180deg 270deg, #fff 270deg)"
-                      : "none",
-                  backgroundSize: "10px 10px",
-                }}
-              >
-                <div
-                  dangerouslySetInnerHTML={{ __html: svgContent }}
-                  className="max-w-full max-h-full object-contain p-4 relative z-10"
-                />
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="absolute top-2 right-2 bg-white/80 backdrop-blur-sm z-20"
-                  onClick={() => {
-                    navigator.clipboard.writeText(svgContent);
-                    toast.success("SVG code copied to clipboard!");
-                  }}
-                >
-                  <Copy className="w-4 h-4" />
-                </Button>
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsExportOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleExport} className="bg-black text-white hover:bg-zinc-800">
-              Export
             </Button>
           </DialogFooter>
         </DialogContent>

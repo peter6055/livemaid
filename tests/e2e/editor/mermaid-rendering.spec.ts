@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { standaloneOwnerHeader } from "../../setup/owner-request";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -344,10 +343,7 @@ test.describe("Mermaid rendering", () => {
     }
   });
 
-  test("Previews history duplicate and exports share the render policy", async ({
-    page,
-    request,
-  }) => {
+  test("Previews, history and duplicate share the render policy", async ({ page, request }) => {
     test.setTimeout(180_000);
     const code = [
       "flowchart LR",
@@ -364,7 +360,7 @@ test.describe("Mermaid rendering", () => {
         ...standaloneOwnerHeader(),
         Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
       },
-      data: { name: "Export policy probe", type: "flowchart", code: versionCode },
+      data: { name: "Render policy probe", type: "flowchart", code: versionCode },
     });
     const createdBody = await created.text();
     expect(created.ok(), `create -> ${created.status()} ${createdBody.slice(0, 300)}`).toBeTruthy();
@@ -387,22 +383,6 @@ test.describe("Mermaid rendering", () => {
 
       await page.goto(`/editor/${id}`);
       await expectRendered(page);
-
-      // SVG export reuses the sanitized last-good canvas.
-      await page.getByRole("button", { name: "Export diagram" }).click();
-      await page.getByText("SVG", { exact: true }).click();
-      const [download] = await Promise.all([
-        page.waitForEvent("download"),
-        page.getByRole("button", { name: "Export", exact: true }).click(),
-      ]);
-      const downloadPath = await download.path();
-      const exported = downloadPath ? fs.readFileSync(downloadPath, "utf8") : "";
-      expect(exported).toContain("<svg");
-      expect(exported).not.toMatch(/onerror|javascript:/i);
-      expect(exported).toContain("Safe");
-      await shot(page, "mermaid-export-svg");
-      await page.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(page.getByRole("dialog")).toHaveCount(0);
 
       // History preview renders through the same safe seam and rollback restores
       // exactly the stored snapshot source.

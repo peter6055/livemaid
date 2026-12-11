@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { useTheme } from "next-themes";
 import { DiagramCard, DiagramDocument } from "@/components/DiagramCard";
 import { FolderCard, Folder } from "@/components/FolderCard";
@@ -8,7 +8,11 @@ import { FolderTree } from "@/components/FolderTree";
 import { CreateDiagramDialog, type CreateDiagramPayload } from "@/components/CreateDiagramDialog";
 import { Button } from "@/components/ui/button";
 import { BrandLogo } from "@/components/BrandLogo";
-import { broadcastDashboardRefresh, onDashboardRefresh } from "@/lib/dashboardSync";
+import {
+  broadcastDashboardRefresh,
+  onDashboardRefresh,
+  type DashboardRefreshScope,
+} from "@/lib/dashboardSync";
 import { appUrl } from "@/lib/api/url";
 import { apiFetch } from "@/lib/api/client";
 import { fetchAllPages } from "@/lib/api/listClient";
@@ -250,12 +254,37 @@ export default function Dashboard({
   const [locationReady, setLocationReady] = useState(false);
   const [foldersLoaded, setFoldersLoaded] = useState(false);
   const [refreshIndex, setRefreshIndex] = useState(0);
+  const [folderRefreshIndex, setFolderRefreshIndex] = useState(0);
   const refreshTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const refreshFoldersRef = useRef(false);
+  const refreshDiagramsRef = useRef(false);
+  const folderRevision = useRef(0);
+  const deletingFolders = useRef(new Set<string>());
+  const folderRefreshWaiters = useRef(new Set<() => void>());
+  const [folderError, setFolderError] = useState(false);
+  const [pendingActions, setPendingActions] = useState<Record<string, string>>({});
+  const pendingActionIds = useRef(new Set<string>());
+  const refreshWaiters = useRef(new Set<() => void>());
+  const beginAction = (id: string, label: string) => {
+    if (pendingActionIds.current.has(id)) return false;
+    pendingActionIds.current.add(id);
+    setPendingActions((previous) => ({ ...previous, [id]: label }));
+    return true;
+  };
+  const endAction = (id: string) => {
+    pendingActionIds.current.delete(id);
+    setPendingActions((previous) => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  };
   const [diagramTotal, setDiagramTotal] = useState(0);
   const [workspaceTotal, setWorkspaceTotal] = useState(0);
   const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
   const [recentDiagrams, setRecentDiagrams] = useState<DashboardPage["recent"]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [listError, setListError] = useState(false);
   const pagingRef = useRef<{
@@ -267,6 +296,9 @@ export default function Dashboard({
     ids: Set<string>;
     total: number;
     restarted: boolean;
+    windowSize: number;
+    background: boolean;
+    revision: number;
   } | null>(null);
 
   // Dialog states
@@ -333,13 +365,112 @@ export default function Dashboard({
     return appUrl(`/api/diagrams?${params}`);
   }, [workspaceId, currentFolderId, quickView, sortBy, searchQuery]);
 
-  const fetchData = useCallback(() => {
+  const snapshotRef = useRef({ listUrl, searchInput, searchQuery, listError });
+  useLayoutEffect(() => {
+    snapshotRef.current = { listUrl, searchInput, searchQuery, listError };
+  });
+
+  const fetchData = useCallback((scope: DashboardRefreshScope = "all") => {
+    refreshFoldersRef.current ||= scope !== "diagrams";
+    refreshDiagramsRef.current ||= scope !== "folders";
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
     refreshTimerRef.current = setTimeout(() => {
       refreshTimerRef.current = null;
-      setRefreshIndex((index) => index + 1);
+      if (refreshDiagramsRef.current) setRefreshIndex((index) => index + 1);
+      if (refreshFoldersRef.current) setFolderRefreshIndex((index) => index + 1);
+      refreshFoldersRef.current = false;
+      refreshDiagramsRef.current = false;
     }, 100);
   }, []);
+
+  const waitForRefresh = (signal: AbortSignal, scope: DashboardRefreshScope = "all") =>
+    new Promise<void>((resolve) => {
+      const finish = () => {
+        refreshWaiters.current.delete(finish);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      if (signal.aborted) return finish();
+      refreshWaiters.current.add(finish);
+      signal.addEventListener("abort", finish, { once: true });
+      fetchData(scope);
+    });
+
+  const waitForFolderRefresh = (signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      const finish = () => {
+        folderRefreshWaiters.current.delete(finish);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      if (signal.aborted) return finish();
+      folderRefreshWaiters.current.add(finish);
+      signal.addEventListener("abort", finish, { once: true });
+      fetchData("folders");
+    });
+
+  const captureMutationSnapshot = (id: string) => ({
+    paging: pagingRef.current,
+    revision: pagingRef.current?.revision,
+    idle: !pagingRef.current?.busy,
+    diagram: diagrams.find((diagram) => diagram.id === id),
+    listUrl,
+  });
+
+  const canApplyMutation = (snapshot: ReturnType<typeof captureMutationSnapshot>) => {
+    const paging = snapshot.paging;
+    const current = snapshotRef.current;
+    return Boolean(
+      !isDemo &&
+      paging &&
+      snapshot.idle &&
+      paging === pagingRef.current &&
+      !paging.controller.signal.aborted &&
+      !paging.busy &&
+      paging.revision === snapshot.revision &&
+      paging.ids.has(snapshot.diagram?.id ?? "") &&
+      paging.url === snapshot.listUrl &&
+      current.listUrl === snapshot.listUrl &&
+      current.searchInput === current.searchQuery &&
+      !current.listError &&
+      !refreshTimerRef.current &&
+      pendingActionIds.current.size === 1,
+    );
+  };
+
+  const applyMetadata = (
+    snapshot: ReturnType<typeof captureMutationSnapshot>,
+    updated: DiagramDocument | null,
+    kind: "name" | "starred",
+  ) => {
+    const original = snapshot.diagram;
+    if (
+      !original ||
+      !updated ||
+      !canApplyMutation(snapshot) ||
+      updated.id !== original.id ||
+      (updated as DiagramDocument & { deletedAt?: unknown }).deletedAt != null ||
+      typeof updated.name !== "string" ||
+      typeof updated.starred !== "boolean" ||
+      updated.createdAt !== original.createdAt ||
+      updated.updatedAt !== original.updatedAt ||
+      (updated.folderId ?? null) !== (original.folderId ?? null) ||
+      updated.type !== original.type ||
+      updated.code !== original.code ||
+      (kind === "name" && Boolean(updated.starred) !== Boolean(original.starred)) ||
+      (kind === "starred" && updated.name !== original.name) ||
+      (kind === "name" && sortBy === "name" && updated.name !== original.name) ||
+      (kind === "name" && !updated.name.toLowerCase().includes(searchQuery.trim().toLowerCase())) ||
+      (kind === "starred" && quickView === "starred" && !updated.starred)
+    )
+      return false;
+    snapshot.paging!.revision++;
+    setDiagrams((previous) => previous.map((item) => (item.id === updated.id ? updated : item)));
+    setRecentDiagrams((previous) =>
+      previous.map((item) => (item.id === updated.id ? { ...item, name: updated.name } : item)),
+    );
+    return true;
+  };
 
   const loadDiagramPage = useCallback(
     async (append: boolean) => {
@@ -351,11 +482,17 @@ export default function Dashboard({
         !paging.controller.signal.aborted &&
         (!lifetime || isCurrentClientLifetime(lifetime));
       paging.busy = true;
+      paging.revision++;
+      const waiters = append ? [] : [...refreshWaiters.current];
+      setRefreshing(!append && paging.background);
       setListError(false);
       if (append) setLoadingMore(true);
-      else setLoading(true);
+      else if (!paging.background) setLoading(true);
       try {
         let continuation = append ? paging.next : null;
+        let items: DiagramDocument[] = [];
+        const seen = new Set(append ? paging.seen : []);
+        const ids = new Set(append ? paging.ids : []);
         for (;;) {
           const url = new URL(listUrl, window.location.origin);
           if (continuation && "after" in continuation) {
@@ -372,9 +509,9 @@ export default function Dashboard({
           if (response.status === 409 && append && !paging.restarted) {
             // A deleted/moved cursor anchor invalidates this snapshot. Restart once, never loop.
             paging.restarted = true;
-            paging.seen.clear();
-            paging.ids.clear();
-            paging.next = null;
+            seen.clear();
+            ids.clear();
+            items = [];
             continuation = null;
             append = false;
             continue;
@@ -401,9 +538,9 @@ export default function Dashboard({
             (page.total !== paging.total || page.items.some((item) => paging.ids.has(item.id)))
           ) {
             paging.restarted = true;
-            paging.seen.clear();
-            paging.ids.clear();
-            paging.next = null;
+            seen.clear();
+            ids.clear();
+            items = [];
             continuation = null;
             append = false;
             continue;
@@ -428,17 +565,52 @@ export default function Dashboard({
             }
             next = { offset: value };
           }
-          const newItems = page.items.filter((item) => !append || !paging.ids.has(item.id));
+          const newItems = page.items.filter((item) => !ids.has(item.id));
           const nextKey = JSON.stringify(next);
-          if (next && (!newItems.length || paging.seen.has(nextKey))) {
+          if (next && (!newItems.length || seen.has(nextKey))) {
             throw new Error("Diagram continuation did not advance");
           }
-          if (!append) paging.ids.clear();
-          page.items.forEach((item) => paging.ids.add(item.id));
-          if (next) paging.seen.add(nextKey);
+          items.push(...newItems);
+          page.items.forEach((item) => ids.add(item.id));
+          if (next) seen.add(nextKey);
+          // Replay the loaded window offscreen; publish only once its data and cursor agree.
+          if (!append && next && items.length < paging.windowSize) {
+            continuation = next;
+            continue;
+          }
+          if (
+            !append &&
+            paging.background &&
+            !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ) {
+            const animations = Array.from(
+              document.querySelectorAll<HTMLElement>("[data-diagram-id]"),
+            )
+              .filter((card) => !ids.has(card.dataset.diagramId!))
+              .map((card) =>
+                card.animate(
+                  [
+                    { opacity: 1, transform: "scale(1)" },
+                    { opacity: 0, transform: "scale(0.96)" },
+                  ],
+                  { duration: 180, easing: "ease-out", fill: "forwards" },
+                ),
+              );
+            const cancel = () => animations.forEach((animation) => animation.cancel());
+            paging.controller.signal.addEventListener("abort", cancel, { once: true });
+            await Promise.all(animations.map((animation) => animation.finished.catch(() => {})));
+            paging.controller.signal.removeEventListener("abort", cancel);
+            if (!isCurrent()) {
+              cancel();
+              return;
+            }
+          }
+          paging.ids = ids;
+          paging.seen = seen;
           paging.next = next;
           paging.total = page.total;
-          setDiagrams((previous) => (append ? [...previous, ...newItems] : page.items));
+          paging.windowSize = ids.size;
+          setDiagrams((previous) => (append ? [...previous, ...items] : items));
           setDiagramTotal(page.total);
           setWorkspaceTotal(page.workspaceTotal);
           setRecentDiagrams(page.recent);
@@ -447,14 +619,19 @@ export default function Dashboard({
           break;
         }
       } catch {
-        if (isCurrent()) setListError(true);
+        if (isCurrent()) {
+          setListError(true);
+          if (paging.background) toast.error("Failed to refresh diagrams");
+        }
       } finally {
         paging.busy = false;
         if (isCurrent()) {
           setLoading(false);
           setLoadingMore(false);
+          setRefreshing(false);
           setFolderLoading(false);
           setSearchLoading(false);
+          waiters.forEach((finish) => finish());
         }
       }
     },
@@ -462,20 +639,32 @@ export default function Dashboard({
   );
 
   useEffect(() => {
-    if (!locationReady || searchTooLong || searchInput !== searchQuery) return;
+    if (!locationReady) return;
+    if (searchTooLong) {
+      refreshWaiters.current.forEach((finish) => finish());
+      return;
+    }
+    if (searchInput !== searchQuery) return;
+    const previous = pagingRef.current;
+    const background = previous?.url === listUrl && previous.ids.size > 0;
     const paging = {
       url: listUrl,
       controller: new AbortController(),
       busy: false,
       next: null,
       seen: new Set<string>(),
-      ids: new Set<string>(),
+      ids: new Set(background ? previous.ids : []),
       total: 0,
       restarted: false,
+      windowSize: background ? previous.ids.size : 0,
+      background,
+      revision: 0,
     };
     pagingRef.current = paging;
-    setDiagrams([]);
-    setHasMore(false);
+    if (!background) {
+      setDiagrams([]);
+      setHasMore(false);
+    }
     void loadDiagramPage(false);
     return () => paging.controller.abort();
   }, [
@@ -491,12 +680,16 @@ export default function Dashboard({
   useEffect(() => {
     return () => {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshWaiters.current.forEach((finish) => finish());
+      folderRefreshWaiters.current.forEach((finish) => finish());
     };
   }, []);
 
   useEffect(() => {
     if (!locationReady) return;
     const controller = new AbortController();
+    const revision = folderRevision.current;
+    const waiters = [...folderRefreshWaiters.current];
     const lifetime = captureClientLifetime();
     const foldersUrl = workspaceId
       ? appUrl(`/api/folders?workspaceId=${encodeURIComponent(workspaceId)}`)
@@ -515,23 +708,38 @@ export default function Dashboard({
     )
       .then((items) => {
         if (signal.aborted || (lifetime && !isCurrentClientLifetime(lifetime))) return;
-        setFolders(items);
+        if (revision !== folderRevision.current) {
+          fetchData("folders");
+          return;
+        }
+        setFolders((previous) => [
+          ...items,
+          ...previous.filter(
+            (folder) =>
+              deletingFolders.current.has(folder.id) &&
+              !items.some((item) => item.id === folder.id),
+          ),
+        ]);
         setFoldersLoaded(true);
+        setFolderError(false);
+        waiters.forEach((finish) => finish());
       })
       .catch(() => {
         if (!signal.aborted && (!lifetime || isCurrentClientLifetime(lifetime))) {
+          setFolderError(true);
           toast.error("Failed to load folders");
+          waiters.forEach((finish) => finish());
         }
       });
     return () => {
       lifetime?.signal.removeEventListener("abort", abort);
       controller.abort();
     };
-  }, [locationReady, workspaceId, isDemo, refreshIndex]);
+  }, [locationReady, workspaceId, isDemo, folderRefreshIndex, fetchData]);
 
   // Listen for cross-tab refresh notifications (e.g., an editor tab created a new diagram).
   useEffect(() => {
-    return onDashboardRefresh(() => fetchData());
+    return onDashboardRefresh(fetchData);
   }, [fetchData]);
 
   // Hydrate the dashboard's place from the URL (`?folder=`, `?view=`, `?sort=`, `?q=`) on mount so
@@ -613,12 +821,15 @@ export default function Dashboard({
   const handleCreateSubmit = async (payload: CreateDiagramPayload) => {
     if (!isOnline) {
       toast.error(OFFLINE_ACTION_MESSAGE);
-      return;
+      return false;
     }
-    if (!payload.name.trim()) return;
-    setIsCreateOpen(false);
+    if (!payload.name.trim()) return false;
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction("__create__", "Creating diagram")) return false;
+    // Open while the submit gesture is active so browsers do not block the editor tab.
+    const editor = window.open("", "_blank");
+    if (editor) editor.opener = null;
+    let editorOpened = false;
 
     try {
       const res = await apiFetch(
@@ -641,17 +852,27 @@ export default function Dashboard({
       if (!res.ok) throw new Error("Failed to create");
       const newDoc = await res.json();
       if (!isCurrentClientLifetime(lifetime)) return;
-      void fetchData();
-      // Notify other open Dashboard tabs that a new file exists so they can refresh.
+      if (editor) {
+        editor.location.href = appUrl(`/editor/${newDoc.id}`);
+        editorOpened = true;
+      }
       broadcastDashboardRefresh();
-      window.open(appUrl(`/editor/${newDoc.id}`), "_blank", "noopener,noreferrer");
+      await waitForRefresh(lifetime.signal);
+      if (isCurrentClientLifetime(lifetime)) setIsCreateOpen(false);
+      return true;
     } catch (error) {
-      if (!isCurrentClientLifetime(lifetime)) return;
+      editor?.close();
+      if (!isCurrentClientLifetime(lifetime)) return false;
       toast.error("Failed to create diagram");
+      return false;
+    } finally {
+      if (!editorOpened) editor?.close();
+      endAction("__create__");
     }
   };
 
   const openDeleteDialog = (id: string) => {
+    if (pendingActionIds.current.has(id)) return;
     setDeleteId(id);
     setIsDeleteOpen(true);
   };
@@ -663,7 +884,8 @@ export default function Dashboard({
     }
     setIsDeleteOpen(false);
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(deleteId, "Deleting diagram")) return;
+    const snapshot = captureMutationSnapshot(deleteId);
     try {
       const res = await apiFetch(
         appUrl(`/api/diagrams/${deleteId}`),
@@ -672,16 +894,69 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete");
-      void fetchData();
-      broadcastDashboardRefresh();
-      toast.success("Diagram deleted");
+      broadcastDashboardRefresh("diagrams");
+      const diagram = snapshot.diagram;
+      const canRemove = () =>
+        canApplyMutation(snapshot) &&
+        !snapshot.paging?.next &&
+        !!diagram &&
+        (!diagram.folderId ||
+          (Object.hasOwn(folderCounts, diagram.folderId) && folderCounts[diagram.folderId] > 0)) &&
+        (!recentDiagrams.some((item) => item.id === deleteId) || workspaceTotal <= 5) &&
+        (quickView !== "recent" || workspaceTotal <= 20);
+      if (canRemove()) {
+        const element = Array.from(
+          document.querySelectorAll<HTMLElement>("[data-diagram-id]"),
+        ).find((card) => card.dataset.diagramId === deleteId);
+        const animation =
+          element && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? element.animate(
+                [
+                  { opacity: 1, transform: "scale(1)" },
+                  { opacity: 0, transform: "scale(0.96)" },
+                ],
+                { duration: 180, easing: "ease-out", fill: "forwards" },
+              )
+            : null;
+        const cancel = () => animation?.cancel();
+        snapshot.paging!.controller.signal.addEventListener("abort", cancel, { once: true });
+        lifetime.signal.addEventListener("abort", cancel, { once: true });
+        await animation?.finished.catch(() => {});
+        snapshot.paging!.controller.signal.removeEventListener("abort", cancel);
+        lifetime.signal.removeEventListener("abort", cancel);
+        if (!isCurrentClientLifetime(lifetime)) {
+          animation?.cancel();
+          return;
+        }
+        if (canRemove()) {
+          const paging = snapshot.paging!;
+          paging.revision++;
+          paging.ids.delete(deleteId);
+          paging.total--;
+          paging.windowSize = paging.ids.size;
+          setDiagrams((previous) => previous.filter((item) => item.id !== deleteId));
+          setDiagramTotal((previous) => previous - 1);
+          setWorkspaceTotal((previous) => previous - 1);
+          setRecentDiagrams((previous) => previous.filter((item) => item.id !== deleteId));
+          if (diagram?.folderId) {
+            const folderId = diagram.folderId;
+            setFolderCounts((previous) => ({ ...previous, [folderId]: previous[folderId] - 1 }));
+          }
+          return;
+        }
+        animation?.cancel();
+      }
+      await waitForRefresh(lifetime.signal, "diagrams");
     } catch (error) {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to delete diagram");
+    } finally {
+      endAction(deleteId);
     }
   };
 
   const openRenameDialog = (id: string, currentName: string) => {
+    if (pendingActionIds.current.has(id)) return;
     setRenameId(id);
     setRenameName(currentName);
     setIsRenameOpen(true);
@@ -695,7 +970,8 @@ export default function Dashboard({
     if (!renameName.trim()) return;
     setIsRenameOpen(false);
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(renameId, "Renaming diagram")) return;
+    const snapshot = captureMutationSnapshot(renameId);
 
     try {
       const res = await apiFetch(
@@ -709,19 +985,33 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to rename");
-
-      void fetchData();
+      const updated = (await res.json().catch(() => null)) as DiagramDocument | null;
+      if (!isCurrentClientLifetime(lifetime)) return;
       broadcastDashboardRefresh();
-      toast.success("Diagram renamed");
+      if (!applyMetadata(snapshot, updated, "name")) await waitForRefresh(lifetime.signal);
     } catch (error) {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to rename diagram");
+    } finally {
+      endAction(renameId);
     }
   };
 
   // ---- Folder handlers ----------------------------------------------------
 
+  const folderActionId = (id: string) => `folder:id:${id}`;
+  const applyFolder = (updated: Folder, created = false) => {
+    folderRevision.current++;
+    setFolders((previous) => {
+      const exists = previous.some((folder) => folder.id === updated.id);
+      return created && !exists
+        ? [...previous, updated]
+        : previous.map((folder) => (folder.id === updated.id ? updated : folder));
+    });
+  };
+
   const openCreateFolderDialog = () => {
+    if (pendingActionIds.current.has("folder:create")) return;
     setCreateFolderName("New Folder");
     setIsCreateFolderOpen(true);
   };
@@ -732,9 +1022,8 @@ export default function Dashboard({
       return;
     }
     if (!createFolderName.trim()) return;
-    setIsCreateFolderOpen(false);
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction("folder:create", "Creating folder")) return;
     try {
       const res = await apiFetch(
         appUrl("/api/folders"),
@@ -755,15 +1044,20 @@ export default function Dashboard({
       if (!res.ok) throw new Error("Failed to create folder");
       const newFolder = await res.json();
       if (!isCurrentClientLifetime(lifetime)) return;
-      setFolders((prev) => [...prev, newFolder]);
+      applyFolder(newFolder, true);
+      broadcastDashboardRefresh("folders");
+      setIsCreateFolderOpen(false);
       toast.success("Folder created");
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to create folder");
+    } finally {
+      endAction("folder:create");
     }
   };
 
   const openRenameFolderDialog = (id: string, currentName: string) => {
+    if (pendingActionIds.current.has(folderActionId(id))) return;
     setRenameFolderId(id);
     setRenameFolderName(currentName);
     setIsRenameFolderOpen(true);
@@ -775,9 +1069,9 @@ export default function Dashboard({
       return;
     }
     if (!renameFolderName.trim()) return;
-    setIsRenameFolderOpen(false);
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(folderActionId(renameFolderId), "Renaming folder")) return;
+    setIsRenameFolderOpen(false);
     try {
       const res = await apiFetch(
         appUrl(`/api/folders/${renameFolderId}`),
@@ -790,17 +1084,21 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to rename folder");
-      setFolders((prev) =>
-        prev.map((f) => (f.id === renameFolderId ? { ...f, name: renameFolderName } : f)),
-      );
+      const updated = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
+      applyFolder(updated);
+      broadcastDashboardRefresh("folders");
       toast.success("Folder renamed");
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to rename folder");
+    } finally {
+      endAction(folderActionId(renameFolderId));
     }
   };
 
   const openDeleteFolderDialog = (id: string) => {
+    if (pendingActionIds.current.has(folderActionId(id))) return;
     setDeleteFolderId(id);
     setIsDeleteFolderOpen(true);
   };
@@ -810,9 +1108,10 @@ export default function Dashboard({
       toast.error(OFFLINE_ACTION_MESSAGE);
       return;
     }
-    setIsDeleteFolderOpen(false);
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(folderActionId(deleteFolderId), "Deleting folder")) return;
+    deletingFolders.current.add(deleteFolderId);
+    setIsDeleteFolderOpen(false);
     try {
       const res = await apiFetch(
         appUrl(`/api/folders/${deleteFolderId}`),
@@ -821,13 +1120,19 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to delete folder");
-      // Folder delete reparents contents to the deleted folder's parent — refetch to resync.
-      fetchData();
+      // Keep the folder visible while the reparented diagrams are refreshed.
+      folderRevision.current++;
       broadcastDashboardRefresh();
-      toast.success("Folder deleted");
+      await waitForRefresh(lifetime.signal, "diagrams");
+      if (!isCurrentClientLifetime(lifetime)) return;
+      deletingFolders.current.delete(deleteFolderId);
+      await waitForFolderRefresh(lifetime.signal);
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to delete folder");
+    } finally {
+      deletingFolders.current.delete(deleteFolderId);
+      endAction(folderActionId(deleteFolderId));
     }
   };
 
@@ -837,7 +1142,7 @@ export default function Dashboard({
       return;
     }
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(folderActionId(id), "Moving folder")) return;
     try {
       const res = await apiFetch(
         appUrl(`/api/folders/${id}`),
@@ -853,11 +1158,16 @@ export default function Dashboard({
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Failed to move folder");
       }
-      setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, parentId } : f)));
+      const updated = await res.json();
+      if (!isCurrentClientLifetime(lifetime)) return;
+      applyFolder(updated);
+      broadcastDashboardRefresh("folders");
       toast.success("Folder moved");
     } catch (e) {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error(e instanceof Error ? e.message : "Failed to move folder");
+    } finally {
+      endAction(folderActionId(id));
     }
   };
 
@@ -867,7 +1177,7 @@ export default function Dashboard({
       return;
     }
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(id, "Moving diagram")) return;
     try {
       const res = await apiFetch(
         appUrl(`/api/diagrams/${id}`),
@@ -880,15 +1190,13 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to move diagram");
-      void fetchData();
       broadcastDashboardRefresh();
-      const dest = folderId
-        ? (folders.find((f) => f.id === folderId)?.name ?? "folder")
-        : "Workspace";
-      toast.success(`Moved to ${dest}`);
+      await waitForRefresh(lifetime.signal);
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to move diagram");
+    } finally {
+      endAction(id);
     }
   };
 
@@ -902,7 +1210,7 @@ export default function Dashboard({
       return;
     }
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(id, "Duplicating diagram")) return;
     try {
       const source = diagrams.find((d) => d.id === id);
       if (!source) throw new Error("Source diagram not found");
@@ -921,15 +1229,16 @@ export default function Dashboard({
       if (!createRes.ok) throw new Error("Failed to duplicate diagram");
       const newDiagram = await createRes.json();
       if (!isCurrentClientLifetime(lifetime)) return;
-      void fetchData();
       broadcastDashboardRefresh();
       setHighlightedId(newDiagram.id);
       if (highlightTimer.current) clearTimeout(highlightTimer.current);
       highlightTimer.current = setTimeout(() => setHighlightedId(null), 1500);
-      toast.success("Diagram duplicated");
+      await waitForRefresh(lifetime.signal);
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to duplicate diagram");
+    } finally {
+      endAction(id);
     }
   };
 
@@ -943,7 +1252,8 @@ export default function Dashboard({
       return;
     }
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
+    if (!lifetime || !beginAction(id, starred ? "Starring diagram" : "Unstarring diagram")) return;
+    const snapshot = captureMutationSnapshot(id);
     try {
       const res = await apiFetch(
         appUrl(`/api/diagrams/${id}`),
@@ -956,11 +1266,15 @@ export default function Dashboard({
       );
       if (!isCurrentClientLifetime(lifetime)) return;
       if (!res.ok) throw new Error("Failed to update star");
-      void fetchData();
+      const updated = (await res.json().catch(() => null)) as DiagramDocument | null;
+      if (!isCurrentClientLifetime(lifetime)) return;
       broadcastDashboardRefresh();
+      if (!applyMetadata(snapshot, updated, "starred")) await waitForRefresh(lifetime.signal);
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
       toast.error("Failed to update diagram star");
+    } finally {
+      endAction(id);
     }
   };
 
@@ -973,11 +1287,12 @@ export default function Dashboard({
       toast.info("Demo mode — this is read only, changes won't be saved");
       return;
     }
-    const starredAt = starred ? new Date().toISOString() : null;
-    const previous = folders;
     const lifetime = captureClientLifetime();
-    if (!lifetime) return;
-    setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, starred, starredAt } : f)));
+    if (
+      !lifetime ||
+      !beginAction(folderActionId(id), starred ? "Starring folder" : "Unstarring folder")
+    )
+      return;
     try {
       const res = await apiFetch(
         appUrl(`/api/folders/${id}`),
@@ -992,17 +1307,20 @@ export default function Dashboard({
       if (!res.ok) throw new Error("Failed to update star");
       const updated = await res.json();
       if (!isCurrentClientLifetime(lifetime)) return;
-      setFolders((prev) => prev.map((f) => (f.id === id ? updated : f)));
+      applyFolder(updated);
+      broadcastDashboardRefresh("folders");
     } catch {
       if (!isCurrentClientLifetime(lifetime)) return;
-      setFolders(previous);
       toast.error("Failed to update folder star");
+    } finally {
+      endAction(folderActionId(id));
     }
   };
 
   // Open the move-confirmation dialog (non-demo only). Captures the target names so the dialog
   // can display them before the user confirms.
   const requestMoveDiagram = (id: string, folderId: string | null) => {
+    if (pendingActionIds.current.has(id)) return;
     const diagramName =
       diagrams.find((d) => d.id === id)?.name ??
       recentDiagrams.find((d) => d.id === id)?.name ??
@@ -1174,7 +1492,16 @@ export default function Dashboard({
   }, [folders, currentFolderId, isSearching, searchQuery, quickView]);
 
   useEffect(() => {
-    if (loading || folderLoading || searchLoading || loadingMore || listError || !hasMore) return;
+    if (
+      loading ||
+      folderLoading ||
+      searchLoading ||
+      loadingMore ||
+      refreshing ||
+      listError ||
+      !hasMore
+    )
+      return;
     const sentinel = sentinelRef.current;
     if (!sentinel) return;
     const observer = new IntersectionObserver(
@@ -1189,6 +1516,7 @@ export default function Dashboard({
     hasMore,
     diagrams.length,
     loadingMore,
+    refreshing,
     loading,
     folderLoading,
     searchLoading,
@@ -1405,6 +1733,7 @@ export default function Dashboard({
               <FolderTree
                 folders={folders}
                 currentFolderId={currentFolderId}
+                pendingActions={pendingActions}
                 onSelect={(id) => navigateToFolder(id)}
                 onDropDiagram={handleFolderDrop}
                 onRename={openRenameFolderDialog}
@@ -1767,6 +2096,17 @@ export default function Dashboard({
               </div>
             </div>
 
+            {folderError && (
+              <div
+                role="alert"
+                className="flex items-center gap-3 py-3 text-sm text-muted-foreground"
+              >
+                Could not load folders.
+                <Button variant="outline" onClick={() => fetchData("folders")}>
+                  Retry loading folders
+                </Button>
+              </div>
+            )}
             {searchTooLong ? (
               <p id="dashboard-search-error" role="alert" className="py-6 text-sm text-destructive">
                 Search must be {MAX_SEARCH_LENGTH} characters or fewer.
@@ -1847,6 +2187,7 @@ export default function Dashboard({
                         <FolderCard
                           key={folder.id}
                           folder={folder}
+                          pendingAction={pendingActions[folderActionId(folder.id)]}
                           childCount={childCountOf(folder.id)}
                           onOpen={(id) => navigateToFolder(id)}
                           onRename={openRenameFolderDialog}
@@ -1882,6 +2223,7 @@ export default function Dashboard({
                       <DiagramCard
                         key={diagram.id}
                         diagram={diagram}
+                        pendingAction={pendingActions[diagram.id]}
                         creator={
                           diagram.createdBy
                             ? {
@@ -1903,6 +2245,7 @@ export default function Dashboard({
                     ))}
                   </div>
                 )}
+                {listError && !hasMore && loadError}
                 {hasMore && (
                   <div ref={sentinelRef} className="py-8" data-testid="dashboard-load-more">
                     {listError ? (
@@ -1939,6 +2282,7 @@ export default function Dashboard({
         open={isCreateOpen}
         onOpenChange={setIsCreateOpen}
         defaultName={createName || "Untitled Diagram"}
+        pending={Boolean(pendingActions.__create__)}
         onCreate={handleCreateSubmit}
       />
 
@@ -1990,14 +2334,23 @@ export default function Dashboard({
       </AlertDialog>
 
       {/* Create Folder Dialog */}
-      <Dialog open={isCreateFolderOpen} onOpenChange={setIsCreateFolderOpen}>
-        <DialogContent>
+      <Dialog
+        open={isCreateFolderOpen}
+        onOpenChange={(open) => {
+          if (!pendingActionIds.current.has("folder:create")) setIsCreateFolderOpen(open);
+        }}
+      >
+        <DialogContent
+          aria-busy={Boolean(pendingActions["folder:create"])}
+          showCloseButton={!pendingActions["folder:create"]}
+        >
           <DialogHeader>
             <DialogTitle>Create New Folder</DialogTitle>
           </DialogHeader>
           <div className="py-4">
             <Input
               value={createFolderName}
+              disabled={Boolean(pendingActions["folder:create"])}
               onChange={(e) => setCreateFolderName(e.target.value)}
               placeholder="Folder name"
               autoFocus
@@ -2005,14 +2358,26 @@ export default function Dashboard({
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsCreateFolderOpen(false)}>
+            <Button
+              variant="outline"
+              disabled={Boolean(pendingActions["folder:create"])}
+              onClick={() => setIsCreateFolderOpen(false)}
+            >
               Cancel
             </Button>
             <Button
               onClick={handleCreateFolderSubmit}
+              disabled={Boolean(pendingActions["folder:create"])}
               className="bg-black text-white hover:bg-zinc-800"
             >
-              Create
+              {pendingActions["folder:create"] ? (
+                <span role="status">
+                  <Loader2 aria-hidden="true" className="inline h-4 w-4 motion-safe:animate-spin" />{" "}
+                  Creating folder
+                </span>
+              ) : (
+                "Create"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

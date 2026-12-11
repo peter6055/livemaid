@@ -20,7 +20,12 @@ vi.mock("@/lib/api/storage", () => ({}));
 import { toast } from "sonner";
 import { useEditorState, type OfflineConflict } from "@/hooks/useEditorState";
 import { saveOfflineEdit, getOfflineEdit } from "@/lib/offlineStorage";
-import { installClientIdentity, ownerKey, type ClientOwner } from "@/lib/clientIdentity";
+import {
+  getClientIdentitySnapshot,
+  installClientIdentity,
+  ownerKey,
+  type ClientOwner,
+} from "@/lib/clientIdentity";
 import { ClientIdentityProvider } from "@/lib/clientIdentityProvider";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -36,24 +41,27 @@ type Hook = ReturnType<typeof useEditorState>;
 
 let unmountCurrent: (() => void) | null = null;
 
-function renderHook(): { result: { current: Hook } } {
+function renderHook(): { result: { current: Hook }; setDocumentId: (id: string) => void } {
   const result: { current: Hook | null } = { current: null };
-  const Probe = () => {
-    result.current = useEditorState(DIAGRAM_ID);
+  const Probe = ({ documentId }: { documentId: string }) => {
+    result.current = useEditorState(documentId);
     return null;
   };
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(
-      createElement(
-        ClientIdentityProvider,
-        { initialOwner: OWNER, mode: "standalone" },
-        createElement(Probe),
-      ),
-    );
-  });
+  const setDocumentId = (documentId: string) => {
+    act(() => {
+      root.render(
+        createElement(
+          ClientIdentityProvider,
+          { initialOwner: OWNER, mode: "standalone" },
+          createElement(Probe, { documentId }),
+        ),
+      );
+    });
+  };
+  setDocumentId(DIAGRAM_ID);
   unmountCurrent = () => {
     act(() => {
       root.unmount();
@@ -61,7 +69,7 @@ function renderHook(): { result: { current: Hook } } {
     container.remove();
     unmountCurrent = null;
   };
-  return { result: result as { current: Hook } };
+  return { result: result as { current: Hook }, setDocumentId };
 }
 
 // ── fetch + connectivity harness ─────────────────────────────────────────────
@@ -71,11 +79,16 @@ const net = {
   offline: false,
   // server-responded failure mode for PUT (non-ok status), distinct from a network throw
   failPutStatus: null as number | null,
+  failGetStatus: null as number | null,
+  getWorkspaceDenied: false,
+  holdGet: false,
+  gatedGets: [] as Array<() => void>,
   serverDoc: null as Record<string, unknown> | null,
   putBodies: [] as Array<{ code: string; expectedCode?: string }>,
   // When true, PUT responses are held until `releasePuts()` — models an older PUT completing
   // after a newer save has already failed and cached its code.
   holdPut: false,
+  releasePutStatus: null as number | null,
   gatedPuts: [] as Array<() => void>,
 };
 
@@ -96,7 +109,7 @@ function makeDoc(code: string): Record<string, unknown> {
 }
 
 function makeResponse(body: unknown, ok = true, status = 200): Response {
-  return { ok, status, json: async () => body } as Response;
+  return { ok, status, headers: new Headers(), json: async () => body } as Response;
 }
 
 /** Releases every PUT the server is holding (see `net.holdPut`). */
@@ -109,13 +122,30 @@ function installFetch(initialCode: string): void {
   net.serverDoc = makeDoc(initialCode);
   net.putBodies = [];
   net.failPutStatus = null;
+  net.failGetStatus = null;
+  net.getWorkspaceDenied = false;
+  net.holdGet = false;
+  net.gatedGets = [];
   net.holdPut = false;
+  net.releasePutStatus = null;
   net.gatedPuts = [];
   const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     if (net.offline) throw new TypeError("Failed to fetch");
-    if (String(url) !== STORAGE_URL) throw new Error(`unexpected url: ${String(url)}`);
+    if (![STORAGE_URL, "/api/diagrams/second-diagram"].includes(String(url))) {
+      throw new Error(`unexpected url: ${String(url)}`);
+    }
     const method = init?.method ?? "GET";
-    if (method === "GET") return makeResponse(net.serverDoc);
+    if (method === "GET") {
+      const response =
+        net.failGetStatus !== null
+          ? makeResponse({}, false, net.failGetStatus)
+          : makeResponse(net.serverDoc);
+      if (net.getWorkspaceDenied) response.headers.set("x-livemaid-workspace-denied", "1");
+      if (net.holdGet) {
+        return new Promise<Response>((resolve) => net.gatedGets.push(() => resolve(response)));
+      }
+      return response;
+    }
     if (method === "PUT") {
       if (net.failPutStatus !== null) {
         return makeResponse({ error: "boom" }, false, net.failPutStatus);
@@ -133,7 +163,19 @@ function installFetch(initialCode: string): void {
         return makeResponse(net.serverDoc);
       };
       if (net.holdPut) {
-        return new Promise<Response>((resolve) => net.gatedPuts.push(() => resolve(apply())));
+        return new Promise<Response>((resolve) =>
+          net.gatedPuts.push(() =>
+            resolve(
+              net.releasePutStatus === null
+                ? apply()
+                : makeResponse(
+                    net.releasePutStatus === 409 ? { error: "owner_changed" } : {},
+                    false,
+                    net.releasePutStatus,
+                  ),
+            ),
+          ),
+        );
       }
       return apply();
     }
@@ -354,6 +396,317 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
   });
 
+  it("marks an open document unavailable on save while retaining its draft and stopping retries", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+    net.failPutStatus = 404;
+
+    act(() => result.current.handleCodeChange("DRAFT"));
+    await flush(1600);
+
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.notFound).toBe(false);
+    expect(result.current.code).toBe("DRAFT");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("DRAFT");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+    expect(window.__livemaidHasUnsavedWork).toBe(true);
+    const calls = vi.mocked(fetch).mock.calls.length;
+    act(() => result.current.handleCodeChange("NEWER_DRAFT"));
+    await act(async () => {
+      expect(await result.current.rollbackToCode("NEWEST_DRAFT")).toBe("failed");
+    });
+    await flush(70000);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(calls);
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("NEWEST_DRAFT");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+  });
+
+  it("stops reconnect attempts when an open document becomes unavailable", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+    act(() => setBrowserOnline(false));
+    act(() => result.current.handleCodeChange("OFFLINE_DRAFT"));
+    await flush(1600);
+
+    net.failPutStatus = 404;
+    act(() => setBrowserOnline(true));
+    await flush(200);
+
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.code).toBe("OFFLINE_DRAFT");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("OFFLINE_DRAFT");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+    const putCalls = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PUT");
+    const calls = putCalls().length;
+    act(() => setBrowserOnline(false));
+    act(() => setBrowserOnline(true));
+    await flush(70000);
+    expect(putCalls()).toHaveLength(calls);
+  });
+
+  it("dismisses a conflict and retains pending work when its resolution is unavailable", async () => {
+    installFetch("BASE");
+    const { result } = await loadDoc();
+    act(() => setBrowserOnline(false));
+    act(() => result.current.handleCodeChange("DRAFT"));
+    await flush(1600);
+    net.serverDoc = makeDoc("SERVER_CHANGED");
+    act(() => setBrowserOnline(true));
+    await flush(200);
+    expect(result.current.conflict).not.toBeNull();
+    act(() => result.current.handleCodeChange("NEWER_DRAFT"));
+
+    net.failPutStatus = 404;
+    await act(async () => result.current.resolveConflict("mine"));
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.conflict).toBeNull();
+    expect(result.current.code).toBe("NEWER_DRAFT");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("NEWER_DRAFT");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalledWith("Failed to sync — still offline");
+    const putCalls = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PUT");
+    const calls = putCalls().length;
+    act(() => setBrowserOnline(false));
+    act(() => setBrowserOnline(true));
+    await flush(70000);
+    expect(putCalls()).toHaveLength(calls);
+  });
+
+  it.each(["focus", "pageshow", "visibilitychange"])(
+    "rechecks an open document when the editor receives %s",
+    async (event) => {
+      installFetch("SERVER_V1");
+      const { result } = await loadDoc();
+      expect(result.current.code).toBe("SERVER_V1");
+      expect(result.current.notFound).toBe(false);
+
+      net.failGetStatus = 404;
+      act(() => (event === "visibilitychange" ? document : window).dispatchEvent(new Event(event)));
+      await flush(700);
+
+      expect(result.current.unavailable).toBe(true);
+      expect(result.current.notFound).toBe(false);
+      expect(result.current.code).toBe("SERVER_V1");
+      expect(result.current.doc?.code).toBe("SERVER_V1");
+    },
+  );
+
+  it("shows not found for an initially missing document without a draft", async () => {
+    installFetch("SERVER_V1");
+    net.failGetStatus = 404;
+    const { result } = await loadDoc();
+    expect(result.current.notFound).toBe(true);
+    expect(result.current.unavailable).toBe(false);
+    expect(result.current.code).toBe("");
+    expect(result.current.doc).toBeNull();
+  });
+
+  it("restores a cached draft as unavailable when the document is missing", async () => {
+    installFetch("SERVER_V1");
+    seedCache("BASE", "PRIVATE_DRAFT");
+    net.failGetStatus = 404;
+    const { result } = await loadDoc();
+    expect(result.current.notFound).toBe(false);
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.code).toBe("PRIVATE_DRAFT");
+    expect(result.current.conflict).toBeNull();
+    expect(result.current.offlinePending).toBe(true);
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("PRIVATE_DRAFT");
+    act(() => result.current.handleCodeChange("SHOULD_NOT_APPEAR"));
+    expect(result.current.code).toBe("PRIVATE_DRAFT");
+    act(() => setBrowserOnline(false));
+    act(() => setBrowserOnline(true));
+    await flush(70000);
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(
+      0,
+    );
+    unmountCurrent?.();
+    const reloaded = await loadDoc();
+    expect(reloaded.result.current.unavailable).toBe(true);
+    expect(reloaded.result.current.notFound).toBe(false);
+    expect(reloaded.result.current.code).toBe("PRIVATE_DRAFT");
+  });
+
+  it("marks a missing document unavailable and retains its draft when the editor regains focus", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+    act(() => result.current.handleCodeChange("PRIVATE_DRAFT"));
+    net.failGetStatus = 404;
+
+    act(() => window.dispatchEvent(new Event("focus")));
+    await flush(0);
+
+    expect(result.current.notFound).toBe(false);
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.statusChecking).toBe(false);
+    expect(result.current.code).toBe("PRIVATE_DRAFT");
+    expect(result.current.conflict).toBeNull();
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("PRIVATE_DRAFT");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+    await flush(2000);
+    expect(net.putBodies).toHaveLength(0);
+  });
+
+  it("blocks edits and deduplicates entry checks while a request is pending", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+    net.holdGet = true;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("pageshow"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      result.current.handleCodeChange("BLOCKED");
+    });
+    expect(net.gatedGets).toHaveLength(1);
+    expect(result.current.statusChecking).toBe(true);
+    await act(async () => expect(await result.current.rollbackToCode("BLOCKED")).toBe("cancelled"));
+    expect(result.current.code).toBe("SERVER_V1");
+    act(() => net.gatedGets.splice(0).forEach((release) => release()));
+    await flush(0);
+    expect(result.current.statusChecking).toBe(false);
+    act(() => result.current.handleCodeChange("ALLOWED"));
+    expect(result.current.code).toBe("ALLOWED");
+  });
+
+  it.each(["server error", "network error"])(
+    "keeps the editor unchanged on a %s",
+    async (failure) => {
+      installFetch("SERVER_V1");
+      const { result } = await loadDoc();
+      if (failure === "server error") net.failGetStatus = 503;
+      else net.offline = true;
+      act(() => window.dispatchEvent(new Event("focus")));
+      await flush(0);
+      expect(result.current.code).toBe("SERVER_V1");
+      expect(result.current.doc?.code).toBe("SERVER_V1");
+      expect(result.current.notFound).toBe(false);
+      expect(result.current.statusChecking).toBe(false);
+    },
+  );
+
+  it.each([401, 403])(
+    "invalidates identity on entry status %s when access is denied",
+    async (status) => {
+      installFetch("SERVER_V1");
+      const { result } = await loadDoc();
+      net.failGetStatus = status;
+      net.getWorkspaceDenied = status === 403;
+      act(() => window.dispatchEvent(new Event("focus")));
+      await flush(0);
+      expect(getClientIdentitySnapshot().owner).toBeNull();
+      expect(result.current.code).toBe("");
+    },
+  );
+
+  it("keeps identity and reports an ordinary forbidden entry check", async () => {
+    installFetch("SERVER_V1");
+    const { result } = await loadDoc();
+    net.failGetStatus = 403;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await flush(0);
+    expect(getClientIdentitySnapshot().owner).toEqual(OWNER);
+    expect(result.current.code).toBe("SERVER_V1");
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith("Failed to load diagram");
+  });
+
+  it("resumes a pending save delayed by an entry check", async () => {
+    installFetch("BASE");
+    const { result } = await loadDoc();
+    act(() => result.current.handleCodeChange("DRAFT"));
+    net.holdGet = true;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await flush(1600);
+    expect(net.putBodies).toHaveLength(0);
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("DRAFT");
+    act(() => net.gatedGets.splice(0).forEach((release) => release()));
+    await flush(0);
+    expect(net.putBodies).toEqual([{ code: "DRAFT", expectedCode: "BASE" }]);
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)).toBeNull();
+  });
+
+  it("ignores an entry check for a previous document", async () => {
+    installFetch("FIRST");
+    const { result, setDocumentId } = renderHook();
+    await flush(700);
+    net.failGetStatus = 404;
+    net.holdGet = true;
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(net.gatedGets).toHaveLength(1);
+    net.holdGet = false;
+    net.failGetStatus = null;
+    net.serverDoc = makeDoc("SECOND");
+    setDocumentId("second-diagram");
+    await flush(700);
+    act(() => net.gatedGets.splice(0).forEach((release) => release()));
+    await flush(0);
+    expect(result.current.notFound).toBe(false);
+    expect(result.current.code).toBe("SECOND");
+  });
+
+  it("ignores a save that completes after an entry check finds a draft unavailable", async () => {
+    installFetch("BASE");
+    const { result } = await loadDoc();
+    net.holdPut = true;
+    act(() => result.current.handleCodeChange("DRAFT"));
+    await flush(1500);
+    expect(net.gatedPuts).toHaveLength(1);
+    net.failGetStatus = 404;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await flush(0);
+    act(() => releasePuts());
+    await flush(0);
+    expect(result.current.notFound).toBe(false);
+    expect(result.current.unavailable).toBe(true);
+    expect(result.current.doc?.code).toBe("BASE");
+    expect(result.current.code).toBe("DRAFT");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("DRAFT");
+  });
+
+  it("ignores a late successful save after the document becomes unavailable", async () => {
+    installFetch("BASE");
+    const { result } = await loadDoc();
+    net.holdPut = true;
+    act(() => result.current.handleCodeChange("DRAFT"));
+    await flush(1500);
+    expect(net.gatedPuts).toHaveLength(1);
+
+    net.failPutStatus = 404;
+    await act(async () => result.current.rollbackToCode("DRAFT"));
+    expect(result.current.unavailable).toBe(true);
+    act(() => releasePuts());
+    await flush(200);
+
+    expect(result.current.doc?.code).toBe("BASE");
+    expect(result.current.code).toBe("DRAFT");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("DRAFT");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+  });
+
+  it("ignores a late successful reconnect after the document becomes unavailable", async () => {
+    installFetch("BASE");
+    const { result } = await loadDoc();
+    act(() => setBrowserOnline(false));
+    act(() => result.current.handleCodeChange("DRAFT"));
+    await flush(1600);
+    net.holdPut = true;
+    act(() => setBrowserOnline(true));
+    await flush(200);
+    expect(net.gatedPuts).toHaveLength(1);
+
+    net.failPutStatus = 404;
+    await act(async () => result.current.rollbackToCode("DRAFT"));
+    expect(result.current.unavailable).toBe(true);
+    act(() => releasePuts());
+    await flush(200);
+    expect(result.current.doc?.code).toBe("BASE");
+    expect(result.current.code).toBe("DRAFT");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("DRAFT");
+    expect(result.current.hasUnsavedChangesRef.current).toBe(true);
+  });
+
   it("keeps the dirty flag and shows the plain failure toast when the server responds non-ok", async () => {
     installFetch("SERVER_V1");
     const { result } = await loadDoc();
@@ -364,6 +717,7 @@ describe("useEditorState offline editing + sync-on-reconnect", () => {
     });
     await flush(1600);
 
+    expect(result.current.unavailable).toBe(false);
     expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("V5");
     expect(result.current.offlinePending).toBe(true);
     expect(result.current.hasUnsavedChangesRef.current).toBe(true);
@@ -637,6 +991,67 @@ describe("useEditorState rollback acknowledgement", () => {
 });
 
 describe("useEditorState identity fencing", () => {
+  it("still invalidates an owner-change response after a document becomes unavailable", async () => {
+    installFetch("BASE");
+    const { result } = await loadDoc();
+    net.holdPut = true;
+    act(() => result.current.handleCodeChange("DRAFT"));
+    await flush(1500);
+    net.failPutStatus = 404;
+    await act(async () => result.current.rollbackToCode("DRAFT"));
+    expect(result.current.unavailable).toBe(true);
+
+    net.releasePutStatus = 409;
+    act(() => releasePuts());
+    await flush(200);
+    expect(getClientIdentitySnapshot().owner).toBeNull();
+    expect(result.current.code).toBe("");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("DRAFT");
+  });
+
+  it("resets availability for a new document and ignores a late 404 from the previous one", async () => {
+    installFetch("FIRST");
+    const { result, setDocumentId } = renderHook();
+    await flush(700);
+    net.holdPut = true;
+    act(() => result.current.handleCodeChange("FIRST_DRAFT"));
+    await flush(1500);
+    expect(net.gatedPuts).toHaveLength(1);
+    net.failPutStatus = 404;
+    await act(async () => result.current.rollbackToCode("FIRST_DRAFT"));
+    expect(result.current.unavailable).toBe(true);
+
+    net.failPutStatus = null;
+    net.serverDoc = makeDoc("SECOND");
+    setDocumentId("second-diagram");
+    await flush(700);
+    expect(result.current.unavailable).toBe(false);
+    expect(result.current.code).toBe("SECOND");
+    net.releasePutStatus = 404;
+    act(() => releasePuts());
+    await flush(200);
+    expect(result.current.unavailable).toBe(false);
+    expect(result.current.code).toBe("SECOND");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("FIRST_DRAFT");
+  });
+
+  it("resets availability when the identity generation changes", async () => {
+    installFetch("FIRST");
+    const { result } = await loadDoc();
+    net.failPutStatus = 404;
+    act(() => result.current.handleCodeChange("FIRST_DRAFT"));
+    await flush(1600);
+    expect(result.current.unavailable).toBe(true);
+
+    net.failPutStatus = null;
+    net.serverDoc = makeDoc("OTHER_OWNER");
+    act(() => installClientIdentity(OTHER_OWNER, "workspace"));
+    await flush(700);
+    expect(result.current.unavailable).toBe(false);
+    expect(result.current.code).toBe("OTHER_OWNER");
+    expect(getOfflineEdit(OWNER, DIAGRAM_ID)?.pendingCode).toBe("FIRST_DRAFT");
+  });
+
   it("blanks the previous owner and never replays its draft for the new owner", async () => {
     installFetch("SERVER_V1");
     seedCache("BASE", "A_PENDING");

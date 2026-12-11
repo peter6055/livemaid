@@ -49,6 +49,14 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const unavailableRef = useRef(false);
+  const loadedRef = useRef(false);
+  const statusCheckingRef = useRef(false);
+  const statusCheckRef = useRef(false);
+  const deferredSyncRef = useRef(false);
+  const [statusChecking, setStatusChecking] = useState(false);
+  const documentEpochRef = useRef(0);
   const [saving, setSaving] = useState(false);
   // A retry must never race an in-flight save of the previous snapshot (it would use a stale base).
   const savingRef = useRef(false);
@@ -211,8 +219,29 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     [documentId],
   );
 
+  const markUnavailable = useCallback(() => {
+    unavailableRef.current = true;
+    setUnavailable(true);
+    setConflict(null);
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+  }, []);
+
   // Blank all private state synchronously when the owner/generation changes, then load the new key.
   useEffect(() => {
+    documentEpochRef.current += 1;
+    loadedRef.current = false;
+    statusCheckingRef.current = false;
+    statusCheckRef.current = false;
+    deferredSyncRef.current = false;
+    setStatusChecking(false);
+    unavailableRef.current = false;
+    setUnavailable(false);
+    savingRef.current = false;
+    syncingRef.current = false;
+    setSaving(false);
     const lifetime = captureClientLifetime();
     if (!lifetime && !isDemo) {
       // No validated identity: never hydrate or restore a draft; leave the editor blank.
@@ -244,8 +273,9 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     retryPausedRef.current = false;
     setClientUnsavedWork(false);
 
-    const restoreCachedEdit = (edit: OfflineEdit) => {
+    const restoreCachedEdit = (edit: OfflineEdit, loaded = true) => {
       if (!live()) return;
+      loadedRef.current = loaded;
       setCode(edit.pendingCode);
       void renderMermaid(edit.pendingCode, lifetime);
       baseCodeRef.current = edit.baseCode;
@@ -266,6 +296,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         if (res.ok) {
           const data = await res.json();
           if (!live()) return;
+          loadedRef.current = true;
           setDoc(data);
           setCode(data.code);
           void renderMermaid(data.code, lifetime);
@@ -281,10 +312,13 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           invalidateClientIdentity("identity");
           return "cancelled";
         } else if (res.status === 404) {
-          // The requested diagram does not exist — surface a dedicated not-found screen
-          // instead of silently rendering an empty editor. 404 wins over any cached edit.
-          if (!live()) return;
-          setNotFound(true);
+          const cachedEdit = cachedEditFor(lifetime);
+          if (cachedEdit) {
+            restoreCachedEdit(cachedEdit, false);
+            markUnavailable();
+          } else {
+            setNotFound(true);
+          }
         } else if (res.status === 403) {
           if (res.headers.get("x-livemaid-workspace-denied") === "1") {
             invalidateClientIdentity("denied");
@@ -321,13 +355,63 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     void fetchDoc();
     return () => {
       cancelled = true;
+      documentEpochRef.current += 1;
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
         saveTimeoutRef.current = null;
       }
       resetMermaidRenderer();
     };
-  }, [documentId, generation, isDemo, renderMermaid, cachedEditFor]);
+  }, [documentId, generation, isDemo, renderMermaid, cachedEditFor, markUnavailable]);
+
+  useEffect(() => {
+    if (isDemo || !isOnline || loading || notFound) return;
+
+    const checkStatus = async () => {
+      if (statusCheckRef.current || !loadedRef.current || unavailableRef.current) return;
+      const lifetime = captureClientLifetime();
+      if (!lifetime) return;
+      const epoch = documentEpochRef.current;
+      const live = () => epoch === documentEpochRef.current && isCurrentClientLifetime(lifetime);
+      statusCheckRef.current = true;
+      statusCheckingRef.current = true;
+      setStatusChecking(true);
+      try {
+        const res = await apiFetch(appUrl(`/api/diagrams/${documentId}`), undefined, lifetime);
+        if (!live()) return;
+        if (res.status === 401) {
+          invalidateClientIdentity("identity");
+        } else if (res.status === 403) {
+          if (res.headers.get("x-livemaid-workspace-denied") === "1") {
+            invalidateClientIdentity("denied");
+          } else {
+            toast.error("Failed to load diagram");
+          }
+        } else if (res.status === 404 && !unavailableRef.current) {
+          markUnavailable();
+        }
+      } catch {
+        // A failed recheck leaves the current document and draft untouched.
+      } finally {
+        if (live()) {
+          statusCheckRef.current = false;
+          statusCheckingRef.current = false;
+          setStatusChecking(false);
+        }
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void checkStatus();
+    };
+    window.addEventListener("focus", checkStatus);
+    window.addEventListener("pageshow", checkStatus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", checkStatus);
+      window.removeEventListener("pageshow", checkStatus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [documentId, generation, isDemo, isOnline, loading, notFound, cachedEditFor, markUnavailable]);
 
   // Auto-Save Logic. Immediately cache unsaved code (online debounce included) so a crash/reload
   // cannot lose it; a successful ACK clears only the matching owner/id snapshot.
@@ -356,9 +440,17 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   const saveCode = useCallback(
     async (newCode: string, capturedLifetime?: ClientLifetime | null): Promise<SaveOutcome> => {
       const lifetime = capturedLifetime ?? captureClientLifetime();
+      const epoch = documentEpochRef.current;
+      const live = () => epoch === documentEpochRef.current && isCurrentClientLifetime(lifetime);
       // Offline at fire time: cache locally instead of hitting the network; the
       // sync-on-reconnect effect replays the cached edit once connectivity returns.
       // `saving` is deliberately untouched — no request is in flight.
+      if (statusCheckingRef.current) {
+        deferredSyncRef.current = true;
+        return "cancelled";
+      }
+      if (!loadedRef.current) return "cancelled";
+      if (unavailableRef.current) return "failed";
       if (isOfflineRef.current) {
         cacheOfflineEdit(newCode, lifetime);
         return "offline";
@@ -380,14 +472,22 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           },
           lifetime,
         );
-        if (!isCurrentClientLifetime(lifetime)) return "cancelled";
+        if (!live()) return "cancelled";
+        if (
+          unavailableRef.current &&
+          res.status !== 401 &&
+          res.status !== 403 &&
+          res.status !== 409
+        )
+          return "failed";
         if (res.status === 409) {
           const serverDoc = await res.json();
-          if (!isCurrentClientLifetime(lifetime)) return "cancelled";
+          if (!live()) return "cancelled";
           if (serverDoc?.error === "owner_changed") {
             invalidateClientIdentity("identity");
             return "cancelled";
           }
+          if (unavailableRef.current) return "cancelled";
           cacheOfflineEdit(newCode, lifetime);
           retryPausedRef.current = true;
           setConflict({
@@ -409,6 +509,10 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           toast.error("Failed to auto-save");
           return "failed";
         }
+        if (res.status === 404 && loadedRef.current) {
+          markUnavailable();
+          return "failed";
+        }
         if (!res.ok) {
           // Server responded with an error — surface it, keep the dirty flag, do NOT
           // cache as an offline edit (the server is reachable; this is not an outage).
@@ -418,7 +522,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         }
 
         const updatedDoc = await res.json();
-        if (!isCurrentClientLifetime(lifetime)) return "cancelled";
+        if (!live() || unavailableRef.current) return "cancelled";
         setDoc(updatedDoc);
         baseCodeRef.current = newCode;
         retryAttemptRef.current = 0;
@@ -445,21 +549,24 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
       } catch {
         // An abort is cancellation, never an offline draft. Only a real network failure while
         // this lifetime is still current caches the edit.
-        if (!isCurrentClientLifetime(lifetime)) return "cancelled";
+        if (!live() || unavailableRef.current) return "cancelled";
         cacheOfflineEdit(newCode, lifetime);
         toast.error("Offline: changes saved locally and will sync when reconnected");
         return "offline";
         // Keep the dirty flag set so the unload guard still protects the unsaved edit.
       } finally {
-        savingRef.current = false;
-        if (isCurrentClientLifetime(lifetime)) setSaving(false);
+        if (live()) {
+          savingRef.current = false;
+          setSaving(false);
+        }
       }
     },
-    [documentId, cacheOfflineEdit, settlePending, cachedEditFor],
+    [documentId, cacheOfflineEdit, settlePending, cachedEditFor, markUnavailable],
   );
 
   const handleCodeChange = useCallback(
     (value: string | undefined, onResetSelection?: () => void) => {
+      if (statusCheckingRef.current || (!isDemo && !loadedRef.current)) return;
       const newCode = value || "";
       setCode(newCode);
 
@@ -479,8 +586,16 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
 
       // Trigger auto-save
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+      if (unavailableRef.current) return;
+      const epoch = documentEpochRef.current;
       saveTimeoutRef.current = setTimeout(() => {
-        if (isCurrentClientLifetime(lifetime)) void saveCode(newCode, lifetime);
+        if (
+          epoch === documentEpochRef.current &&
+          !unavailableRef.current &&
+          isCurrentClientLifetime(lifetime)
+        ) {
+          void saveCode(newCode, lifetime);
+        }
       }, DEBOUNCE_MS);
     },
     [renderMermaid, saveCode, isDemo, cacheOfflineEdit],
@@ -490,6 +605,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   // only report success after the server acknowledgement.
   const rollbackToCode = useCallback(
     async (value: string): Promise<SaveOutcome> => {
+      if (statusCheckingRef.current || (!isDemo && !loadedRef.current)) return "cancelled";
       const newCode = value || "";
       setCode(newCode);
       codeRef.current = newCode;
@@ -515,9 +631,15 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
 
   // Replay a cached offline edit against the server. Idempotent via `syncingRef`.
   const syncPendingEdit = useCallback(async () => {
-    if (syncingRef.current) return;
+    if (statusCheckingRef.current) {
+      deferredSyncRef.current = true;
+      return;
+    }
+    if (syncingRef.current || unavailableRef.current || !loadedRef.current) return;
     const lifetime = captureClientLifetime();
     if (!lifetime) return;
+    const epoch = documentEpochRef.current;
+    const live = () => epoch === documentEpochRef.current && isCurrentClientLifetime(lifetime);
     // Prefer the persistent cache; fall back to the in-memory copy retained when
     // localStorage persistence failed, so the edit is still replayed this session.
     const edit = cachedEditFor(lifetime);
@@ -539,10 +661,17 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         },
         lifetime,
       );
-      if (!isCurrentClientLifetime(lifetime)) return;
+      if (!live()) return;
+      if (
+        unavailableRef.current &&
+        putRes.status !== 401 &&
+        putRes.status !== 403 &&
+        putRes.status !== 409
+      )
+        return;
       if (putRes.ok) {
         const updatedDoc = await putRes.json();
-        if (!isCurrentClientLifetime(lifetime)) return;
+        if (!live() || unavailableRef.current) return;
         setDoc(updatedDoc);
         // Only settle when the replayed snapshot is still the current edit. If the user made a
         // newer edit during the sync, leave the cache, pending flag, and dirty flag intact so
@@ -553,11 +682,12 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         }
       } else if (putRes.status === 409) {
         const serverDoc = await putRes.json();
-        if (!isCurrentClientLifetime(lifetime)) return;
+        if (!live()) return;
         if (serverDoc?.error === "owner_changed") {
           invalidateClientIdentity("identity");
           return;
         }
+        if (unavailableRef.current) return;
         const serverCode: string = serverDoc.code;
         if (serverCode === edit.pendingCode) {
           // A prior PUT already landed but its response was lost — the server holds our edit.
@@ -574,6 +704,8 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           retryPausedRef.current = true;
           setConflict({ baseCode: edit.baseCode, pendingCode: edit.pendingCode, serverCode });
         }
+      } else if (putRes.status === 404 && loadedRef.current) {
+        markUnavailable();
       } else if (putRes.status === 401) {
         invalidateClientIdentity("identity");
       } else if (putRes.status === 403) {
@@ -587,20 +719,28 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
       // Network error — keep the cache and pending flag; retried via backoff / next online
       // transition. Silent by design. An abort is not cached (the lifetime is already stale).
     } finally {
-      syncingRef.current = false;
-      if (isCurrentClientLifetime(lifetime)) setSyncing(false);
+      if (live()) {
+        syncingRef.current = false;
+        setSyncing(false);
+      }
     }
-  }, [documentId, settlePending, cachedEditFor]);
+  }, [documentId, settlePending, cachedEditFor, markUnavailable]);
 
   useEffect(() => {
     // `loading` gate ensures the initial fetch has settled (and any cached edit was
     // restored) before the first sync attempt runs.
-    if (isDemo || !isOnline || loading) return;
+    if (isDemo || !isOnline || loading || notFound || unavailableRef.current) return;
     // A fresh online transition resumes auto-retries (they pause after a conflict is
     // detected or cancelled — see the retry effect below).
     retryPausedRef.current = false;
     void syncPendingEdit();
-  }, [isDemo, isOnline, loading, generation, syncPendingEdit]);
+  }, [isDemo, isOnline, loading, notFound, generation, syncPendingEdit]);
+
+  useEffect(() => {
+    if (statusChecking || !deferredSyncRef.current || !isOnline || notFound) return;
+    deferredSyncRef.current = false;
+    void syncPendingEdit();
+  }, [statusChecking, isOnline, notFound, syncPendingEdit]);
 
   // Bounded backoff auto-retry. A save can throw while the browser still reports online (server
   // recovering / transient blip) — the isOnline-driven effect above never re-fires in that case,
@@ -610,7 +750,7 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   // Paused while a conflict is pending (or was cancelled) — retried only on a new online
   // transition or an explicit resolution.
   useEffect(() => {
-    if (isDemo || !isOnline || loading || syncing || saving) return;
+    if (isDemo || !isOnline || loading || syncing || saving || notFound || unavailable) return;
     if (conflict !== null || retryPausedRef.current) return;
     const lifetime = captureClientLifetime();
     if (!lifetime) return;
@@ -619,7 +759,10 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     if (retryAttemptRef.current >= RETRY_MAX) return;
     const delay = RETRY_BASE_MS * 2 ** retryAttemptRef.current;
     retryAttemptRef.current += 1;
-    const t = setTimeout(() => void syncPendingEdit(), delay);
+    const epoch = documentEpochRef.current;
+    const t = setTimeout(() => {
+      if (epoch === documentEpochRef.current && !unavailableRef.current) void syncPendingEdit();
+    }, delay);
     return () => clearTimeout(t);
   }, [
     isDemo,
@@ -628,6 +771,8 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     syncing,
     saving,
     conflict,
+    notFound,
+    unavailable,
     documentId,
     generation,
     offlinePending,
@@ -637,7 +782,8 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
 
   const resolveConflict = useCallback(
     async (mode: "mine" | "server" | "cancel") => {
-      if (!conflict) return;
+      if (!conflict || statusCheckingRef.current || !loadedRef.current || unavailableRef.current)
+        return;
       if (mode === "cancel") {
         // Keep the cache and dirty flag so the next reconnect retries the sync.
         setConflict(null);
@@ -645,8 +791,10 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
       }
       const lifetime = captureClientLifetime();
       if (!lifetime) return;
+      const epoch = documentEpochRef.current;
+      const live = () => epoch === documentEpochRef.current && isCurrentClientLifetime(lifetime);
       if (mode === "server") {
-        if (!isCurrentClientLifetime(lifetime)) return;
+        if (!live()) return;
         // The server already holds this code — adopt it locally, no PUT needed.
         setCode(conflict.serverCode);
         void renderMermaid(conflict.serverCode, lifetime);
@@ -674,14 +822,22 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           },
           lifetime,
         );
-        if (!isCurrentClientLifetime(lifetime)) return;
+        if (!live()) return;
+        if (
+          unavailableRef.current &&
+          res.status !== 401 &&
+          res.status !== 403 &&
+          res.status !== 409
+        )
+          return;
         if (res.status === 409) {
           const serverDoc = await res.json();
-          if (!isCurrentClientLifetime(lifetime)) return;
+          if (!live()) return;
           if (serverDoc?.error === "owner_changed") {
             invalidateClientIdentity("identity");
             return;
           }
+          if (unavailableRef.current) return;
           setConflict({ ...conflict, serverCode: serverDoc.code });
           return;
         }
@@ -689,9 +845,13 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
           invalidateClientIdentity("identity");
           return;
         }
+        if (res.status === 404 && loadedRef.current) {
+          markUnavailable();
+          return;
+        }
         if (!res.ok) throw new Error("Failed to resolve conflict");
         const updatedDoc = await res.json();
-        if (!isCurrentClientLifetime(lifetime)) return;
+        if (!live() || unavailableRef.current) return;
         setDoc(updatedDoc);
         // Same current-snapshot guard as the auto-sync path: only settle when the resolved code
         // is still what's on screen, so a newer edit made mid-request isn't clobbered.
@@ -700,12 +860,12 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         }
         setConflict(null);
       } catch {
-        if (isCurrentClientLifetime(lifetime)) {
+        if (live() && !unavailableRef.current) {
           toast.error("Failed to sync — still offline");
         }
       }
     },
-    [conflict, documentId, renderMermaid, settlePending],
+    [conflict, documentId, renderMermaid, settlePending, markUnavailable],
   );
 
   return {
@@ -716,6 +876,8 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
     loading,
     setLoading,
     notFound,
+    unavailable,
+    statusChecking,
     saving,
     setSaving,
     svgContent,

@@ -2,7 +2,15 @@
 
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Folder as FolderIcon, FolderInput, Pencil, Trash2, FolderOpen, Star } from "lucide-react";
+import {
+  Folder as FolderIcon,
+  FolderInput,
+  Pencil,
+  Trash2,
+  FolderOpen,
+  Star,
+  Loader2,
+} from "lucide-react";
 import { useState } from "react";
 import {
   DropdownMenuItem,
@@ -25,6 +33,7 @@ export interface Folder {
 
 export function FolderCard({
   folder,
+  pendingAction,
   childCount,
   onOpen,
   onRename,
@@ -38,6 +47,7 @@ export function FolderCard({
   view = "grid",
 }: {
   folder: Folder;
+  pendingAction?: string;
   childCount: number;
   onOpen: (id: string) => void;
   onRename: (id: string, name: string) => void;
@@ -54,7 +64,7 @@ export function FolderCard({
 
   const dropProps = {
     onDragOver: (e: React.DragEvent) => {
-      if (e.dataTransfer.types.includes("application/x-livemaid-diagram")) {
+      if (!pendingAction && e.dataTransfer.types.includes("application/x-livemaid-diagram")) {
         e.preventDefault();
         setIsDragOver(true);
       }
@@ -63,7 +73,7 @@ export function FolderCard({
     onDrop: (e: React.DragEvent) => {
       const diagramId = e.dataTransfer.getData("application/x-livemaid-diagram");
       setIsDragOver(false);
-      if (diagramId) {
+      if (diagramId && !pendingAction) {
         e.preventDefault();
         onDropDiagram(diagramId, folder.id);
       }
@@ -120,7 +130,22 @@ export function FolderCard({
       </DropdownMenuItem>
     </>
   );
-  const menuButton = !isDemo && <CardMenuButton items={menuItems} />;
+  const menuButton = !isDemo && !pendingAction && <CardMenuButton items={menuItems} />;
+  const status = pendingAction && (
+    <div
+      role="status"
+      className="absolute inset-0 z-30 flex items-center justify-center bg-background/80 text-foreground backdrop-blur-[2px]"
+    >
+      <Loader2 aria-hidden="true" className="h-5 w-5 motion-safe:animate-spin" />
+      <span className="sr-only">{pendingAction}</span>
+    </div>
+  );
+  const blockPendingMenu = (event: React.MouseEvent) => {
+    if (pendingAction) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
 
   const countLabel =
     childCount === 0 ? "Empty" : `${childCount} item${childCount === 1 ? "" : "s"}`;
@@ -128,6 +153,7 @@ export function FolderCard({
     <Button
       variant="ghost"
       size="icon"
+      disabled={Boolean(pendingAction)}
       className={`h-8 w-8 ${folder.starred ? "text-amber-500 hover:text-amber-400" : "text-muted-foreground hover:text-foreground"} hover:bg-accent`}
       aria-label={folder.starred ? "Unstar folder" : "Star folder"}
       onClick={(e) => {
@@ -144,7 +170,12 @@ export function FolderCard({
     return (
       <CardMenu items={!isDemo && menuItems}>
         <Card
-          onClick={() => onOpen(folder.id)}
+          data-folder-id={folder.id}
+          aria-busy={Boolean(pendingAction)}
+          onContextMenuCapture={blockPendingMenu}
+          onClick={() => {
+            if (!pendingAction) onOpen(folder.id);
+          }}
           {...dropProps}
           className={`group relative flex flex-row items-center gap-4 px-4 py-3 cursor-pointer bg-background border-border transition-all duration-200 hover:border-accent-foreground/30 hover:shadow-md ${
             isDragOver ? "border-indigo-500 ring-2 ring-indigo-500/40 bg-indigo-500/5" : ""
@@ -161,6 +192,7 @@ export function FolderCard({
             {starButton}
             <div>{menuButton}</div>
           </div>
+          {status}
         </Card>
       </CardMenu>
     );
@@ -170,7 +202,12 @@ export function FolderCard({
   return (
     <CardMenu items={!isDemo && menuItems}>
       <Card
-        onClick={() => onOpen(folder.id)}
+        data-folder-id={folder.id}
+        aria-busy={Boolean(pendingAction)}
+        onContextMenuCapture={blockPendingMenu}
+        onClick={() => {
+          if (!pendingAction) onOpen(folder.id);
+        }}
         {...dropProps}
         className={`group relative flex flex-col items-center justify-center text-center gap-3 px-4 py-6 h-full min-h-[140px] cursor-pointer bg-background border-border transition-all duration-200 hover:border-accent-foreground/30 hover:shadow-lg hover:-translate-y-1 ${
           isDragOver ? "border-indigo-500 ring-2 ring-indigo-500/40 bg-indigo-500/5" : ""
@@ -199,6 +236,7 @@ export function FolderCard({
           <p className="truncate text-base font-medium text-foreground">{folder.name}</p>
           <p className="text-xs text-muted-foreground mt-0.5">{countLabel}</p>
         </div>
+        {status}
       </Card>
     </CardMenu>
   );

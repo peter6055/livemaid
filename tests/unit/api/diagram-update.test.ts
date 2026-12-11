@@ -89,14 +89,32 @@ describe("buildDiagramUpdate", () => {
     expect(typeof updated.versionHistory[0].id).toBe("string");
   });
 
-  it("moves the edited timestamp when the name changes", () => {
+  it("keeps the edited timestamp when only the name changes", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-09T09:00:00.000Z"));
 
     const updated = buildDiagramUpdate(makeDiagram(), "diagram-1", { name: "  Alpha v2  " });
 
     expect(updated.name).toBe("Alpha v2");
+    expect(updated.updatedAt).toBe(EDITED_AT);
+    expect(updated.versionHistory).toHaveLength(0);
+  });
+
+  it("moves the edited timestamp when the name and code change together", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-09T09:00:00.000Z"));
+
+    const updated = buildDiagramUpdate(makeDiagram(), "diagram-1", {
+      name: "  Alpha v2  ",
+      code: "flowchart TD\n  A --> C",
+    });
+
+    expect(updated.name).toBe("Alpha v2");
+    expect(updated.code).toBe("flowchart TD\n  A --> C");
     expect(updated.updatedAt).toBe("2026-07-09T09:00:00.000Z");
+    expect(updated.versionHistory).toHaveLength(1);
+    expect(updated.versionHistory[0].code).toBe("flowchart TD\n  A --> B");
+    expect(updated.versionHistory[0].timestamp).toBe(EDITED_AT);
   });
 
   it("ignores a code field that matches the stored code", () => {

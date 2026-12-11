@@ -75,7 +75,7 @@ export function buildContentSecurityPolicy(context: SecurityHeaderContext): stri
     `style-src ${styleSrc.join(" ")}`,
     `style-src-elem ${styleSrc.join(" ")}`,
     "style-src-attr 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: https:",
     "font-src 'self'",
     `connect-src ${connectSrc.join(" ")}`,
     "worker-src 'self' blob:",

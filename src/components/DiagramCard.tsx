@@ -10,6 +10,7 @@ import {
   Copy,
   FolderInput,
   Pencil,
+  Loader2,
   Star,
   User,
 } from "lucide-react";
@@ -121,6 +122,7 @@ export function DiagramCard({
   isDemo = false,
   view = "grid",
   creator = null,
+  pendingAction,
 }: {
   diagram: DiagramDocument;
   onRename: (id: string, name: string) => void;
@@ -135,6 +137,7 @@ export function DiagramCard({
   view?: "grid" | "list";
   /** Creator of the diagram; null renders the "Standalone" badge. */
   creator?: DiagramCreator | null;
+  pendingAction?: string;
 }) {
   const { ref: cardRef, inView } = useInView<HTMLDivElement>(view === "grid");
   const {
@@ -143,6 +146,24 @@ export function DiagramCard({
     error: previewError,
   } = useMermaidPreview(view === "grid" && inView ? diagram.code : undefined, diagram.id);
   const showPreviewLoader = Boolean(diagram.code) && (isCompiling || !inView);
+  const previousMetadata = useRef({ name: diagram.name, starred: diagram.starred });
+  useEffect(() => {
+    const previous = previousMetadata.current;
+    previousMetadata.current = { name: diagram.name, starred: diagram.starred };
+    if (
+      (previous.name === diagram.name && previous.starred === diagram.starred) ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    const animation = cardRef.current?.animate(
+      [
+        { boxShadow: "0 0 0 3px rgba(99,102,241,0.35)" },
+        { boxShadow: "0 0 0 0 rgba(99,102,241,0)" },
+      ],
+      { duration: 300, easing: "ease-out" },
+    );
+    return () => animation?.cancel();
+  }, [diagram.name, diagram.starred, cardRef]);
 
   useEffect(() => {
     const id = "diagram-card-highlight-pulse";
@@ -235,7 +256,27 @@ export function DiagramCard({
       </DropdownMenuItem>
     </>
   );
-  const menuButton = !isDemo && <CardMenuButton items={menuItems} />;
+  const menuButton = !isDemo && !pendingAction && <CardMenuButton items={menuItems} />;
+  const status = pendingAction && (
+    <div
+      role="status"
+      className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-background/80 text-sm font-medium text-foreground backdrop-blur-[2px]"
+    >
+      <Loader2 aria-hidden="true" className="h-5 w-5 motion-safe:animate-spin" />
+      <span className="sr-only">{pendingAction}</span>
+    </div>
+  );
+  const star = diagram.starred && (
+    <span role="img" aria-label="Starred" title="Starred" className="shrink-0">
+      <Star aria-hidden="true" className="h-4 w-4 fill-amber-500 text-amber-500" />
+    </span>
+  );
+  const blockPendingMenu = (event: React.MouseEvent) => {
+    if (pendingAction) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
 
   // Type label + two-way / code-only capability badge, shared between layouts.
   const typeBadge = (
@@ -272,7 +313,9 @@ export function DiagramCard({
         <Card
           ref={cardRef}
           data-diagram-id={diagram.id}
-          draggable={!!onMove}
+          aria-busy={!!pendingAction}
+          draggable={!!onMove && !pendingAction}
+          onContextMenuCapture={blockPendingMenu}
           onDragStart={handleDragStart}
           onDragEnd={() => setDragging(false)}
           style={{ contentVisibility: "auto", containIntrinsicSize: "auto 60px" }}
@@ -283,15 +326,23 @@ export function DiagramCard({
             target="_blank"
             rel="noopener noreferrer"
             aria-label={`Open ${diagram.name}`}
+            aria-disabled={pendingAction ? true : undefined}
+            tabIndex={pendingAction ? -1 : undefined}
             draggable={false}
             className="absolute inset-0 z-10 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-            onClick={() => onNavigate?.(href)}
+            onClick={(event) => {
+              if (pendingAction) event.preventDefault();
+              else onNavigate?.(href);
+            }}
           />
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
             <GitCommitVertical className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-foreground">{diagram.name}</p>
+            <div className="flex min-w-0 items-center gap-2">
+              <p className="min-w-0 truncate text-sm font-medium text-foreground">{diagram.name}</p>
+              {star}
+            </div>
             <div className="mt-0.5 flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
               {typeBadge}
             </div>
@@ -309,6 +360,7 @@ export function DiagramCard({
           >
             {menuButton}
           </div>
+          {status}
         </Card>
       </CardMenu>
     );
@@ -320,7 +372,9 @@ export function DiagramCard({
       <Card
         ref={cardRef}
         data-diagram-id={diagram.id}
-        draggable={!!onMove}
+        aria-busy={!!pendingAction}
+        draggable={!!onMove && !pendingAction}
+        onContextMenuCapture={blockPendingMenu}
         onDragStart={handleDragStart}
         onDragEnd={() => setDragging(false)}
         style={{ contentVisibility: "auto", containIntrinsicSize: "auto 300px" }}
@@ -331,17 +385,25 @@ export function DiagramCard({
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Open ${diagram.name}`}
+          aria-disabled={pendingAction ? true : undefined}
+          tabIndex={pendingAction ? -1 : undefined}
           draggable={false}
           className="absolute inset-0 z-10 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-          onClick={() => onNavigate?.(href)}
+          onClick={(event) => {
+            if (pendingAction) event.preventDefault();
+            else onNavigate?.(href);
+          }}
         />
         <CardHeader className="pb-2">
-          <div className="flex items-start justify-between gap-2 min-h-8 w-full overflow-hidden">
-            <CardTitle className="text-lg font-medium text-foreground truncate flex-1 min-w-0">
-              {diagram.name}
-            </CardTitle>
+          <div className="flex items-center justify-between gap-2 min-h-8 w-full overflow-hidden">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <CardTitle className="min-w-0 truncate text-lg font-medium text-foreground">
+                {diagram.name}
+              </CardTitle>
+              {star}
+            </div>
             <div
-              className="relative z-20 flex opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+              className="relative z-20 flex items-center self-center opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
               onClick={(e) => e.stopPropagation()}
             >
               {menuButton}
@@ -406,6 +468,7 @@ export function DiagramCard({
             Edited {formatDistanceToNow(new Date(diagram.updatedAt), { addSuffix: true })}
           </span>
         </CardFooter>
+        {status}
       </Card>
     </CardMenu>
   );

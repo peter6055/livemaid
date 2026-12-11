@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, MoreVertical, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, MoreVertical, Pencil, Trash2, Loader2 } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,6 +13,7 @@ import type { Folder } from "@/components/FolderCard";
 
 interface FolderTreeProps {
   folders: Folder[];
+  pendingActions: Record<string, string>;
   currentFolderId: string | null;
   onSelect: (id: string | null) => void;
   onDropDiagram: (diagramId: string, folderId: string | null) => void;
@@ -24,6 +25,7 @@ interface FolderTreeProps {
 function TreeNode({
   folder,
   folders,
+  pendingActions,
   currentFolderId,
   expanded,
   toggleExpand,
@@ -36,6 +38,7 @@ function TreeNode({
 }: {
   folder: Folder;
   folders: Folder[];
+  pendingActions: Record<string, string>;
   currentFolderId: string | null;
   expanded: Set<string>;
   toggleExpand: (id: string) => void;
@@ -53,14 +56,18 @@ function TreeNode({
   const hasChildren = children.length > 0;
   const isOpen = expanded.has(folder.id);
   const isActive = currentFolderId === folder.id;
+  const pendingAction = pendingActions[`folder:id:${folder.id}`];
   const showMenu = !isDemo && (onRename || onDelete);
 
   return (
     <div>
       <div
-        onClick={() => onSelect(folder.id)}
+        aria-busy={Boolean(pendingAction)}
+        onClick={() => {
+          if (!pendingAction) onSelect(folder.id);
+        }}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("application/x-livemaid-diagram")) {
+          if (!pendingAction && e.dataTransfer.types.includes("application/x-livemaid-diagram")) {
             e.preventDefault();
             setDragOver(true);
           }
@@ -69,7 +76,7 @@ function TreeNode({
         onDrop={(e) => {
           const diagramId = e.dataTransfer.getData("application/x-livemaid-diagram");
           setDragOver(false);
-          if (diagramId) {
+          if (diagramId && !pendingAction) {
             e.preventDefault();
             onDropDiagram(diagramId, folder.id);
           }
@@ -83,6 +90,7 @@ function TreeNode({
       >
         {hasChildren && (
           <button
+            disabled={Boolean(pendingAction)}
             onClick={(e) => {
               e.stopPropagation();
               toggleExpand(folder.id);
@@ -96,6 +104,12 @@ function TreeNode({
           </button>
         )}
         <span className="truncate flex-1">{folder.name}</span>
+        {pendingAction && (
+          <span role="status">
+            <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
+            <span className="sr-only">{pendingAction}</span>
+          </span>
+        )}
         {showMenu && (
           <div
             className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
@@ -107,6 +121,7 @@ function TreeNode({
                   <button
                     className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
                     aria-label="Folder actions"
+                    disabled={Boolean(pendingAction)}
                   />
                 }
               >
@@ -142,6 +157,7 @@ function TreeNode({
               key={child.id}
               folder={child}
               folders={folders}
+              pendingActions={pendingActions}
               currentFolderId={currentFolderId}
               expanded={expanded}
               toggleExpand={toggleExpand}
@@ -161,6 +177,7 @@ function TreeNode({
 
 export function FolderTree({
   folders,
+  pendingActions,
   currentFolderId,
   onSelect,
   onDropDiagram,
@@ -231,6 +248,7 @@ export function FolderTree({
               key={folder.id}
               folder={folder}
               folders={folders}
+              pendingActions={pendingActions}
               currentFolderId={currentFolderId}
               expanded={expanded}
               toggleExpand={toggleExpand}

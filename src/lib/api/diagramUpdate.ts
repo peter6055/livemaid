@@ -107,10 +107,8 @@ export function buildDiagramUpdate(
     subPages: existing.subPages,
     createdAt: existing.createdAt,
     type: existing.type,
-    // Starring and moving are not edits: keep the previous timestamp so "last edit" order (and the
-    // "Edited …" label) stays truthful. Renaming and code changes do count.
-    updatedAt:
-      codeChanged || name !== existing.name ? new Date().toISOString() : existing.updatedAt,
+    // Metadata changes preserve "last edit" order and labels; code changes update them.
+    updatedAt: codeChanged ? new Date().toISOString() : existing.updatedAt,
     starred: star.starred,
     starredAt: star.starredAt,
     versionHistory: history,

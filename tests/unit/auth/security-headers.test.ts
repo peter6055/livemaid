@@ -28,7 +28,7 @@ describe("buildContentSecurityPolicy", () => {
         `style-src 'self' 'nonce-${NONCE}'`,
         `style-src-elem 'self' 'nonce-${NONCE}'`,
         "style-src-attr 'unsafe-inline'",
-        "img-src 'self' data: blob:",
+        "img-src 'self' data: blob: https:",
         "font-src 'self'",
         "connect-src 'self'",
         "worker-src 'self' blob:",
@@ -41,6 +41,20 @@ describe("buildContentSecurityPolicy", () => {
     );
     expect(policy).not.toContain("script-src 'self' 'unsafe-inline'");
     expect(policy).not.toContain("*.sentry.io");
+  });
+
+  it.each([
+    ["development", "script-src 'self' 'unsafe-inline' 'unsafe-eval'"],
+    ["production", `script-src 'self' 'nonce-${NONCE}' 'strict-dynamic'`],
+  ])("allows HTTPS images without broadening the %s script policy", (environment, scriptSrc) => {
+    vi.stubEnv("NODE_ENV", environment);
+    const directives = buildContentSecurityPolicy({ nonce: NONCE, https: true }).split("; ");
+
+    expect(directives.find((directive) => directive.startsWith("img-src "))).toBe(
+      "img-src 'self' data: blob: https:",
+    );
+    expect(directives.find((directive) => directive.startsWith("script-src "))).toBe(scriptSrc);
+    expect(directives).toContain("script-src-attr 'none'");
   });
 
   it("omits the nonce and strict-dynamic for the ingress/static fallback", () => {

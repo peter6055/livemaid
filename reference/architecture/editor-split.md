@@ -19,5 +19,8 @@ production caller. A generation change blanks Monaco/SVG/history/comments and re
 from the provider key. Every await (initial read, auto-save, reconnect sync, conflict resolution,
 comment/history/metadata writes) is fenced with `isCurrentClientLifetime(lifetime)`: an aborted
 request is cancellation, never an offline draft. `401` invalidates, `403` only when the response is
-marked workspace-denied, `404` blanks the document, and `409 {"error":"owner_changed"}` invalidates
-before the ordinary `expectedCode` conflict UI. Cache ACKs clear only the matching owner/id snapshot.
+marked workspace-denied, and an initial `404` without a cached draft shows the not-found screen.
+A `404` while saving or rechecking an already-open diagram indicates it may have been deleted or
+is no longer available; the editor shows the availability overlay, stops editing, and retains any
+owner-scoped unsaved draft. `409 {"error":"owner_changed"}` invalidates before the ordinary
+`expectedCode` conflict UI. Cache ACKs clear only the matching owner/id snapshot.
