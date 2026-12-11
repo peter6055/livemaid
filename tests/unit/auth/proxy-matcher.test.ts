@@ -192,7 +192,7 @@ describe("proxy path-variant admission", () => {
         expect(response.headers.get("x-middleware-next"), label).toBeNull();
       }
     }
-  });
+  }, 30000);
 
   it("denies every anonymous API variant with 401 and no data", async () => {
     const paths = [

@@ -16,7 +16,7 @@ async function loadModule(relativePath) {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const dir = mkdtempSync(join(tmpdir(), "livemaid-rate-worker-"));
-  const file = join(dir, `${relativePath.split("/").pop()}`);
+  const file = join(dir, `${relativePath.split("/").pop().replace(/\.ts$/, ".mjs")}`);
   writeFileSync(file, output, "utf8");
   return import(pathToFileURL(file).href);
 }

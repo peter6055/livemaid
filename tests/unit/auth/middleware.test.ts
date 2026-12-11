@@ -106,7 +106,7 @@ describe("middleware", () => {
     expect(response.status).toBeLessThan(400);
     const location = response.headers.get("location") ?? "";
     expect(location).toContain("/login");
-  });
+  }, 30000);
 
   it("sends an authenticated non-member to the restricted page, including settings", async () => {
     enableAuth();

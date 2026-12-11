@@ -68,7 +68,7 @@ async function buildConfig(): Promise<NextConfig> {
   // truth before Next returns its config. The generator is idempotent and
   // invalidates on source/lock/dependency/font changes.
   // A variable specifier keeps TypeScript from trying to type the .mjs helper.
-  const rendererModulePath = "../scripts/build-mermaid-renderer.mjs";
+  const rendererModulePath = "./scripts/build-mermaid-renderer.mjs";
   const rendererModule = (await import(rendererModulePath)) as RendererBuildModule;
   const renderer = await rendererModule.ensureMermaidRendererArtifact();
 
