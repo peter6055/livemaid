@@ -21,7 +21,11 @@ import {
   type RateLimitBucket,
   type RateLimitInput,
 } from "@/lib/security/rateLimitPolicy";
-import { RateLimitUnavailableError, consumeRateLimit } from "@/lib/security/rateLimit";
+import {
+  DatabaseUnavailableError,
+  RateLimitUnavailableError,
+  consumeRateLimit,
+} from "@/lib/security/rateLimit";
 import { getDeploymentId } from "@/lib/auth/deploymentIdentity";
 import {
   assertActorRateLimit,
@@ -388,6 +392,22 @@ describe("#251 request admission", () => {
       code: "rate_limit_unavailable",
     });
 
+    const plain = rateLimitResponseFor(new RateLimitUnavailableError());
+    expect(plain?.status).toBe(503);
+    expect(await plain?.json()).toEqual({
+      error: "Service unavailable",
+      code: "rate_limit_unavailable",
+    });
+
+    const databaseUnavailable = rateLimitResponseFor(new DatabaseUnavailableError());
+    expect(databaseUnavailable?.status).toBe(503);
+    expect(databaseUnavailable?.headers.get("retry-after")).toBe("1");
+    expect(databaseUnavailable?.headers.get("cache-control")).toBe("private, no-store, max-age=0");
+    expect(await databaseUnavailable?.json()).toEqual({
+      error: "Database unavailable",
+      code: "database_unavailable",
+    });
+
     const varied = rateLimitedResponse(3, "Accept-Encoding");
     expect(varied.headers.get("vary")).toBe("Accept-Encoding, Cookie");
     expect(rateLimitResponseFor(new Error("other"))).toBeNull();
@@ -489,15 +509,24 @@ describe("#251 request admission", () => {
         fs.access(path.join(root, ".livemaid", "rate-limits", "list.json")),
       ).resolves.toBeUndefined();
 
-      // Requested workspace with unusable deployment identity is a 503, never a local fallback.
+      // Requested workspace with an unusable deployment identity stays a plain
+      // rate-limit 503, never a local fallback or a database error.
       process.env.WORKSPACES_ENABLED = "true";
       delete process.env.BASE_URL;
-      process.env.MONGODB_URI = "mongodb://127.0.0.1:1/unused_e2e_auth";
-      await expect(consumeRateLimit(pre("list", null))).rejects.toBeInstanceOf(
-        RateLimitUnavailableError,
+      const identityFailure = await consumeRateLimit(pre("list", null)).catch(
+        (error: unknown) => error,
       );
-      const response = rateLimitResponseFor(new RateLimitUnavailableError());
-      expect(response?.status).toBe(503);
+      expect(identityFailure).toBeInstanceOf(RateLimitUnavailableError);
+      expect(identityFailure).not.toBeInstanceOf(DatabaseUnavailableError);
+
+      // Requested workspace with an unreachable database is a database 503.
+      process.env.BASE_URL = "https://rate-limit-unit.example.test";
+      process.env.MONGODB_URI = "mongodb://127.0.0.1:1/unused_e2e_auth";
+      const failure = await consumeRateLimit(pre("list", null)).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(DatabaseUnavailableError);
+      expect(failure).toBeInstanceOf(RateLimitUnavailableError);
+      expect((failure as DatabaseUnavailableError).code).toBe("database_unavailable");
+      expect(rateLimitResponseFor(failure)?.status).toBe(503);
     } finally {
       if (previousMode === undefined) delete process.env.WORKSPACES_ENABLED;
       else process.env.WORKSPACES_ENABLED = previousMode;
@@ -508,7 +537,7 @@ describe("#251 request admission", () => {
       if (previousBase === undefined) delete process.env.BASE_URL;
       else process.env.BASE_URL = previousBase;
     }
-  });
+  }, 30000);
 
   it("actor admission spends only the identity budget", async () => {
     const identity = { userId: "actor-a", workspaceId: "workspace-1" };

@@ -17,6 +17,7 @@ import {
   buildContentSecurityPolicy,
   isConfiguredHttps,
 } from "@/lib/security/headers";
+import { DatabaseUnavailableError } from "@/lib/security/rateLimit";
 import { classifyRequest } from "@/lib/security/rateLimitPolicy";
 import {
   assertPreAuthRateLimit,
@@ -245,6 +246,10 @@ export default async function proxy(request: NextRequest): Promise<Response> {
     try {
       await assertPreAuthRateLimit(request, category);
     } catch (error) {
+      if (error instanceof DatabaseUnavailableError) {
+        console.error("Failed to reach the database; refusing to serve requests.", error);
+        return unavailable();
+      }
       const limited = rateLimitResponseFor(error);
       if (limited) {
         return deny(

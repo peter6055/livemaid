@@ -34,6 +34,8 @@ vi.mock("@/lib/security/rateLimitRequest", () => ({
 
 import middleware from "@/proxy";
 import { isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
+import { DatabaseUnavailableError } from "@/lib/security/rateLimit";
+import { assertPreAuthRateLimit } from "@/lib/security/rateLimitRequest";
 
 function authEnabledFromEnv(): boolean {
   return (
@@ -89,6 +91,8 @@ describe("middleware", () => {
     vi.mocked(isAuthEnabled).mockImplementation(() => authEnabledFromEnv());
     vi.mocked(isMember).mockResolvedValue(true);
     vi.mocked(isUserActive).mockResolvedValue(true);
+    vi.mocked(assertPreAuthRateLimit).mockReset();
+    vi.mocked(assertPreAuthRateLimit).mockResolvedValue(undefined);
   });
 
   afterEach(clearAuthEnv);
@@ -210,6 +214,25 @@ describe("middleware", () => {
 
     expect(response.status).toBe(503);
     expect(await response.text()).toContain("Database unavailable");
+  });
+
+  it("shows the database error screen when the pre-auth store cannot reach MongoDB", async () => {
+    enableAuth();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(assertPreAuthRateLimit).mockRejectedValueOnce(new DatabaseUnavailableError());
+
+    const response = (await middleware(
+      makeRequest("/workspace/ws-mine", {
+        user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
+      }),
+    )) as Response;
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("content-type")).toContain("text/html");
+    const body = await response.text();
+    expect(body).toContain("Database unavailable");
+    expect(body).not.toContain("rate_limit_unavailable");
+    logged.mockRestore();
   });
 
   it("bypasses auth when DEMO_MODE is true", async () => {

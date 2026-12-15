@@ -35,10 +35,19 @@ export type { RateCategory, RateDecision, RateLimitInput } from "./rateLimitPoli
 /** Counter backend or configuration failure: request is unavailable (503), never denied. */
 export class RateLimitUnavailableError extends Error {
   readonly status = 503;
-  readonly code = "rate_limit_unavailable";
+  readonly code: string = "rate_limit_unavailable";
   constructor(message = "Rate limiting is temporarily unavailable", options?: { cause?: unknown }) {
     super(message, options);
     this.name = "RateLimitUnavailableError";
+  }
+}
+
+/** Mongo backend failure: still a 503 rate-limit unavailability, but named as a database outage. */
+export class DatabaseUnavailableError extends RateLimitUnavailableError {
+  readonly code = "database_unavailable";
+  constructor(message = "Database unavailable", options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "DatabaseUnavailableError";
   }
 }
 
@@ -59,6 +68,14 @@ function unavailable(cause?: unknown): RateLimitUnavailableError {
       : new RateLimitUnavailableError(cause.message, { cause });
   }
   return new RateLimitUnavailableError("Rate limiting is temporarily unavailable", { cause });
+}
+
+/** Database-operation failures keep their identity; corrupt/plain failures stay plain. */
+function databaseUnavailable(cause?: unknown): RateLimitUnavailableError {
+  if (cause instanceof RateLimitUnavailableError || cause instanceof RateLimitBucketCorruptError) {
+    return unavailable(cause);
+  }
+  return new DatabaseUnavailableError("Database unavailable", { cause });
 }
 
 function validateInput(input: RateLimitInput): void {
@@ -245,7 +262,12 @@ async function ensureRateLimitRow(
   category: RateCategory,
   nowMs: number,
 ): Promise<void> {
-  const existing = await collection.findOne({ _id: id });
+  let existing: RateLimitDocument | null;
+  try {
+    existing = await collection.findOne({ _id: id });
+  } catch (error) {
+    throw databaseUnavailable(error);
+  }
   if (existing) {
     validateBucket(existing, category);
     return;
@@ -264,9 +286,14 @@ async function ensureRateLimitRow(
     });
   } catch (error) {
     // Another worker won the insert-only race; a duplicate _id is the only benign outcome.
-    if ((error as { code?: unknown }).code !== 11000) throw error;
+    if ((error as { code?: unknown }).code !== 11000) throw databaseUnavailable(error);
   }
-  const seeded = await collection.findOne({ _id: id });
+  let seeded: RateLimitDocument | null;
+  try {
+    seeded = await collection.findOne({ _id: id });
+  } catch (error) {
+    throw databaseUnavailable(error);
+  }
   if (!seeded) throw new RateLimitBucketCorruptError("Rate-limit seed was not published");
 }
 
@@ -279,7 +306,12 @@ async function consumeMongo(input: RateLimitInput): Promise<RateDecision> {
   }
   const category = input.category;
   const id = `${deploymentId}:${category}`;
-  const collection = await rateLimitCollection();
+  let collection: Collection<RateLimitDocument>;
+  try {
+    collection = await rateLimitCollection();
+  } catch (error) {
+    throw databaseUnavailable(error);
+  }
   const nowMs = Date.now();
 
   await ensureRateLimitRow(collection, id, category, nowMs);
@@ -291,7 +323,7 @@ async function consumeMongo(input: RateLimitInput): Promise<RateDecision> {
       returnDocument: "after",
     });
   } catch (error) {
-    throw unavailable(error);
+    throw databaseUnavailable(error);
   }
   if (!updated) {
     // The row was removed by a TTL/administrative race between admission and update. Re-seed the
@@ -303,7 +335,7 @@ async function consumeMongo(input: RateLimitInput): Promise<RateDecision> {
         returnDocument: "after",
       });
     } catch (error) {
-      throw unavailable(error);
+      throw databaseUnavailable(error);
     }
   }
   if (!updated) throw unavailable();
@@ -319,6 +351,7 @@ export async function consumeRateLimit(input: RateLimitInput): Promise<RateDecis
     if (isAuthEnabled()) return await consumeMongo(input);
     return await applyFsRateLimit(rateLimitControlRoot(), input);
   } catch (error) {
+    if (error instanceof DatabaseUnavailableError) throw error;
     // Any corrupt row / backend failure is a dependency 503, never a policy denial or allow.
     throw unavailable(error);
   }

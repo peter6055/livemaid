@@ -4,6 +4,7 @@
 // real HTTPS-ingress resolver here; routes never read forwarding headers directly.
 import { hashIp } from "@/lib/auth/audit";
 import {
+  DatabaseUnavailableError,
   RateLimitExceededError,
   RateLimitUnavailableError,
   consumeRateLimit,
@@ -110,6 +111,14 @@ export function rateLimitUnavailableResponse(existingVary?: string | null): Resp
   );
 }
 
+/** Exact 503: the Mongo counter store itself is unreachable, named as a database outage. */
+export function databaseUnavailableResponse(existingVary?: string | null): Response {
+  return new Response(
+    JSON.stringify({ error: "Database unavailable", code: "database_unavailable" }),
+    { status: 503, headers: rateLimitHeaders(1, existingVary) },
+  );
+}
+
 /** Map a thrown rate-limit error to its exact HTTPS response; null for unrelated errors. */
 export function rateLimitResponseFor(
   error: unknown,
@@ -117,6 +126,9 @@ export function rateLimitResponseFor(
 ): Response | null {
   if (error instanceof RateLimitExceededError) {
     return rateLimitedResponse(error.retryAfterSeconds, existingVary);
+  }
+  if (error instanceof DatabaseUnavailableError) {
+    return databaseUnavailableResponse(existingVary);
   }
   if (error instanceof RateLimitUnavailableError) {
     return rateLimitUnavailableResponse(existingVary);
