@@ -2018,7 +2018,7 @@ export default function Dashboard({
                     )}
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-nowrap sm:pt-0.5">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-nowrap">
                     <div className="flex h-10 items-center gap-1 rounded-lg border border-border bg-muted/20 p-1">
                       <DropdownMenu>
                         <DropdownMenuTrigger

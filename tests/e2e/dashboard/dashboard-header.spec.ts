@@ -130,6 +130,39 @@ test.describe("dashboard header", () => {
     );
   });
 
+  test("search field and sort/view toolbar are vertically aligned", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+
+    await expect(page.getByRole("heading", { name: "Your Diagrams" })).toBeVisible();
+    const search = page.getByLabel("Search dashboard");
+    await expect(search).toBeVisible();
+    const toolbar = page.locator("div.h-10", {
+      has: page.getByRole("button", { name: "Sort diagrams" }),
+    });
+    await expect(toolbar).toHaveCount(1);
+    await expect(toolbar).toBeVisible();
+
+    const measure = async () => {
+      const inputBox = await search.boundingBox();
+      const pillBox = await toolbar.boundingBox();
+      console.log("ALIGN", JSON.stringify({ inputBox, pillBox }));
+      expect(inputBox).not.toBeNull();
+      expect(pillBox).not.toBeNull();
+      expect(Math.abs(pillBox!.y - inputBox!.y)).toBeLessThan(1);
+      expect(
+        Math.abs(pillBox!.y + pillBox!.height - (inputBox!.y + inputBox!.height)),
+      ).toBeLessThan(1);
+      expect(Math.abs(pillBox!.height - inputBox!.height)).toBeLessThan(1);
+    };
+
+    await measure();
+
+    await search.fill("Alpha");
+    await expect(page.getByText('1 result for "Alpha"')).toBeVisible();
+    await measure();
+  });
+
   test("updates title and breadcrumb when a folder is selected", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
