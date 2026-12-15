@@ -1995,7 +1995,7 @@ export default function Dashboard({
                         aria-label="Search dashboard"
                         aria-invalid={searchTooLong}
                         aria-describedby={searchTooLong ? "dashboard-search-error" : undefined}
-                        className="h-10 rounded-lg pl-10 pr-10 text-sm shadow-sm bg-background"
+                        className="h-10 rounded-lg pl-10 pr-10 text-sm shadow-none bg-background"
                       />
                       {searchLoading ? (
                         <Loader2 className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground animate-spin" />
