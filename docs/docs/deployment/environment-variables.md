@@ -6,7 +6,7 @@ sidebar_position: 3
 
 For local development, copy `.env.example` to `.env` and edit that file. Do not use `.env.local`. A deployed stack uses the same `.env` file, because Docker Compose reads it by default.
 
-Workspace mode uses environment variables only. Set the System and Workspace variables below, then restart. There is no Settings UI for these values.
+Workspace mode uses environment variables only. Set the System, Workspace, and Authentication variables below, then restart. There is no Settings UI for these values.
 
 ## Quick reference
 
@@ -78,14 +78,7 @@ LiveMaid stores diagrams and folders on disk in every mode. MongoDB does not sto
 
 ## Workspace settings
 
-Set `MONGODB_URI` under System settings, set all the Workspace settings below, then restart:
-
-```bash
-WORKSPACES_ENABLED=true
-AUTH_OIDC_ISSUER=https://idp.example.com
-AUTH_OIDC_CLIENT_ID=your-client-id
-AUTH_OIDC_CLIENT_SECRET=your-client-secret
-```
+Workspace mode needs the MongoDB settings under System settings above, the setting below, and the OIDC credentials under Authentication settings below.
 
 If a required value is missing, or `WORKSPACES_ENABLED` is not truthy, LiveMaid stays in no-auth / local mode. There is no Settings UI for these values.
 
@@ -95,12 +88,24 @@ See [Modes](../access/modes) to compare standalone, workspace, and demo modes. S
 
 Set it to `true`, `1`, or `yes`. Case does not matter. Without this setting, LiveMaid stays in no-auth / local mode, even if MongoDB and OIDC are set up.
 
-### `AUTH_OIDC_ISSUER` / `AUTH_OIDC_CLIENT_ID` / `AUTH_OIDC_CLIENT_SECRET`
+## Authentication settings
 
-- Auth.js uses these OIDC credentials.
-- The issuer must expose `/.well-known/openid-configuration`.
-- LiveMaid reads them at startup only.
-- Register this callback URL with your identity provider: `<public URL>/api/auth/callback/oidc`. If you serve LiveMaid under a sub-path, it looks like `https://example.com/livemaid/api/auth/callback/oidc`.
-- Some issuers sign the user in but leave `email_verified` out of the ID token. Cloudflare Access does this. Set `AUTH_OIDC_TRUST_UNVERIFIED_EMAIL=true` only for such an issuer.
-- A pending invite is claimed by email address, so the issuer must control email verification.
-- An explicit `email_verified: false` is always denied.
+These settings sign users in with an external identity provider (OIDC). Workspace mode needs the first three environment variables below: `AUTH_OIDC_ISSUER`, `AUTH_OIDC_CLIENT_ID`, and `AUTH_OIDC_CLIENT_SECRET`.
+
+Register this callback URL with your identity provider: `<public URL>/api/auth/callback/oidc`.
+
+### `AUTH_OIDC_ISSUER`
+
+The OIDC issuer URL, for example `https://idp.example.com`. The issuer must expose `/.well-known/openid-configuration`.
+
+### `AUTH_OIDC_CLIENT_ID`
+
+The OIDC client ID that your identity provider issues to LiveMaid.
+
+### `AUTH_OIDC_CLIENT_SECRET`
+
+The OIDC client secret that goes with `AUTH_OIDC_CLIENT_ID`. Keep it secret, like other secrets.
+
+### `AUTH_OIDC_TRUST_UNVERIFIED_EMAIL`
+
+Optional, and off by default. Set it to `true` (or `1` / `yes`) only for an issuer that signs the user in but leaves `email_verified` out of the ID token, as Cloudflare Access does. LiveMaid then trusts the issuer's email even though the claim is missing. An explicit `email_verified: false` is always denied. A pending invite is claimed by email address, so only enable this for an issuer that controls email verification.
