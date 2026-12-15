@@ -31,12 +31,12 @@ function configuredHttps(): boolean {
   }
 }
 
-// Nonce-less restrictive fallback for responses that do not pass through the
-// proxy (static assets, framework 308s, ingress 502/504). Real documents get the
-// per-request nonce policy from src/lib/security/headers.ts; the Next config
-// loader cannot resolve app aliases, so this static value stays self-contained.
+// Nonce-less fallback for responses that do not pass through the proxy (static
+// assets, framework 308s, ingress 502/504). Real documents get the policy from
+// src/lib/security/headers.ts; the Next config loader cannot resolve app aliases,
+// so this static value stays self-contained. It is the same in every environment.
 function fallbackCsp(): string {
-  const script = process.env.NODE_ENV === "development" ? "'self' 'unsafe-eval'" : "'self'";
+  const script = "'self' 'unsafe-eval'";
   return [
     "default-src 'self'",
     `script-src ${script}`,

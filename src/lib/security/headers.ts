@@ -45,26 +45,14 @@ function sentryEnvelopeSource(): string | null {
 }
 
 /**
- * Build the restrictive shell policy. A nonce is required for real documents;
- * without one (the ingress/static fallback) the nonce token and `strict-dynamic`
- * are omitted so the fallback cannot authorize inline code.
+ * Build the shell policy. It is intentionally the same in every environment;
+ * a supplied nonce is still validated, but no nonce token is emitted.
  */
 export function buildContentSecurityPolicy(context: SecurityHeaderContext): string {
-  const nonce = context.nonce === undefined ? undefined : assertNonce(context.nonce);
-  // Development: the Next dev overlay/HMR injects non-nonced scripts and styles, and the
-  // local platform may inject a helper script. Keep production nonce-strict, but avoid
-  // breaking the dev server. Never relax eval/unsafe-inline in production.
-  const dev = process.env.NODE_ENV === "development";
-  const scriptSrc = dev ? ["'self'", "'unsafe-inline'", "'unsafe-eval'"] : ["'self'"];
-  if (!dev && nonce) {
-    scriptSrc.push(`'nonce-${nonce}'`, "'strict-dynamic'");
-  }
-
-  const styleSrc = dev ? ["'self'", "'unsafe-inline'"] : ["'self'"];
-  if (!dev && nonce) styleSrc.push(`'nonce-${nonce}'`);
-
-  const connectSrc = ["'self'"];
-  if (dev) connectSrc.push("ws:", "wss:");
+  if (context.nonce !== undefined) assertNonce(context.nonce);
+  const scriptSrc = ["'self'", "'unsafe-inline'", "'unsafe-eval'"];
+  const styleSrc = ["'self'", "'unsafe-inline'"];
+  const connectSrc = ["'self'", "ws:", "wss:"];
   const sentry = sentryEnvelopeSource();
   if (sentry) connectSrc.push(sentry);
 

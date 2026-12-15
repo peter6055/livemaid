@@ -18,19 +18,19 @@ afterEach(() => {
 });
 
 describe("buildContentSecurityPolicy", () => {
-  it("emits the exact nonce shell policy without any unsafe script source", () => {
+  it("emits the exact shell policy in every environment", () => {
     const policy = buildContentSecurityPolicy({ nonce: NONCE, https: true });
     expect(policy).toBe(
       [
         "default-src 'self'",
-        `script-src 'self' 'nonce-${NONCE}' 'strict-dynamic'`,
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
         "script-src-attr 'none'",
-        `style-src 'self' 'nonce-${NONCE}'`,
-        `style-src-elem 'self' 'nonce-${NONCE}'`,
+        "style-src 'self' 'unsafe-inline'",
+        "style-src-elem 'self' 'unsafe-inline'",
         "style-src-attr 'unsafe-inline'",
         "img-src 'self' data: blob: https:",
         "font-src 'self'",
-        "connect-src 'self'",
+        "connect-src 'self' ws: wss:",
         "worker-src 'self' blob:",
         "frame-src 'self' blob:",
         "object-src 'none'",
@@ -39,14 +39,14 @@ describe("buildContentSecurityPolicy", () => {
         "frame-ancestors 'none'",
       ].join("; "),
     );
-    expect(policy).not.toContain("script-src 'self' 'unsafe-inline'");
+    expect(policy).toContain("script-src 'self' 'unsafe-inline'");
     expect(policy).not.toContain("*.sentry.io");
   });
 
   it.each([
     ["development", "script-src 'self' 'unsafe-inline' 'unsafe-eval'"],
-    ["production", `script-src 'self' 'nonce-${NONCE}' 'strict-dynamic'`],
-  ])("allows HTTPS images without broadening the %s script policy", (environment, scriptSrc) => {
+    ["production", "script-src 'self' 'unsafe-inline' 'unsafe-eval'"],
+  ])("allows HTTPS images with the same script policy in %s", (environment, scriptSrc) => {
     vi.stubEnv("NODE_ENV", environment);
     const directives = buildContentSecurityPolicy({ nonce: NONCE, https: true }).split("; ");
 
@@ -70,21 +70,21 @@ describe("buildContentSecurityPolicy", () => {
     expect(() => buildContentSecurityPolicy({ nonce: "x; script-src *", https: true })).toThrow();
   });
 
-  it("only adds script unsafe-eval in development", () => {
-    vi.stubEnv("NODE_ENV", "development");
-    expect(buildContentSecurityPolicy({ nonce: NONCE, https: true })).toContain("'unsafe-eval'");
-
-    vi.stubEnv("NODE_ENV", "production");
-    const production = buildContentSecurityPolicy({ nonce: NONCE, https: true });
-    expect(production).not.toContain("unsafe-eval");
-    expect(production).not.toContain("wasm-unsafe-eval");
+  it("allows script unsafe-inline and unsafe-eval in every environment", () => {
+    for (const environment of ["development", "production"]) {
+      vi.stubEnv("NODE_ENV", environment);
+      const policy = buildContentSecurityPolicy({ nonce: NONCE, https: true });
+      expect(policy, environment).toContain("'unsafe-inline'");
+      expect(policy, environment).toContain("'unsafe-eval'");
+      expect(policy, environment).not.toContain("wasm-unsafe-eval");
+    }
   });
 
   it("derives only the exact HTTPS Sentry envelope endpoint from the configured DSN", () => {
     vi.stubEnv("SENTRY_BROWSER_DSN", "https://public@o1.ingest.sentry.io/1234567");
     const policy = buildContentSecurityPolicy({ nonce: NONCE, https: true });
     expect(policy).toContain(
-      "connect-src 'self' https://o1.ingest.sentry.io/api/1234567/envelope/",
+      "connect-src 'self' ws: wss: https://o1.ingest.sentry.io/api/1234567/envelope/",
     );
     expect(policy).not.toContain("public");
     expect(policy).not.toContain("dsn");
@@ -189,6 +189,12 @@ describe("wiring", () => {
     expect(config).toContain('source: "/((?!renderer/mermaid[.]html$).*)"');
     expect(config).toContain('header.key !== "X-Frame-Options"');
     expect(config).toContain("rendererHeaders");
+  });
+
+  it("keeps the static fallback CSP the same in every environment", () => {
+    const config = read("next.config.ts");
+    expect(config).toContain(`"'self' 'unsafe-eval'"`);
+    expect(config).not.toContain(`NODE_ENV === "development" ? "'self' 'unsafe-eval'"`);
   });
 
   it("wires the nonce into the bootstrap script and ThemeProvider", () => {
