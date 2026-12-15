@@ -4,23 +4,23 @@ sidebar_position: 2
 
 # Contributing
 
-Thank you for your interest in contributing! This page covers everything you need to get the project running locally, understand the workflow, submit a pull request, and understand the project's licensing and contribution policy.
+Thanks for your interest. This page shows you how to run the project locally, follow the workflow, and open a pull request. It also explains the license and contribution rules.
 
-## Licensing & Contribution Policy
+## Licensing and contribution policy
 
-LiveMaid is distributed under the [LiveMaid Source Available License 1.0 (LSAL-1.0)](https://github.com/peter6055/livemaid/blob/main/LICENSE). It is **source-available** software, not OSI open-source software. Please read the LICENSE file before contributing.
+We distribute LiveMaid under the [LiveMaid Source Available License 1.0 (LSAL-1.0)](https://github.com/peter6055/livemaid/blob/main/LICENSE). It is source-available software, not OSI open-source software. Read the LICENSE file before you contribute.
 
 ### Private modifications
 
-You are **free to make private or internal modifications** to LiveMaid without any obligation to upstream or share those changes. The license explicitly allows private modifications. You do not need to open a PR for changes you keep private.
+You can make private or internal modifications to LiveMaid. You do not have to upstream or share those changes. The license allows private modifications. You do not need to open a PR for changes you keep private.
 
 ### Contributing back upstream
 
-Contributing back to this project is **optional but very welcome**. If you choose to contribute:
+You do not have to contribute back. If you do:
 
-- Submit changes via **Pull Request (PR) to this repository**, targeting the `main` branch.
-- PRs are subject to the contribution workflow and CI checks described below.
-- By submitting a PR you confirm that you have the right to contribute the code under the project's license (see [Licensing of contributions](#licensing-of-contributions) below).
+- Submit changes by pull request (PR) to this repository. Target the `main` branch.
+- Your PR must follow the contribution workflow and pass the CI checks below.
+- When you submit a PR, you confirm that you have the right to contribute the code under the project's license (see [Licensing of contributions](#licensing-of-contributions) below).
 
 ### Licensing of contributions
 
@@ -28,11 +28,11 @@ By submitting a Pull Request, you confirm that:
 
 - You have the right to contribute the submitted code.
 - Your contribution may be distributed under the LSAL-1.0 license governing this repository.
-- You are not required to assign copyright — you retain ownership of your contribution — but you grant the project the right to use it under LSAL-1.0.
+- You do not have to assign copyright. You keep ownership of your contribution, but you give the project the right to use it under LSAL-1.0.
 
 ### Public issues
 
-Public issues, PRs, and comments should contain sanitized, contributor-facing information only. Do not post credentials, secrets, private diagram content, or personal context there.
+Public issues, PRs, and comments should contain only sanitized, contributor-facing information. Do not post credentials, secrets, private diagram content, or personal context there.
 
 ## Getting started
 
@@ -56,7 +56,7 @@ npm run dev
 
 Open [http://localhost:3434](http://localhost:3434) with your browser to see the dashboard.
 
-The application auto-updates as you edit the files in the `src/` directory.
+The app updates automatically when you edit files in the `src/` directory.
 
 ### Working on the documentation
 
@@ -71,22 +71,22 @@ Run `npm run docs:build` before opening a PR that changes anything under `docs/`
 
 ## Contribution workflow
 
-We follow a strict **Feature Branch Workflow** with **Squash and Merge**.
+We use a feature branch workflow. We squash and merge each PR.
 
-1. **Create a feature branch**: When starting a new epic or feature, branch off from `main` (for example, `git checkout -b feature/your-epic-name`).
-2. **Develop & commit**: Make your changes and use Conventional Commits (for example, `feat: ...`, `fix: ...`).
-3. **Raise a pull request**: Once complete, raise a Pull Request targeting `main`. The **PR title must follow Conventional Commits** (see below) — because we squash and merge, the PR title becomes the commit message on `main`.
-4. **Squash and merge**: Merge the PR using the **"Squash and merge"** option. This keeps the `main` history clean with one commit per epic.
+1. Create a feature branch. Start a new epic or feature from `main` (for example, `git checkout -b feature/your-epic-name`).
+2. Develop and commit. Make your changes. Use Conventional Commits (for example, `feat: ...`, `fix: ...`).
+3. Open a pull request. When you finish, open a PR that targets `main`. Your PR title must follow Conventional Commits (see below). We squash and merge, so your PR title becomes the commit message on `main`.
+4. Squash and merge. Merge the PR with the "Squash and merge" option. This keeps the `main` history clean with one commit per epic.
 
-_(Note: PRs currently do not require a separate approving reviewer because LiveMaid has one maintainer. Required approvals will be reconsidered when additional maintainers are added.)_
+_(Note: PRs do not need a separate approving reviewer right now. LiveMaid has one maintainer. We will reconsider required approvals when we add more maintainers.)_
 
 ## Pull request titles
 
-PR titles are validated automatically by the `ci/pr-title` workflow and must follow the [Conventional Commits](https://www.conventionalcommits.org/) format: `<type>(optional scope): <description>`.
+The `ci/pr-title` workflow checks PR titles automatically. Titles must follow the [Conventional Commits](https://www.conventionalcommits.org/) format: `<type>(optional scope): <description>`.
 
-- **Allowed types:** `feat`, `fix`, `build`, `chore`, `ci`, `docs`, `style`, `refactor`, `perf`, `test`, `revert`.
-- **Be concise and descriptive**, using the imperative mood and starting the description with a lowercase letter.
-- **Reference issues** when applicable.
+- Allowed types: `feat`, `fix`, `build`, `chore`, `ci`, `docs`, `style`, `refactor`, `perf`, `test`, `revert`.
+- Be concise and descriptive. Use the imperative mood. Start the description with a lowercase letter.
+- Reference issues when applicable.
 
 Examples:
 
@@ -120,7 +120,7 @@ Open a pull request targeting `main`.
 
 ### 2) PR checks
 
-Every PR must pass the following required checks before it can be merged:
+A PR must pass all checks below before you can merge it:
 
 | Check                              | Workflow / Job                          | What it enforces                                                                                                                           |
 | ---------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -133,35 +133,37 @@ Every PR must pass the following required checks before it can be merged:
 
 :::tip
 
-Run `npm run prepush` locally before pushing to run all five checks (typecheck, lint, format check, tests, build) and catch failures early.
+Before you push, run `npm run prepush` locally. It runs all five checks (typecheck, lint, format check, tests, build). It helps you catch failures early.
 
 :::
 
 ### 3) PR preview environment (Railway)
 
 - Workflow: `cd/railway-pr` (`.github/workflows/railway-deploy-pr.yml`)
-- Trigger: a non-draft pull request targeting `main` is opened, updated, reopened, or marked ready for review.
-- Action: resolves the Railway environment named `livemaid-pr-<number>` (or `pr-<number>`), points it at an off-peak region, and deploys the PR branch with `railway up`. The workflow log shows the environment it deployed to.
+- Trigger: a non-draft PR targets `main` and is opened, updated, reopened, or marked ready for review.
+- Action: the workflow finds the Railway environment named `livemaid-pr-<number>` (or `pr-<number>`). It points that environment at an off-peak region. It deploys the PR branch with `railway up`. The workflow log shows the environment it deployed to.
 
 :::info
 
-The environment must already exist in the Railway project, and the repository needs the `RAILWAY_API_TOKEN` secret plus the `RAILWAY_PROJECT_ID` variable. The workflow does not create or delete environments; tear down old preview environments from the Railway dashboard.
+The environment must already exist in the Railway project. The repository needs the `RAILWAY_API_TOKEN` secret and the `RAILWAY_PROJECT_ID` variable. The workflow does not create or delete environments. Tear down old preview environments from the Railway dashboard.
 
 :::
 
 ### 4) Merge
 
-Merge PR into `main` (squash and merge).
+Merge the PR into `main` using squash and merge.
 
 ### 5) Release
 
 - Workflow: `ci/release` (`.github/workflows/docker-publish.yml`)
 - Trigger: `push` to `main`
-- Action: derives the next [SemVer](https://semver.org/) version from the squashed merge commit (the PR title), builds and publishes the Docker image to GHCR, then creates a GitHub Release tagged `vX.Y.Z`.
+- Action: the workflow derives the next [SemVer](https://semver.org/) version from the squashed merge commit (the PR title). It builds and publishes the Docker image to GHCR. It then creates a GitHub Release tagged `vX.Y.Z`.
 
 #### Automatic versioning from the PR title
 
-Because we **squash and merge**, the PR title — already validated by `ci/pr-title` to be a Conventional Commit — becomes the single commit message on `main`. The `ci/release` workflow reads that commit's `type` and bumps the version accordingly, then tags, releases, and generates a changelog automatically. No manual version bumping required.
+We squash and merge. So your PR title becomes the one commit message on `main`. The `ci/pr-title` workflow already checked that the title follows Conventional Commits.
+
+The `ci/release` workflow reads the `type` in that commit. It bumps the version. It tags the release and creates a GitHub Release. It creates the changelog. You do not need to bump the version by hand.
 
 | PR title prefix                                                               | SemVer bump           | Example: `1.4.2` → |
 | ----------------------------------------------------------------------------- | --------------------- | ------------------ |
@@ -185,10 +187,10 @@ flowchart LR
     H --> I
 ```
 
-The new version is computed from the latest existing `vX.Y.Z` git tag (defaulting to `v0.0.0` when none exist), so releases stay continuous across merges.
+The `ci/release` workflow computes the new version from the latest `vX.Y.Z` git tag. If no tag exists, it starts from `v0.0.0`. Releases stay continuous across merges.
 
 ### 6) Sandbox deployment
 
 - Workflow: `cd/railway-sandbox` (`.github/workflows/railway-deploy-sandbox.yml`)
 - Trigger: successful completion of `ci/release` (`workflow_run`)
-- Action: deploys latest release to Railway sandbox service.
+- Action: it deploys the latest release to the Railway sandbox service.

@@ -4,11 +4,11 @@ sidebar_position: 1
 
 # Quick start
 
-LiveMaid is containerized and available on the GitHub Container Registry. Since it uses local file storage, the quickest way to run it is Docker Compose on any server (like Ubuntu), while retaining your data.
+Run LiveMaid with Docker Compose. The image is on the GitHub Container Registry. Because LiveMaid stores files on local disk, Compose on a server such as Ubuntu is the quickest way to run it.
 
 ## Compose file
 
-Create a `docker-compose.yml` on your server. Docker Compose reads `.env` from the same directory by default, so all configuration lives in that one file:
+Create `docker-compose.yml` on your server. Docker Compose reads `.env` from the same directory by default. Put all settings in that one file:
 
 ```yaml
 services:
@@ -35,7 +35,7 @@ services:
 
 ## Configure and start
 
-1. Copy the template and fill in your values — `MONGODB_URI=mongodb://mongo:27017/livemaid`, plus `BASE_URL`, the workspace/OIDC variables, or `DEMO_MODE` as needed:
+1. Copy the template and fill in your values. Set `MONGODB_URI=mongodb://mongo:27017/livemaid`. Add `BASE_URL`, the workspace and OIDC variables, or `DEMO_MODE` if you need them:
 
    ```bash
    cp .env.example .env
@@ -47,12 +47,12 @@ services:
    docker compose up -d
    ```
 
-Your diagrams will be saved permanently in the `./data` folder on your server.
+LiveMaid saves your diagrams in `./data` on your server.
 
-The container runs as the unprivileged `nextjs` user (UID 1001), so the mounted folder must be writable by that UID — for example `sudo chown -R 1001:1001 ./data` before the first start.
+The container runs as the unprivileged `nextjs` user (UID 1001). That user must be able to write to the mounted folder. Before the first start, run `sudo chown -R 1001:1001 ./data`.
 
-If you prefer an external MongoDB, change `MONGODB_URI` in `.env` and remove the `mongo` service.
+If you use an external MongoDB instead, change `MONGODB_URI` in `.env` and remove the `mongo` service.
 
 ## Environment variables
 
-LiveMaid is configured through environment variables. For local development use a single `.env` (copy from `.env.example`). See the [environment variables reference](./environment-variables) for the full list, including workspace/OIDC vars and the `DEMO_MODE` variable used by the [demo mode](../access/modes#demo-mode) service.
+For local development, use a single `.env` (copy it from `.env.example`). See [environment variables](./environment-variables) for the full list. That list includes the workspace and OIDC variables. It also covers `DEMO_MODE`, which the [demo mode](../access/modes#demo-mode) service uses.

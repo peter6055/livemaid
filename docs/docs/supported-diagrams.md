@@ -4,11 +4,11 @@ sidebar_position: 2
 
 # Supported Diagrams
 
-LiveMaid supports Mermaid diagrams at two levels: selected diagram types have full two-way visual editing, and all Mermaid diagram syntax can be used as code-only render/preview diagrams.
+Some diagram types support full two-way visual editing. Every Mermaid type works as a code-only diagram. You can render and preview code-only diagrams.
 
-## Two-Way Sync (visual editing + code)
+## Two-way sync (visual editing + code)
 
-These diagram types support full two-way interaction — you can click and manipulate elements directly on the canvas, and the code updates automatically. Code changes also re-render the diagram instantly.
+You can click and change items on the canvas for these types. The code updates at once. If you change the code, the diagram updates at once too.
 
 | Diagram              | Visual Editing Capabilities |
 | -------------------- | --------------------------- |
@@ -20,8 +20,8 @@ These diagram types support full two-way interaction — you can click and manip
 | **Timeline**         | Supported                   |
 | **Mindmap**          | Supported                   |
 
-## Code Only (render + preview)
+## Code only (render + preview)
 
-The New Diagram flow offers code-only starters for **Gantt Chart**, **Pie Chart**, **User Journey**, **Git Graph**, **Requirement Diagram**, and **C4 Context**. For any other Mermaid diagram type, start from **Blank** and type or paste the syntax — the editor renders whatever Mermaid accepts.
+The New Diagram flow gives you code-only starters for **Gantt Chart**, **Pie Chart**, **User Journey**, **Git Graph**, **Requirement Diagram**, and **C4 Context**. For any other Mermaid type, start with **Blank**. Type or paste the syntax. The editor renders any syntax Mermaid accepts.
 
-Code-only diagrams can still be created, edited, rendered, searched, starred, organized, and saved, but they do not expose visual canvas editing controls.
+You can still create, edit, render, search, star, organize, and save code-only diagrams. They have no visual canvas editing controls.

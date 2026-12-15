@@ -2,21 +2,17 @@
 sidebar_position: 4
 ---
 
-# Data Collection Notice
+# Data collection notice
 
 **Last updated: December 2026**
 
-LiveMaid has two independent browser data collection tiers. Both are off by default and only run
-for a validated owner (a signed-in account, or the implicit standalone install owner). You control
-each in **Settings → Privacy**.
+LiveMaid has two independent browser data collection tiers. Both tiers are off by default. They run only for a validated owner. A validated owner is a signed-in account or the implicit standalone install owner. You control each tier in **Settings → Privacy**.
 
-When both tiers are off — or before identity is validated, in demo mode, or while offline — the
-browser sends **zero** telemetry requests. Changing a tier or signing out stops new sends
-immediately, discards queued data and aborts in-flight requests.
+The browser sends zero telemetry requests in these cases: both tiers are off, identity is not yet validated, you are in demo mode, or you are offline. If you change a tier or sign out, LiveMaid stops new sends at once. It discards queued data. It aborts in-flight requests.
 
 ---
 
-## Usage Data (Privacy-Safe)
+## Usage data (privacy-safe)
 
 Collected when **Usage Data** is enabled.
 
@@ -28,7 +24,7 @@ Collected when **Usage Data** is enabled.
   type, export format (SVG/PNG/MMD), and background (transparent/white/black).
 - A random session ID generated locally for that consent epoch.
 
-### What is NOT collected
+### What is not collected
 
 - Your Mermaid diagram source code or SVG output
 - Diagram names, folder names, IDs, file paths, comments, or version history
@@ -39,7 +35,7 @@ This tier never contains diagram content.
 
 ---
 
-## Debug Data (Sanitized Failure Codes)
+## Debug data (sanitized failure codes)
 
 Collected when **Debug Data** is enabled.
 
@@ -63,17 +59,16 @@ the raw reason string. It returns a queued SDK event ID, not a delivery acknowle
 
 ---
 
-## How to Control It
+## How to control it
 
-Open **Settings → Privacy** from the dashboard. You'll find two independent toggles:
+Open **Settings → Privacy** from the dashboard. It has two independent toggles:
 
 | Toggle     | Default | Contents                 |
 | ---------- | ------- | ------------------------ |
 | Usage Data | OFF     | Finite usage event names |
 | Debug Data | OFF     | Sanitized failure codes  |
 
-You can also control both from the browser console. These use the same owner-bound preference
-path as the UI, so opting out takes effect before the preference is persisted:
+You can also control both tiers from the browser console. Both methods use the same owner-bound preference path as the UI. Opting out takes effect before the preference is saved:
 
 ```js
 LiveMaidDiagnostics.setUsageAnalytics(false); // disable usage data
@@ -99,5 +94,4 @@ do not sell or share this data with any third party beyond Sentry.
 
 ## Questions
 
-If you have questions about this notice or the data we collect, please open an issue on
-[GitHub](https://github.com/peter6055/livemaid).
+Questions about this notice or the data we collect? Open an issue on [GitHub](https://github.com/peter6055/livemaid/issues).

@@ -94,7 +94,7 @@ const config = {
       },
       navbar: {
         title: "LiveMaid Docs",
-        hideOnScroll: true,
+        hideOnScroll: false,
         logo: {
           alt: "LiveMaid logo",
           src: "img/icon.svg",

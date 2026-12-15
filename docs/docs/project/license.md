@@ -23,7 +23,7 @@ You need prior written approval before:
 - Building and distributing a commercial product from LiveMaid or substantial portions of it.
 - Operating a competing hosted service based on LiveMaid or substantial portions of it.
 
-See [Commercial Use Requests](./commercial-use.md) for approval requests.
+To request approval, see [Commercial use requests](./commercial-use.md).
 
 ## Conditions if you redistribute
 
@@ -33,6 +33,6 @@ See [Commercial Use Requests](./commercial-use.md) for approval requests.
 
 :::info
 
-The full license text lives in the repository root at [`LICENSE`](https://github.com/peter6055/livemaid/blob/main/LICENSE).
+Read the full license text in the repository root: [`LICENSE`](https://github.com/peter6055/livemaid/blob/main/LICENSE).
 
 :::

@@ -4,21 +4,21 @@ sidebar_position: 2
 
 # Permissions and visibility
 
-In workspace mode every request passes three gates: **signed in**, **member of the workspace you are addressing**, and **owner of the record**. Standalone and demo mode skip them (see [Modes](./modes)).
+In workspace mode, each request must pass three checks. The user must sign in. The user must belong to the workspace in the request. The user must own the record. Standalone and demo mode skip these checks. See [Modes](./modes).
 
 ## Roles
 
-Roles live in the `memberships` collection, one row per user (or pending invite) per workspace:
+LiveMaid stores roles in the `memberships` collection. Each user has one row for each workspace. A pending invite also has one row.
 
 | Role       | Granted by                                                           | Can do                                                                            |
 | ---------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | **admin**  | being the first member of a workspace, or being promoted by an admin | everything a member can, plus invite, change roles, deactivate and remove members |
 | **member** | invitation                                                           | use the workspace; see and edit only the records they created                     |
 
-- Roles are **per workspace**. There is no global admin.
-- The API re-reads the role from MongoDB on every request, so a promotion or demotion applies to API responses immediately.
-- Pages under `/workspace/<id>/settings` are open to active workspace members. Non-admins see read-only settings; mutations require the admin role checked by the API against MongoDB.
-- An admin cannot demote, deactivate, or remove the last remaining active admin (shown as "Protected").
+- Roles apply per workspace. There is no global admin.
+- The API reads the role from MongoDB again on every request. A promotion or demotion takes effect in API responses at once.
+- Active workspace members can open pages under `/workspace/<id>/settings`. Non-admins see read-only settings. Only admins can make changes. The API checks the admin role in MongoDB for each change.
+- An admin cannot demote, deactivate, or remove the last active admin. The UI shows this admin as "Protected".
 
 ## The visibility rule
 
@@ -34,10 +34,10 @@ return scope.role === "admin" && resource.createdBy == null; // admin: genuinely
 | **Admin**                 | every diagram and folder | their own records **plus** records with no `createdBy` (created before accounts or in standalone mode) |
 | **Another member's work** | —                        | hidden from everyone, **including admins**                                                             |
 
-Two consequences worth internalising:
+This rule has two effects:
 
-- Sharing a workspace does **not** share diagrams. Membership only unlocks the workspace itself (members list, settings); the data is per creator.
-- An admin sees creator-less data in the same workspace but not other people's diagrams. There is currently no moderation view and no "assign owner" action. Records created in standalone mode carry no `workspaceId`, so they are invisible until adopted — see [Modes](./modes).
+- Joining a workspace does not share diagrams. Membership gives access to the workspace only, such as the members list and settings. Each creator owns their own data.
+- An admin can see creator-less records in the same workspace. An admin cannot see another member's diagrams. LiveMaid has no moderation view and no "assign owner" action today. Standalone records have no `workspaceId`. They stay invisible until you adopt them. See [Modes](./modes).
 
 ## Modes and the API
 
@@ -47,7 +47,7 @@ Two consequences worth internalising:
 | **Workspace**  | required | the ownership rule above | allowed for accessible records  |
 | **Demo**       | none     | everything in `./demo`   | `403` or no-op; never persisted |
 
-Standalone mode never filters and stamps neither `createdBy` nor `workspaceId`. After switching to workspace mode those records are invisible — every read requires the exact workspace — until an operator adopts them with `scripts/adopt-legacy-documents.mjs`. See [Modes](./modes).
+Standalone mode does not filter records. It does not set `createdBy` or `workspaceId`. After you switch to workspace mode, you cannot see those records. Each read needs the exact workspace. An operator must adopt them with `scripts/adopt-legacy-documents.mjs` first. See [Modes](./modes).
 
 ## Status codes
 
@@ -61,9 +61,9 @@ Standalone mode never filters and stamps neither `createdBy` nor `workspaceId`. 
 
 ## Endpoints
 
-"Own" means `createdBy` equals the caller's user id. "Creator-less" means the record has no `createdBy` (created in standalone mode or before accounts existed).
+"Own" means the record's `createdBy` equals the caller's user ID. "Creator-less" means the record has no `createdBy`. This happens for records created in standalone mode or before accounts existed.
 
-The admin rule is **own + creator-less** within the same workspace: an admin is not a superuser, so they never see another member's records. A created record always belongs to whoever created it.
+Admins can see their own records and creator-less records in the same workspace. Admins are not superusers. They never see another member's records. A new record always belongs to the user who created it.
 
 | Endpoint                                                   | Member                              | Admin                                          |
 | ---------------------------------------------------------- | ----------------------------------- | ---------------------------------------------- |
@@ -79,7 +79,7 @@ The admin rule is **own + creator-less** within the same workspace: an admin is 
 | `GET /api/workspace/:id/members`                           | member of that workspace → `200`    | member of that workspace → `200`               |
 | `POST/PATCH/DELETE /api/workspace/:id/members[/:memberId]` | `403`                               | allowed                                        |
 
-**Addressing.** List endpoints accept `?workspaceId=` and fall back to the session's workspace; item endpoints always use the session's workspace, so a query string cannot probe another workspace. A caller with no workspace receives an empty list (`{"items":[],"total":0}` for diagrams, `[]` for folders) or `404` on an item.
+Addressing works this way. List endpoints accept `?workspaceId=`. If you do not supply one, they use the session's workspace. Item endpoints always use the session's workspace. So a query string cannot reach another workspace. If the caller has no workspace, list endpoints return an empty list (`{"items":[],"total":0}` for diagrams, `[]` for folders). Item endpoints return `404`.
 
 ## Ownership fields
 
@@ -89,13 +89,13 @@ The admin rule is **own + creator-less** within the same workspace: an admin is 
 | `workspaceId` | same create calls                                            | no — pinned on update                                    |
 | `deletedAt`   | delete endpoints (soft delete)                               | reads exclude soft-deleted records                       |
 
-Because ownership is immutable and visibility is derived at request time, promoting a user widens what they see without touching a single file.
+Ownership never changes. LiveMaid checks visibility on each request. So you can promote a user to widen their access. You do not need to change any file.
 
 ## Pages
 
-- `/`, `/workspace/:id`, `/workspace/:id/editor/:diagramId`, `/editor/:id` — require a session; the page shell renders and the data comes from the API, so a diagram you cannot access shows as not found rather than leaking its name.
-- `/workspace/:id/settings` and `/workspace/:id/settings/members` — open to active workspace members, read-only for non-admins. Non-members are redirected to `/restricted`; mutations remain admin-only in the API.
-- Deactivating a user or removing their workspace membership revokes an existing session on the next request.
+- `/`, `/workspace/:id`, `/workspace/:id/editor/:diagramId`, `/editor/:id` — Each path needs a session. The page shell loads first. The API then supplies the data. If you cannot access a diagram, the page shows not found. It does not show the diagram's name.
+- `/workspace/:id/settings` and `/workspace/:id/settings/members` — Active workspace members can open these pages. Non-admins get read-only pages. LiveMaid redirects non-members to `/restricted`. Only admins can make changes through the API.
+- If you deactivate a user or remove their workspace membership, LiveMaid ends their current session on the next request.
 
 ## Related
 

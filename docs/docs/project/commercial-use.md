@@ -2,20 +2,20 @@
 sidebar_position: 3
 ---
 
-# Commercial Use Requests
+# Commercial use requests
 
-Some uses of LiveMaid require prior written approval from the Licensor under the [LiveMaid Source Available License 1.0 (LSAL-1.0)](https://github.com/peter6055/livemaid/blob/main/LICENSE).
+You need prior written approval from the Licensor for some uses of LiveMaid under the [LiveMaid Source Available License 1.0 (LSAL-1.0)](https://github.com/peter6055/livemaid/blob/main/LICENSE).
 
 ## Uses that require approval
 
-The following uses are **not** permitted without prior written approval:
+You need prior written approval for these uses:
 
-- **Hosted or managed service**: Offering LiveMaid or a modified version as a hosted, managed, or cloud service to third parties (SaaS, PaaS, API-as-a-service, or similar).
-- **Competing hosted service**: Operating any hosted service that competes with LiveMaid or any hosted service provided by the Licensor, where such service is based on LiveMaid or substantial portions of it.
-- **Commercial redistribution**: Redistributing, sublicensing, selling, or otherwise commercializing LiveMaid (or derivatives) as part of a product or service for external customers.
-- **Commercial product**: Building and distributing a commercial product from LiveMaid or substantial portions of it.
+- Hosted or managed service: Offering LiveMaid or a modified version as a hosted, managed, or cloud service to third parties (SaaS, PaaS, API-as-a-service, or similar).
+- Competing hosted service: Operating any hosted service that competes with LiveMaid or any hosted service provided by the Licensor, where such service is based on LiveMaid or substantial portions of it.
+- Commercial redistribution: Redistributing, sublicensing, selling, or otherwise commercializing LiveMaid (or derivatives) as part of a product or service for external customers.
+- Commercial product: Building and distributing a commercial product from LiveMaid or substantial portions of it.
 
-## Uses that do NOT require approval
+## Uses that do not require approval
 
 - Personal, educational, or research use.
 - Non-commercial use.
@@ -24,22 +24,19 @@ The following uses are **not** permitted without prior written approval:
 
 ## How to request approval
 
-Please open an issue in this repository:
-
-**URL:** [https://github.com/peter6055/livemaid/issues](https://github.com/peter6055/livemaid/issues)
-
-Use the title format: `Commercial Use Request: <Organization / Use Case>`
+1. Open an issue in this repository: [https://github.com/peter6055/livemaid/issues](https://github.com/peter6055/livemaid/issues)
+2. Use this title format: `Commercial Use Request: <Organization / Use Case>`
 
 ### Required information
 
-Include the following details in your request:
+Include these details in your request:
 
-1. **Organization name** — your company or individual name.
-2. **Contact person and role** — name and title of the person responsible for this request.
-3. **Intended use case** — describe clearly how you intend to use LiveMaid.
-4. **Distribution / deployment model** — how will the Software be deployed or distributed (for example, internal only, offered to customers, SaaS, on-premises product)?
-5. **Modifications** — do you intend to modify the source code? If so, describe the nature of the modifications.
-6. **Timeline and scale** — approximate start date and number of users or customers affected.
+1. Organization name: your company name or your individual name.
+2. Contact person and role: the name and title of the person responsible for this request.
+3. Intended use case: describe how you plan to use LiveMaid.
+4. Distribution / deployment model: how will you deploy or distribute the Software (for example, internal only, offered to customers, SaaS, on-premises product)?
+5. Modifications: say if you plan to modify the source code. If you do, describe the changes.
+6. Timeline and scale: give an approximate start date and the number of users or customers affected.
 
 ## Response
 
