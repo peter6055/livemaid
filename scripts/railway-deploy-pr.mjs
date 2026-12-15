@@ -21,7 +21,7 @@ export function pickToken() {
   );
 }
 
-async function gql(tokenInfo, query, variables) {
+export async function gql(tokenInfo, query, variables) {
   const headers = {
     "Content-Type": "application/json",
   };
@@ -41,7 +41,19 @@ async function gql(tokenInfo, query, variables) {
   return data;
 }
 
-export async function findEnvironmentId(tokenInfo, projectId, candidates) {
+export function prEnvironmentCandidates(prNumber) {
+  return [`livemaid-pr-${prNumber}`, `pr-${prNumber}`];
+}
+
+export function pickEnvironment(environments, candidates) {
+  for (const name of candidates) {
+    const match = environments.find((env) => env.name === name);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+export async function listEnvironments(tokenInfo, projectId) {
   const data = await gql(
     tokenInfo,
     `query environments($projectId: String!) {
@@ -51,15 +63,73 @@ export async function findEnvironmentId(tokenInfo, projectId, candidates) {
     }`,
     { projectId },
   );
-  const environments = data.environments.edges.map((edge) => edge.node);
-  for (const name of candidates) {
-    const match = environments.find((env) => env.name === name);
-    if (match) return { id: match.id, name: match.name };
-  }
+  return data.environments.edges.map((edge) => edge.node);
+}
+
+export async function findEnvironmentId(tokenInfo, projectId, candidates) {
+  const environments = await listEnvironments(tokenInfo, projectId);
+  const match = pickEnvironment(environments, candidates);
+  if (match) return { id: match.id, name: match.name };
   throw new Error(
     `No Railway environment found matching ${candidates.join(" or ")}. Available: ${environments
       .map((e) => e.name)
       .join(", ")}`,
+  );
+}
+
+export async function createEnvironment(tokenInfo, { projectId, name, sourceEnvironmentId }) {
+  const data = await gql(
+    tokenInfo,
+    `mutation environmentCreate($input: EnvironmentCreateInput!) {
+      environmentCreate(input: $input) { id name }
+    }`,
+    {
+      input: {
+        name,
+        projectId,
+        sourceEnvironmentId,
+        stageInitialChanges: false,
+        skipInitialDeploys: false,
+        applyChangesInBackground: false,
+      },
+    },
+  );
+  return data.environmentCreate;
+}
+
+export async function ensurePrEnvironment({
+  tokenInfo,
+  projectId,
+  prNumber,
+  templateEnvironmentId,
+  listFn = listEnvironments,
+  createFn = createEnvironment,
+  delayFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+  const candidates = prEnvironmentCandidates(prNumber);
+  const environments = await listFn(tokenInfo, projectId);
+  const existing = pickEnvironment(environments, candidates);
+  if (existing) return existing;
+  if (!templateEnvironmentId) {
+    throw new Error(
+      `No Railway environment found matching ${candidates.join(" or ")} and RAILWAY_TEMPLATE_ENV_ID is not set. ` +
+        `Set RAILWAY_TEMPLATE_ENV_ID to the pr-env-template environment id, or create the environment manually by duplicating pr-env-template in Railway. ` +
+        `Available: ${environments.map((e) => e.name).join(", ")}`,
+    );
+  }
+  await createFn(tokenInfo, {
+    projectId,
+    name: candidates[0],
+    sourceEnvironmentId: templateEnvironmentId,
+  });
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const listed = await listFn(tokenInfo, projectId);
+    const found = pickEnvironment(listed, candidates);
+    if (found) return found;
+    if (attempt < 14) await delayFn(2000);
+  }
+  throw new Error(
+    `Created Railway environment ${candidates[0]} from template but it did not appear in the environment list after polling.`,
   );
 }
 
@@ -204,8 +274,12 @@ async function main() {
   const serviceId = await resolveServiceId(tokenInfo, projectId, serviceName);
   console.log(`Resolved service: ${serviceName} (${serviceId})`);
 
-  const candidates = [`livemaid-pr-${prNumber}`, `pr-${prNumber}`];
-  const env = await findEnvironmentId(tokenInfo, projectId, candidates);
+  const env = await ensurePrEnvironment({
+    tokenInfo,
+    projectId,
+    prNumber,
+    templateEnvironmentId: process.env.RAILWAY_TEMPLATE_ENV_ID,
+  });
   console.log(`Resolved environment: ${env.name} (${env.id})`);
 
   await updateRegion(tokenInfo, serviceId, env.id, region.id);

@@ -107,6 +107,7 @@ flowchart TD
     C --> D
     D -->|No| A
     D -->|Yes| E[Squash & merge to main]
+    E --> T[cd/railway-pr-teardown<br/>delete PR preview environment]
     E --> F[ci/release<br/>compute SemVer from PR title]
     F --> G{Release-worthy<br/>type?}
     G -->|No: docs / chore / …| H([No release])
@@ -141,11 +142,12 @@ Before you push, run `npm run prepush` locally. It runs all five checks (typeche
 
 - Workflow: `cd/railway-pr` (`.github/workflows/railway-deploy-pr.yml`)
 - Trigger: a non-draft PR targets `main` and is opened, updated, reopened, or marked ready for review.
-- Action: the workflow finds the Railway environment named `livemaid-pr-<number>` (or `pr-<number>`). It points that environment at an off-peak region. It deploys the PR branch with `railway up`. The workflow log shows the environment it deployed to.
+- Action: the workflow finds the Railway environment named `livemaid-pr-<number>` (or `pr-<number>`). If it does not exist yet, the workflow creates it by duplicating the `pr-env-template` environment, so each PR environment is fully self-contained (app, MongoDB, variables). It points the app at an off-peak region, sets `BASE_URL`, and deploys the PR branch with `railway up`. The workflow log shows the environment it deployed to.
+- Teardown: `cd/railway-pr-teardown` (`.github/workflows/railway-teardown-pr.yml`) runs when the PR is closed or merged. It deletes that PR environment with everything in it, including its MongoDB volume.
 
 :::info
 
-The environment must already exist in the Railway project. The repository needs the `RAILWAY_API_TOKEN` secret and the `RAILWAY_PROJECT_ID` variable. The workflow does not create or delete environments. Tear down old preview environments from the Railway dashboard.
+The repository needs the `RAILWAY_API_TOKEN` secret and the `RAILWAY_PROJECT_ID` and `RAILWAY_TEMPLATE_ENV_ID` variables. Redeploying a PR (pushing commits) never resets its database: the MongoDB volume persists across deployments and is only removed when the PR environment is torn down.
 
 :::
 
