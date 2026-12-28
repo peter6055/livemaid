@@ -303,6 +303,28 @@ describe("security event durable local feed", () => {
     expect(state.pending).toHaveLength(0);
   });
 
+  it("records one observation with a single aggregate write when no collector is bound", async () => {
+    delete process.env.ALERT_SECURITY_COLLECTOR_URL;
+    delete process.env.ALERT_SECURITY_COLLECTOR_SECRET;
+    delete process.env.ALERT_SECURITY_COLLECTOR_STORE;
+    await recordSecurityEvent({
+      eventId: "a".repeat(31) + "2",
+      requestId: "b".repeat(31) + "2",
+      reason: "unauthenticated",
+      status: 401,
+      targetType: "session",
+    });
+    const state = JSON.parse(
+      fs.readFileSync(path.join(securityRoot, "aggregate.json"), "utf8"),
+    ) as SecurityEventState;
+    // Each aggregate commit bumps revision by one, so a single write means revision 1
+    // (the former pending-then-trim pair left revision 2).
+    expect(state.revision).toBe(1);
+    expect(state.counters.unauthenticated).toBe(1);
+    expect(state.global.total).toBe(1);
+    expect(state.pending).toHaveLength(0);
+  });
+
   it("claims with an owner token and acknowledges only that sender", async () => {
     for (let index = 0; index < 5; index += 1) {
       await recordSecurityEvent({

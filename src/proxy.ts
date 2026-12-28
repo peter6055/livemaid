@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
+import { isAuthEnabled, isMember } from "@/lib/auth";
 import { isAuthConfigurationComplete } from "@/lib/auth/appConfig";
 import { isDemoMode } from "@/lib/env";
 import { appUrl } from "@/lib/api/url";
@@ -307,7 +307,6 @@ export default async function proxy(request: NextRequest): Promise<Response> {
   }
 
   let revoked = false;
-  let revocationReason: SecurityReason | null = null;
   const descriptor = getSessionCookieDescriptor();
 
   // Cookie-only validation against current Mongo authority. There is no Auth.js middleware
@@ -335,53 +334,29 @@ export default async function proxy(request: NextRequest): Promise<Response> {
   }
 
   const tokenWorkspaceId = session.user.workspaceId;
+  // getValidatedSession already proved against current Mongo authority that the user exists
+  // and is active and holds an active membership (with effective authority) in the token
+  // workspace, so no re-check is owed here. Only a *different* path workspace needs one.
+  // Auth.js reconstructs req.nextUrl without Next's basePath metadata.
+  const workspaceId = getWorkspaceIdFromPath(pathname);
+  if (!workspaceId || tokenWorkspaceId === workspaceId) {
+    return finalize(passThrough());
+  }
   try {
-    // Revoke immediately when the account was deactivated or its workspace membership was
-    // removed, so a stale JWT cannot outlive the account it belongs to.
-    const [userActive, workspaceActive] = await Promise.all([
-      isUserActive(userId),
-      tokenWorkspaceId ? isMember(userId, tokenWorkspaceId) : Promise.resolve(true),
-    ]);
-    if (!userActive || !workspaceActive) {
-      revoked = true;
-      revocationReason = !userActive ? "user_inactive" : "membership_inactive";
-    } else {
-      // Auth.js reconstructs req.nextUrl without Next's basePath metadata.
-      const workspaceId = getWorkspaceIdFromPath(pathname);
-      if (!workspaceId || tokenWorkspaceId === workspaceId) {
-        return finalize(passThrough());
-      }
-      if (!(await isMember(userId, workspaceId))) {
-        return deny(
-          finalize(redirectToRestricted(request)),
-          "workspace_denied",
-          307,
-          userId,
-          tokenWorkspaceId,
-        );
-      }
-      return finalize(passThrough());
+    if (!(await isMember(userId, workspaceId))) {
+      return deny(
+        finalize(redirectToRestricted(request)),
+        "workspace_denied",
+        307,
+        userId,
+        tokenWorkspaceId,
+      );
     }
   } catch (error) {
     console.error("Failed to verify session state; refusing to serve request.", error);
     return unavailable();
   }
-
-  const response = finalize(
-    finalizeSessionCookies(
-      request,
-      unauthenticatedResponse(request),
-      descriptor,
-      revoked ? { kind: "clear" } : { kind: "preserve" },
-    ),
-  );
-  return deny(
-    response,
-    revocationReason ?? (revoked ? "session_invalid" : "unauthenticated"),
-    response.status,
-    userId,
-    tokenWorkspaceId,
-  );
+  return finalize(passThrough());
 }
 
 export const config = {

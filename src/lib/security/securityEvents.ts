@@ -2,9 +2,10 @@
 //
 // This is deliberately separate from the business success writer in `auth/audit.ts`: a denial is
 // never an `auditLogs` success row, so existing zero-success-audit oracles stay exact. One terminal
-// recorder per request writes one observation atomically with the bounded aggregate counters and a
-// pending marker; a collector receipt (or primary durability when no collector is configured)
-// reconciles the marker without ever counting the same eventId twice.
+// recorder per request writes one observation atomically with the bounded aggregate counters and,
+// when a collector is bound, a pending marker a collector receipt reconciles without ever counting
+// the same eventId twice. With no collector, primary durability is the acknowledgement and the
+// marker is skipped entirely.
 import crypto from "node:crypto";
 import type { Collection } from "mongodb";
 import { getDeploymentId } from "@/lib/auth/deploymentIdentity";
@@ -586,6 +587,9 @@ async function updatePipelineState(
 async function persistPipelineFault(kind: PipelineFault, now = Date.now()): Promise<void> {
   try {
     await updatePipelineState((state) => {
+      // This write is fire-and-forget: under load it can land after a recovery heartbeat
+      // already superseded the failure. Never let a stale fault overwrite newer state.
+      if (state.pipeline.lastHeartbeatAt > now) return;
       state.pipeline.available = false;
       state.pipeline[kind] = now;
     }, now);
@@ -719,12 +723,13 @@ async function stateCollection(): Promise<Collection<SecurityEventState>> {
 async function commitMongo(
   payload: SecurityObservationPayload,
   now: number,
+  options: { skipPending?: boolean } = {},
 ): Promise<SecurityEventState> {
   const collection = await stateCollection();
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const current = await collection.findOne({ _id: stateId(payload.deploymentId) });
     const base = current ?? emptyState(payload.deploymentId, now);
-    const next = applyObservation(base, payload, now);
+    const next = applyObservation(base, payload, now, { skipPending: options.skipPending });
     if (next === base) return base;
     if (!current) {
       try {
@@ -748,10 +753,11 @@ async function commitMongo(
 async function commitLocal(
   payload: SecurityObservationPayload,
   now: number,
+  options: { skipPending?: boolean } = {},
 ): Promise<SecurityEventState> {
   return withLocalSecurityState(async (current, commit) => {
     const base = current ?? emptyState(payload.deploymentId, now);
-    const next = applyObservation(base, payload, now);
+    const next = applyObservation(base, payload, now, { skipPending: options.skipPending });
     if (next === base) return base;
     await commit(next);
     // The aggregate file is the durable primary for standalone; the append-only feed is the
@@ -765,38 +771,10 @@ async function commitLocal(
 async function commitPrimary(
   payload: SecurityObservationPayload,
   now: number,
+  options: { skipPending?: boolean } = {},
 ): Promise<SecurityEventState> {
-  if (isAuthEnabled()) return commitMongo(payload, now);
-  return commitLocal(payload, now);
-}
-
-async function trimPrimaryPending(eventId: string): Promise<void> {
-  if (isAuthEnabled()) {
-    const collection = await stateCollection();
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const current = await collection.findOne({ _id: stateId(localDeploymentId()) });
-      if (!current || !current.pending.some((entry) => entry.eventId === eventId)) return;
-      const next = cloneState(current);
-      next.pending = next.pending.filter((entry) => entry.eventId !== eventId);
-      next.revision += 1;
-      next.updatedAt = Date.now();
-      const replaced = await collection.findOneAndReplace(
-        { _id: next._id, revision: current.revision },
-        next,
-        { returnDocument: "after", writeConcern: { w: 1, j: true } },
-      );
-      if (replaced) return;
-    }
-    return;
-  }
-  await withLocalSecurityState(async (current, commit) => {
-    if (!current || !current.pending.some((entry) => entry.eventId === eventId)) return;
-    const next = cloneState(current);
-    next.pending = next.pending.filter((entry) => entry.eventId !== eventId);
-    next.revision += 1;
-    next.updatedAt = Date.now();
-    await commit(next);
-  });
+  if (isAuthEnabled()) return commitMongo(payload, now, options);
+  return commitLocal(payload, now, options);
 }
 
 // ── Record ──────────────────────────────────────────────────────────────────────────────────
@@ -812,13 +790,12 @@ export async function recordSecurityEvent(args: RecordSecurityEventArgs): Promis
   const now = Date.now();
   const payload = buildSecurityObservation(args, now);
   try {
-    await commitPrimary(payload, now);
+    // With no collector bound, primary durability IS the acknowledgement, so the pending marker
+    // (which exists only to reconcile a collector receipt / unknown primary outcome) is skipped
+    // and the observation is written once. With a collector, keep the marker exactly as before.
+    const skipPending = !hasSecurityCollector();
+    await commitPrimary(payload, now, { skipPending });
     markSecurityPrimaryAck();
-    if (!hasSecurityCollector()) {
-      // Primary durability is the acknowledgement when no #256 collector is bound; the transient
-      // marker only exists to reconcile an unknown primary outcome.
-      await trimPrimaryPending(payload.eventId).catch(() => {});
-    }
     return;
   } catch (error) {
     if (error instanceof SecurityObservationCapacityError) {

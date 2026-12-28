@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +37,26 @@ import {
   rateLimitUnavailableResponse,
   setTrustedClientIpResolver,
 } from "@/lib/security/rateLimitRequest";
+
+const mongoMock = vi.hoisted(() => ({
+  enabled: false,
+  fake: {
+    findOne: vi.fn(),
+    findOneAndUpdate: vi.fn(),
+    insertOne: vi.fn(),
+  },
+}));
+
+vi.mock("@/lib/db/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/db/client")>();
+  return {
+    ...actual,
+    getMongoClient: async () => {
+      if (!mongoMock.enabled) return actual.getMongoClient();
+      return { db: () => ({ collection: () => mongoMock.fake }) } as never;
+    },
+  };
+});
 
 const MINUTE = RATE_MINUTE_MS;
 const ROOT = process.cwd();
@@ -565,6 +585,72 @@ describe("#251 request admission", () => {
     expect(restarted.allowed).toBe(0);
     expect(restarted.denied).toBe(1);
   }, 30000);
+});
+
+describe("workspace consumption without a steady-state pre-read", () => {
+  let savedMode: string | undefined;
+  let savedBase: string | undefined;
+
+  function validDoc() {
+    const window = fixedMinute(Date.now());
+    return {
+      _id: "unused:list",
+      windowStart: new Date(window),
+      globalCount: 1,
+      ips: [{ key: "unknown", count: 1 }],
+      actors: [],
+      expiresAt: new Date(window + RATE_EXPIRY_MS),
+      lastAllowed: true,
+      lastRetryAfterSeconds: 0,
+    };
+  }
+
+  beforeEach(() => {
+    savedMode = process.env.WORKSPACES_ENABLED;
+    savedBase = process.env.BASE_URL;
+    mongoMock.enabled = true;
+    mongoMock.fake.findOne.mockReset();
+    mongoMock.fake.findOneAndUpdate.mockReset();
+    mongoMock.fake.insertOne.mockReset();
+    process.env.WORKSPACES_ENABLED = "true";
+    process.env.BASE_URL = "https://steady-state.example.test";
+    process.env.MONGODB_URI = "mongodb://localhost:27017/livemaid";
+  });
+
+  afterEach(() => {
+    mongoMock.enabled = false;
+    if (savedMode === undefined) delete process.env.WORKSPACES_ENABLED;
+    else process.env.WORKSPACES_ENABLED = savedMode;
+    if (savedBase === undefined) delete process.env.BASE_URL;
+    else process.env.BASE_URL = savedBase;
+  });
+
+  it("consumes an existing row without a findOne pre-read", async () => {
+    mongoMock.fake.findOne.mockResolvedValue(validDoc());
+    mongoMock.fake.findOneAndUpdate.mockImplementation(async () => validDoc());
+    mongoMock.fake.insertOne.mockResolvedValue({ insertedId: "unused" });
+
+    const decision = await consumeRateLimit(pre("list", null));
+
+    expect(decision.allowed).toBe(true);
+    expect(mongoMock.fake.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(mongoMock.fake.findOne).toHaveBeenCalledTimes(0);
+    expect(mongoMock.fake.insertOne).toHaveBeenCalledTimes(0);
+  });
+
+  it("seeds a missing row and retries the atomic update once", async () => {
+    mongoMock.fake.findOneAndUpdate
+      .mockResolvedValueOnce(null)
+      .mockImplementation(async () => validDoc());
+    mongoMock.fake.findOne.mockResolvedValueOnce(null).mockResolvedValue(validDoc());
+    mongoMock.fake.insertOne.mockResolvedValue({ insertedId: "seeded" });
+
+    const decision = await consumeRateLimit(pre("list", null));
+
+    expect(decision.allowed).toBe(true);
+    expect(mongoMock.fake.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(mongoMock.fake.insertOne).toHaveBeenCalledTimes(1);
+  });
 });
 
 // Real-Mongo integration arm: runs only when the orchestrator supplies an owned disposable

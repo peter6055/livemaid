@@ -4,6 +4,10 @@
  * principal's representation to another. Static assets and documents keep their
  * own policy; this module is applied only to /api responses.
  */
+// Relative leaf import: this module is loaded by next.config.ts, whose loader cannot
+// resolve the `@/` alias (see the leaf module comment).
+import { withSessionValidationMemo } from "../auth/sessionValidationMemo";
+
 export const PRIVATE_API_CACHE_CONTROL = "private, no-store, max-age=0";
 export const API_VARY_COOKIE = "Cookie";
 
@@ -80,5 +84,6 @@ export function applyPrivateApiCache(response: Response): Response {
 export function withPrivateApiResponse<A extends unknown[]>(
   handler: (...args: A) => Response | Promise<Response>,
 ): (...args: A) => Promise<Response> {
-  return async (...args: A): Promise<Response> => applyPrivateApiCache(await handler(...args));
+  return async (...args: A): Promise<Response> =>
+    applyPrivateApiCache(await withSessionValidationMemo(async () => handler(...args)));
 }

@@ -314,8 +314,6 @@ async function consumeMongo(input: RateLimitInput): Promise<RateDecision> {
   }
   const nowMs = Date.now();
 
-  await ensureRateLimitRow(collection, id, category, nowMs);
-
   let updated: RateLimitDocument | null = null;
   try {
     updated = await collection.findOneAndUpdate({ _id: id }, admissionPipeline(input), {

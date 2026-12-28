@@ -32,6 +32,8 @@ export async function getMongoClient(): Promise<MongoClient> {
     // Fail fast so the middleware error screen appears instead of hanging for 30s.
     serverSelectionTimeoutMS: 5000,
     appName: deploymentAppName(),
+    minPoolSize: 1,
+    maxPoolSize: 20,
   });
 
   // Only a fully successful initialization is cached: an incomplete attempt (optional

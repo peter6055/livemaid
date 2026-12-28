@@ -1095,10 +1095,12 @@ export async function reconcilePendingMutations(limit = 25): Promise<{
   };
   try {
     const journal = (await getMutationJournalCollection()) as unknown as JournalStore;
-    const rows = [
-      ...(await journal.find({ state: "applied" }).limit(limit).toArray()),
-      ...(await journal.find({ state: "audited" }).limit(limit).toArray()),
-    ];
+    const [appliedRows, auditedRows, applyingRows] = await Promise.all([
+      journal.find({ state: "applied" }).limit(limit).toArray(),
+      journal.find({ state: "audited" }).limit(limit).toArray(),
+      journal.find({ state: "applying" }).limit(limit).toArray(),
+    ]);
+    const rows = [...appliedRows, ...auditedRows];
     for (const row of rows) {
       try {
         await completeAuditedMutation(row._id);
@@ -1115,7 +1117,6 @@ export async function reconcilePendingMutations(limit = 25): Promise<{
         throw error;
       }
     }
-    const applyingRows = await journal.find({ state: "applying" }).limit(limit).toArray();
     pending += applyingRows.length;
     applying += applyingRows.length;
     operationId ??= applyingRows[0]?._id;
@@ -1131,7 +1132,10 @@ export async function reconcilePendingMutations(limit = 25): Promise<{
     if (hasMongoSink()) throw error;
   }
   try {
-    const localRows = await listLocalJournals(["applied", "audited"]);
+    const [localRows, localApplying] = await Promise.all([
+      listLocalJournals(["applied", "audited"]),
+      listLocalJournals(["applying"]),
+    ]);
     for (const row of localRows.slice(0, limit)) {
       try {
         await completeAuditedMutation(row._id);
@@ -1148,7 +1152,6 @@ export async function reconcilePendingMutations(limit = 25): Promise<{
         throw error;
       }
     }
-    const localApplying = await listLocalJournals(["applying"]);
     pending += localApplying.length;
     applying += localApplying.length;
     operationId ??= localApplying[0]?._id;

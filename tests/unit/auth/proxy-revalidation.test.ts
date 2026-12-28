@@ -231,6 +231,21 @@ describe("proxy with real Auth.js session revalidation", () => {
     },
   );
 
+  it("does not re-check user activity or token-workspace membership after validation", async () => {
+    const { req } = await request("/api/diagrams");
+    const response = await proxy(req);
+    expect(response.status).toBe(200);
+    // validateSessionIdentity already read each authority exactly once; a proxy re-check
+    // (isUserActive / isMember for the token workspace) would double both reads.
+    expect(db.user).toHaveBeenCalledTimes(1);
+    expect(db.membership).toHaveBeenCalledTimes(1);
+    expect(db.membership).toHaveBeenCalledWith({
+      userId: new ObjectId(userId),
+      workspaceId: new ObjectId(workspaceId),
+      status: "active",
+    });
+  });
+
   it("publishes no session cookie on a healthy proxy request", async () => {
     const { req } = await request(`/workspace/${workspaceId}/settings`, {
       prefix: "/livemaid",
@@ -268,34 +283,22 @@ describe("proxy with real Auth.js session revalidation", () => {
     expect(sessionCookies(response).every((cookie) => !cookie.includes("Max-Age=0"))).toBe(true);
   });
 
-  it.each(["user", "membership", "target membership"])(
-    "returns 503 when Mongo fails during %s lookup without revoking the session",
-    async (lookup) => {
-      const error = new Error("Mongo unreachable");
-      const activeMembership = {
+  it("returns 503 when Mongo fails during the target workspace membership lookup without revoking the session", async () => {
+    // Validation (user, token membership, workspace) must succeed first; the failure is
+    // the proxy's own target-workspace membership lookup on the mismatch branch. The
+    // former user/token-membership re-check lookups no longer exist to fail here.
+    db.membership
+      .mockResolvedValueOnce({
         status: "active",
         role: "member",
         workspaceId: new ObjectId(workspaceId),
-      };
-      // Token validation must succeed first; the failure is the proxy's own lookup.
-      if (lookup === "user") {
-        db.user
-          .mockResolvedValueOnce({ _id: new ObjectId(userId), active: true, sessionEpoch: 0 })
-          .mockRejectedValue(error);
-      } else if (lookup === "membership") {
-        db.membership.mockResolvedValueOnce(activeMembership).mockRejectedValue(error);
-      } else {
-        db.membership
-          .mockResolvedValueOnce(activeMembership)
-          .mockResolvedValueOnce(activeMembership)
-          .mockRejectedValue(error);
-      }
-      vi.spyOn(console, "error").mockImplementation(() => {});
-      const { req } = await request(`/workspace/${otherWorkspaceId}`);
-      const response = await proxy(req);
-      expect(response.status).toBe(503);
-      expect(await response.text()).toContain("Database unavailable");
-      expect(sessionCookies(response).every((cookie) => !cookie.includes("Max-Age=0"))).toBe(true);
-    },
-  );
+      })
+      .mockRejectedValue(new Error("Mongo unreachable"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { req } = await request(`/workspace/${otherWorkspaceId}`);
+    const response = await proxy(req);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("Database unavailable");
+    expect(sessionCookies(response).every((cookie) => !cookie.includes("Max-Age=0"))).toBe(true);
+  });
 });

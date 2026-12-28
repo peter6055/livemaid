@@ -7,6 +7,7 @@ import {
   SessionStateUnavailableError,
   mintSessionIdentity,
   validateSessionIdentity,
+  withSessionValidationMemo,
   type SessionIdentity,
 } from "@/lib/auth/sessionState";
 
@@ -24,11 +25,13 @@ const state = vi.hoisted(() => ({
   workspaces: [] as Array<Record<string, unknown>>,
   epochUpdates: 0,
   failUsers: false,
+  userFinds: 0,
 }));
 
 vi.mock("@/lib/db/collections", () => ({
   getUsersCollection: async () => ({
     findOne: async (filter: { _id: unknown }) => {
+      state.userFinds += 1;
       if (state.failUsers) throw new Error("mongo unavailable");
       const id = String(filter._id);
       return state.users.find((user) => String(user._id) === id) ?? null;
@@ -127,6 +130,7 @@ describe("session state", () => {
     state.workspaces.length = 0;
     state.epochUpdates = 0;
     state.failUsers = false;
+    state.userFinds = 0;
     previousBaseUrl = process.env.BASE_URL;
     process.env.BASE_URL = "https://example.com/livemaid";
   });
@@ -352,5 +356,46 @@ describe("session state", () => {
     await expect(validateSessionIdentity(claims)).rejects.toBeInstanceOf(
       SessionStateUnavailableError,
     );
+  });
+
+  it("memoizes equal-claims validation within one memo context (one users find)", async () => {
+    const userId = seedUser();
+    seedWorkspace(userId);
+    const identity = await mintSessionIdentity(userId.toHexString());
+    state.userFinds = 0;
+
+    await withSessionValidationMemo(async () => {
+      const first = await validateSessionIdentity(claimsFor(identity));
+      const second = await validateSessionIdentity(claimsFor(identity));
+      expect(first).toEqual(identity);
+      expect(second).toEqual(identity);
+    });
+    expect(state.userFinds).toBe(1);
+  });
+
+  it("re-validates on every call outside a memo context (no cross-request caching)", async () => {
+    const userId = seedUser();
+    seedWorkspace(userId);
+    const identity = await mintSessionIdentity(userId.toHexString());
+    state.userFinds = 0;
+
+    await expect(validateSessionIdentity(claimsFor(identity))).resolves.toEqual(identity);
+    await expect(validateSessionIdentity(claimsFor(identity))).resolves.toEqual(identity);
+    expect(state.userFinds).toBe(2);
+  });
+
+  it("does not memo-merge claims differing in sessionEpoch", async () => {
+    const userId = seedUser();
+    seedWorkspace(userId);
+    const identity = await mintSessionIdentity(userId.toHexString());
+    state.userFinds = 0;
+
+    await withSessionValidationMemo(async () => {
+      await expect(validateSessionIdentity(claimsFor(identity))).resolves.toEqual(identity);
+      await expect(
+        validateSessionIdentity({ ...claimsFor(identity), sessionEpoch: 1 }),
+      ).resolves.toBeNull();
+    });
+    expect(state.userFinds).toBe(2);
   });
 });

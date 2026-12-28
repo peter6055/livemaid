@@ -204,6 +204,8 @@ export function DiagramCard({
     setDragging(true);
   };
 
+  const destinations = moveTargets?.filter((t) => t.id !== (diagram.folderId ?? null)) ?? [];
+
   // Every action lives in one menu, opened from the ⋮ button or by right-clicking the card.
   const menuItems = (
     <>
@@ -233,9 +235,12 @@ export function DiagramCard({
             <FolderInput className="h-4 w-4" /> Move to
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-            {moveTargets
-              .filter((t) => t.id !== (diagram.folderId ?? null))
-              .map((t) => (
+            {destinations.length === 0 ? (
+              <DropdownMenuItem disabled className={cardMenuItemClass}>
+                Empty
+              </DropdownMenuItem>
+            ) : (
+              destinations.map((t) => (
                 <DropdownMenuItem
                   key={t.id ?? "root"}
                   onClick={() => onMove(diagram.id, t.id)}
@@ -243,7 +248,8 @@ export function DiagramCard({
                 >
                   <span className="truncate">{t.name}</span>
                 </DropdownMenuItem>
-              ))}
+              ))
+            )}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}

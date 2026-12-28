@@ -31,7 +31,7 @@ const folder = {
   starredAt: null,
 };
 
-async function mockDashboard(page: Page) {
+async function mockDashboard(page: Page, folders: (typeof folder)[] = [folder]) {
   await stubPreferences(page);
   await page.route("**/api/diagrams", async (route) => {
     await route.fulfill({ status: 200, body: "{}" });
@@ -42,7 +42,7 @@ async function mockDashboard(page: Page) {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify([folder]),
+      body: JSON.stringify(folders),
     });
   });
 }
@@ -91,6 +91,60 @@ test.describe("dashboard card actions menu", () => {
     await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
+  });
+
+  test("diagram move submenu shows Empty when there are no destinations", async ({ page }) => {
+    await mockDashboard(page, []);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Your Diagrams" })).toBeVisible();
+
+    const card = page.locator("[data-diagram-id='diagram-alpha']");
+    await card.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to", exact: true }).hover();
+
+    const subContent = page.locator("[data-slot='dropdown-menu-sub-content']");
+    await expect(subContent).toBeVisible();
+    await expect(subContent.getByRole("menuitem", { name: "Empty", exact: true })).toBeVisible();
+  });
+
+  // Unreachable today: Dashboard passes canMove={ALLOW_NESTED_FOLDERS=false}, so folder cards
+  // render no "Move to" submenu at all. Kept ready for when nested folders are enabled.
+  test("folder move submenu shows Empty when it is the only folder at root", async ({ page }) => {
+    test.skip(
+      true,
+      "Folder 'Move to' is not rendered while ALLOW_NESTED_FOLDERS=false (canMove=false)",
+    );
+    await mockDashboard(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Your Diagrams" })).toBeVisible();
+
+    const card = page.locator("[data-folder-id='folder-projects']");
+    await card.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to", exact: true }).hover();
+
+    const subContent = page.locator("[data-slot='dropdown-menu-sub-content']");
+    await expect(subContent).toBeVisible();
+    await expect(subContent.getByRole("menuitem", { name: "Empty", exact: true })).toBeVisible();
+  });
+
+  test("diagram move submenu shows destinations and no Empty when a folder exists", async ({
+    page,
+  }) => {
+    await mockDashboard(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Your Diagrams" })).toBeVisible();
+
+    const card = page.locator("[data-diagram-id='diagram-alpha']");
+    await card.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to", exact: true }).hover();
+
+    const subContent = page.locator("[data-slot='dropdown-menu-sub-content']");
+    await expect(subContent).toBeVisible();
+    await expect(subContent.getByRole("menuitem", { name: "Projects", exact: true })).toBeVisible();
+    await expect(subContent.getByRole("menuitem", { name: "Empty", exact: true })).toHaveCount(0);
   });
 
   test("dragging a card shows a ghost and marks the source card", async ({ page }) => {

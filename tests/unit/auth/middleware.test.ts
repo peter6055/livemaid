@@ -5,6 +5,12 @@ import { NextResponse, NextRequest } from "next/server";
 // Auth.js middleware wrapper; the unit seam returns the session that request carries.
 vi.mock("@/lib/auth/sessionBoundary", () => ({
   getValidatedSession: vi.fn(async (headers: Headers) => {
+    // A null/throwing validation is how revocation and Mongo failure now surface: the
+    // validated session returned below is already authoritative, with no proxy re-check.
+    if (headers.get("x-test-session-state") === "unavailable") {
+      throw new Error("Mongo unreachable");
+    }
+    if (headers.get("x-test-session-state") === "invalid") return null;
     const id = headers.get("x-test-user-id");
     if (!id) return null;
     return {
@@ -33,7 +39,8 @@ vi.mock("@/lib/security/rateLimitRequest", () => ({
 }));
 
 import middleware from "@/proxy";
-import { isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
+import { isAuthEnabled, isMember } from "@/lib/auth";
+import { getSessionCookieDescriptor } from "@/lib/auth/sessionCookies";
 import { DatabaseUnavailableError } from "@/lib/security/rateLimit";
 import { assertPreAuthRateLimit } from "@/lib/security/rateLimitRequest";
 
@@ -46,11 +53,19 @@ function authEnabledFromEnv(): boolean {
   );
 }
 
-function makeRequest(pathname: string, session?: Record<string, unknown>): NextRequest {
+function makeRequest(
+  pathname: string,
+  session?: Record<string, unknown>,
+  opts?: { invalidSession?: boolean; unavailableSession?: boolean },
+): NextRequest {
   const headers: Record<string, string> = {
     host: "localhost:3434",
     "x-forwarded-proto": "http",
   };
+  if (opts?.invalidSession || opts?.unavailableSession) {
+    headers["x-test-session-state"] = opts.unavailableSession ? "unavailable" : "invalid";
+    headers.cookie = `${getSessionCookieDescriptor().name}=test-token`;
+  }
   const user = session?.user as { id?: string; workspaceId?: string; role?: string } | undefined;
   if (user?.id) {
     headers["x-test-user-id"] = user.id;
@@ -90,7 +105,6 @@ describe("middleware", () => {
     vi.mocked(isAuthEnabled).mockReset();
     vi.mocked(isAuthEnabled).mockImplementation(() => authEnabledFromEnv());
     vi.mocked(isMember).mockResolvedValue(true);
-    vi.mocked(isUserActive).mockResolvedValue(true);
     vi.mocked(assertPreAuthRateLimit).mockReset();
     vi.mocked(assertPreAuthRateLimit).mockResolvedValue(undefined);
   });
@@ -157,14 +171,17 @@ describe("middleware", () => {
     expect(response.headers.get("location")).toBeNull();
   });
 
-  it("logs out a deactivated user on their next page request", async () => {
+  // Deactivated user, removed membership and stale epoch all surface the same way at
+  // this seam: validation returns null. The real-harness suite covers each cause.
+  it("logs out a user whose session validation fails on their next page request", async () => {
     enableAuth();
-    vi.mocked(isUserActive).mockResolvedValueOnce(false);
 
     const response = (await middleware(
-      makeRequest("/workspace/ws-mine", {
-        user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
-      }),
+      makeRequest(
+        "/workspace/ws-mine",
+        { user: { id: "user-1", workspaceId: "ws-mine", role: "member" } },
+        { invalidSession: true },
+      ),
     )) as Response;
 
     expect(response.headers.get("location") ?? "").toContain("/login");
@@ -173,28 +190,15 @@ describe("middleware", () => {
     expect(response.headers.get("set-cookie") ?? "").toContain("Max-Age=0");
   });
 
-  it("logs out a removed workspace member on their next page request", async () => {
-    enableAuth();
-    vi.mocked(isMember).mockResolvedValueOnce(false);
-
-    const response = (await middleware(
-      makeRequest("/workspace/ws-mine", {
-        user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
-      }),
-    )) as Response;
-
-    expect(response.headers.get("location") ?? "").toContain("/login");
-    expect(response.headers.get("set-cookie") ?? "").toContain("Max-Age=0");
-  });
-
   it("returns 401 and clears the cookie for revoked API sessions", async () => {
     enableAuth();
-    vi.mocked(isUserActive).mockResolvedValueOnce(false);
 
     const response = (await middleware(
-      makeRequest("/api/diagrams", {
-        user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
-      }),
+      makeRequest(
+        "/api/diagrams",
+        { user: { id: "user-1", workspaceId: "ws-mine", role: "member" } },
+        { invalidSession: true },
+      ),
     )) as Response;
 
     expect(response.status).toBe(401);
@@ -202,14 +206,15 @@ describe("middleware", () => {
     expect(response.headers.get("set-cookie") ?? "").toContain("Max-Age=0");
   });
 
-  it("fails closed when the session cannot be revalidated", async () => {
+  it("fails closed when session validation cannot read MongoDB", async () => {
     enableAuth();
-    vi.mocked(isUserActive).mockRejectedValueOnce(new Error("Mongo unreachable"));
 
     const response = (await middleware(
-      makeRequest("/workspace/ws-mine", {
-        user: { id: "user-1", workspaceId: "ws-mine", role: "member" },
-      }),
+      makeRequest(
+        "/workspace/ws-mine",
+        { user: { id: "user-1", workspaceId: "ws-mine", role: "member" } },
+        { unavailableSession: true },
+      ),
     )) as Response;
 
     expect(response.status).toBe(503);

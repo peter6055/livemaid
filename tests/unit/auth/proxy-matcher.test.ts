@@ -6,6 +6,9 @@ import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 // replaced so each request can carry (or lack) a validated identity.
 vi.mock("@/lib/auth/sessionBoundary", () => ({
   getValidatedSession: vi.fn(async (headers: Headers) => {
+    // A null validation is how revocation (deactivated user, removed membership) now
+    // surfaces at the proxy: the returned session is already authoritative.
+    if (headers.get("x-test-session-state") === "invalid") return null;
     const id = headers.get("x-test-user-id");
     if (!id) return null;
     return {
@@ -24,7 +27,6 @@ vi.mock("@/lib/auth", () => ({
   isMember: vi.fn(async (_userId: string, workspaceId: string) =>
     /^[0-9a-f]{24}$/.test(workspaceId),
   ),
-  isUserActive: vi.fn(async () => true),
 }));
 
 vi.mock("@/lib/security/rateLimitRequest", () => ({
@@ -36,7 +38,8 @@ vi.mock("@/lib/security/rateLimitRequest", () => ({
 }));
 
 import proxy, { config } from "@/proxy";
-import { isAuthEnabled, isMember, isUserActive } from "@/lib/auth";
+import { isAuthEnabled, isMember } from "@/lib/auth";
+import { getSessionCookieDescriptor } from "@/lib/auth/sessionCookies";
 
 const WORKSPACE = "0123456789abcdef01234567";
 const OTHER_WORKSPACE = "fedcba9876543210fedcba98";
@@ -85,8 +88,6 @@ beforeEach(() => {
   vi.mocked(isMember).mockImplementation(async (_userId, workspaceId) =>
     /^[0-9a-f]{24}$/.test(workspaceId),
   );
-  vi.mocked(isUserActive).mockReset();
-  vi.mocked(isUserActive).mockResolvedValue(true);
 });
 
 afterEach(clearAuthEnv);
@@ -236,9 +237,17 @@ describe("proxy path-variant admission", () => {
   });
 
   it("redirects a revoked identity to login even with a session cookie", async () => {
-    vi.mocked(isUserActive).mockResolvedValueOnce(false);
+    // Revocation surfaces as a null validated session on a request still carrying the
+    // (stale) session cookie, exactly as a deactivated/removed account now does.
     const response = (await proxy(
-      makeRequest(`/editor/${DIAGRAM}.x`, { workspaceId: WORKSPACE }),
+      new NextRequest(`http://localhost:3434/editor/${DIAGRAM}.x`, {
+        headers: {
+          host: "localhost:3434",
+          "x-forwarded-proto": "http",
+          "x-test-session-state": "invalid",
+          cookie: `${getSessionCookieDescriptor().name}=test-token`,
+        },
+      }),
     )) as Response;
     expect(response.status).toBe(307);
     expect(response.headers.get("location") ?? "").toContain("/login");

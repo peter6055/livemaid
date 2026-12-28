@@ -30,6 +30,9 @@ import type {
   Target,
 } from "./mutationTypes";
 import { getDeploymentId } from "./deploymentIdentity";
+import { sessionValidationMemo } from "./sessionValidationMemo";
+
+export { withSessionValidationMemo } from "./sessionValidationMemo";
 
 export const SESSION_TTL_SECONDS = 86_400;
 export const SESSION_RENEW_INTERVAL_SECONDS = 600;
@@ -156,12 +159,50 @@ export async function mintSessionIdentity(userId: string): Promise<SessionIdenti
   }
 }
 
+// Request-scoped memo: one API request re-validates the same claims through several auth()
+// calls; those share a single validation. The store lives only for the wrapped request (no TTL,
+// no cross-request caching), so revocation stays immediate outside it. Without a store (pages,
+// tests, unwrapped callers) validation always runs against the database. The store itself lives
+// in ./sessionValidationMemo so apiCache can import it in the next.config loader context.
+function claimsFingerprint(claims: unknown): string | null {
+  if (!isRecord(claims)) return "non-record";
+  try {
+    return JSON.stringify([
+      claims.sub,
+      claims.workspaceId,
+      claims.role,
+      claims.sessionEpoch,
+      claims.sessionStartedAt,
+      claims.sessionExpiresAt,
+      claims.sessionRenewedAt,
+      claims.iat,
+      claims.deploymentId,
+    ]);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Validate untrusted token claims against the current database, epoch, deadline and deployment id.
  * Any missing/malformed/legacy claim or missing resource returns null (never throws for input).
  * Dependency/configuration failures throw SessionStateUnavailableError. Never initializes the epoch.
+ * Within a `withSessionValidationMemo` scope, equal claims reuse the first validation's promise.
  */
 export async function validateSessionIdentity(claims: unknown): Promise<SessionIdentity | null> {
+  const store = sessionValidationMemo.getStore();
+  if (!store) return validateSessionIdentityUncached(claims);
+  const key = claimsFingerprint(claims);
+  if (key === null) return validateSessionIdentityUncached(claims);
+  let cached = store.get(key) as Promise<SessionIdentity | null> | undefined;
+  if (!cached) {
+    cached = validateSessionIdentityUncached(claims);
+    store.set(key, cached);
+  }
+  return cached;
+}
+
+async function validateSessionIdentityUncached(claims: unknown): Promise<SessionIdentity | null> {
   if (!isRecord(claims)) return null;
 
   const userId = claims.sub;
@@ -197,28 +238,29 @@ export async function validateSessionIdentity(claims: unknown): Promise<SessionI
   }
   if (deploymentId !== expectedDeploymentId) return null;
 
-  let user: DbUser | null;
   let membership: DbMembership | null;
   try {
-    const users = await getUsersCollection();
-    user = await users.findOne({ _id: new ObjectId(userId) });
+    // All three keys come from the shape-validated claims above, so the reads are independent.
+    const [user, foundMembership, workspace] = await Promise.all([
+      getUsersCollection().then((users) => users.findOne({ _id: new ObjectId(userId) })),
+      getMembershipsCollection().then((memberships) =>
+        memberships.findOne({
+          userId: new ObjectId(userId),
+          workspaceId: new ObjectId(workspaceId),
+          status: "active",
+        }),
+      ),
+      getWorkspacesCollection().then((workspaces) =>
+        workspaces.findOne({ _id: new ObjectId(workspaceId) }),
+      ),
+    ]);
     if (!user || user.active === false) return null;
     if (user.sessionEpoch !== sessionEpoch) return null;
-
-    const memberships = await getMembershipsCollection();
-    membership = await memberships.findOne({
-      userId: new ObjectId(userId),
-      workspaceId: new ObjectId(workspaceId),
-      status: "active",
-    });
-    if (!membership || !isRole(membership.role)) return null;
+    if (!foundMembership || !isRole(foundMembership.role)) return null;
     // A staged promotion or a missing grant receipt must not mint admin authority.
-    const authority = await effectiveMembershipAuthority(membership);
+    const authority = await effectiveMembershipAuthority(foundMembership);
     if (!authority || authority.status !== "active" || !isRole(authority.role)) return null;
-    membership = { ...membership, role: authority.role };
-
-    const workspaces = await getWorkspacesCollection();
-    const workspace = await workspaces.findOne({ _id: membership.workspaceId });
+    membership = { ...foundMembership, role: authority.role };
     if (!workspace) return null;
   } catch (error) {
     throw new SessionStateUnavailableError("Could not read session state", { cause: error });

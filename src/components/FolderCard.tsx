@@ -80,6 +80,8 @@ export function FolderCard({
     },
   };
 
+  const destinations = moveTargets.filter((t) => t.id !== folder.id && t.id !== folder.parentId);
+
   // Actions menu (⋮ or right-click), shared between the grid card and the list row.
   const menuItems = (
     <>
@@ -107,9 +109,12 @@ export function FolderCard({
             <FolderInput className="h-4 w-4" /> Move to
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-            {moveTargets
-              .filter((t) => t.id !== folder.id && t.id !== folder.parentId)
-              .map((t) => (
+            {destinations.length === 0 ? (
+              <DropdownMenuItem disabled className={cardMenuItemClass}>
+                Empty
+              </DropdownMenuItem>
+            ) : (
+              destinations.map((t) => (
                 <DropdownMenuItem
                   key={t.id ?? "root"}
                   onClick={() => onMove(folder.id, t.id)}
@@ -117,7 +122,8 @@ export function FolderCard({
                 >
                   <span className="truncate">{t.name}</span>
                 </DropdownMenuItem>
-              ))}
+              ))
+            )}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}
