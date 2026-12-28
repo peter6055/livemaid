@@ -757,7 +757,7 @@ export function assertValidAuditedMutation(intent: MutationIntent, plan: Recover
 export async function prepareAuditedMutation(
   intent: MutationIntent,
   plan: RecoveryPlan,
-): Promise<void> {
+): Promise<DbMutationJournal> {
   try {
     assertValidAuditedMutation(intent, plan);
   } catch (error) {
@@ -779,29 +779,28 @@ export async function prepareAuditedMutation(
         : ((await getMutationJournalCollection()) as unknown as JournalStore);
     const existing = await journal.findOne({ _id: intent.operationId });
     if (existing) {
-      if (existing.planDigest === planDigest) return;
+      if (existing.planDigest === planDigest) return existing;
       throw new MutationConflictError(
         `Operation ${intent.operationId} already has a different prepared plan`,
       );
     }
-    await journal.insertOne(
-      {
-        _id: intent.operationId,
-        intent,
-        recovery: sortValue(plan) as RecoveryPlan,
-        state: "prepared",
-        planDigest,
-        createdAt: new Date(),
-      },
-      WRITE_OPTIONS,
-    );
+    const row: DbMutationJournal = {
+      _id: intent.operationId,
+      intent,
+      recovery: sortValue(plan) as RecoveryPlan,
+      state: "prepared",
+      planDigest,
+      createdAt: new Date(),
+    };
+    await journal.insertOne(row, WRITE_OPTIONS);
+    return row;
   } catch (error) {
     if (error instanceof MutationConflictError || error instanceof MutationUnavailableError) {
       throw error;
     }
     if (isDuplicateKey(error)) {
       const raced = await journal!.findOne({ _id: intent.operationId }).catch(() => null);
-      if (raced && raced.planDigest === planDigest) return;
+      if (raced && raced.planDigest === planDigest) return raced;
       throw new MutationConflictError(
         `Operation ${intent.operationId} already has a different prepared plan`,
         intent.operationId,
@@ -894,10 +893,16 @@ export async function applyPreparedMutation(operationId: string): Promise<Applie
 }
 
 /**
- * Verify the target images and insert the single success audit, then persist `audited` and
- * `complete`. Idempotent: a complete receipt is terminal and never re-runs targets.
+ * Verify the target images and insert the single success audit, then persist `complete` in
+ * one transition (rows already `audited` by older code complete via the fallback CAS).
+ * Idempotent: a complete receipt is terminal and never re-runs targets. Callers that just
+ * applied in the same request may pass the apply receipt's targets to skip re-verification;
+ * standalone/recovery callers omit it and targets are verified here.
  */
-export async function completeAuditedMutation(operationId: string): Promise<AuditCommitReceipt> {
+export async function completeAuditedMutation(
+  operationId: string,
+  options?: { verifiedTargets?: unknown },
+): Promise<AuditCommitReceipt> {
   const journal = await journalStore(operationId);
   const loaded = await journal.findOne({ _id: operationId });
   if (!loaded || loaded.state === "aborted")
@@ -916,8 +921,11 @@ export async function completeAuditedMutation(operationId: string): Promise<Audi
   const receipt = receiptOf(loaded);
   const plan = loaded.recovery;
   // Recovery verifies the recorded target images itself; a stored state is only a hint.
+  // The same-request run path passes targets verified milliseconds earlier by apply.
   const client = plan.backend === "mongo" ? await getMongoClient() : undefined;
-  await verifyPlanTargets(plan, operationId, client);
+  if (options?.verifiedTargets === undefined) {
+    await verifyPlanTargets(plan, operationId, client);
+  }
 
   let auditReceipt = loaded.auditReceipt;
   if (!auditReceipt) {
@@ -936,14 +944,6 @@ export async function completeAuditedMutation(operationId: string): Promise<Audi
       throw error;
     }
   }
-
-  await journal
-    .updateOne(
-      { _id: operationId, state: "applied" },
-      { $set: { state: "audited", auditReceipt, updatedAt: new Date() } },
-      WRITE_OPTIONS,
-    )
-    .catch(() => undefined);
 
   let finalizerDone = loaded.finalizerDone === true;
   if (plan.finalizer && !finalizerDone) {
@@ -1280,12 +1280,20 @@ export async function recoverAppliedMutation(operationId: string): Promise<Appli
   throw new MutationPendingError(undefined, operationId);
 }
 
-/** Require a prepared journal, run the callback once, then apply, audit and complete. */
+/**
+ * Require a prepared journal, run the callback once, then apply, audit and complete.
+ * Callers that just prepared may pass the prepared row through to skip the re-read; the
+ * aborted/complete checks below still run against it. Without it, the row is read here.
+ */
 export async function runAuditedMutation<T>(
   intent: MutationIntent,
   operation: (operationId: string) => Promise<T>,
+  preparedRow?: DbMutationJournal,
 ): Promise<T> {
-  const prepared = await getPreparedMutation(intent.operationId);
+  const prepared =
+    preparedRow && preparedRow._id === intent.operationId
+      ? preparedRow
+      : await getPreparedMutation(intent.operationId);
   if (!prepared || prepared.state === "aborted") {
     throw new MutationUnavailableError(undefined, intent.operationId);
   }
@@ -1297,9 +1305,9 @@ export async function runAuditedMutation<T>(
   }
   const result = await operation(intent.operationId);
   const receipt = await applyPreparedMutation(intent.operationId);
-  // The callback's return value is not proof: the verified receipt is.
-  void receipt;
-  await completeAuditedMutation(intent.operationId);
+  // The callback's return value is not proof: the verified receipt is. Its targets were
+  // verified by apply in this same request, so completion need not verify them again.
+  await completeAuditedMutation(intent.operationId, { verifiedTargets: receipt.targets });
   return result;
 }
 

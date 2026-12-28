@@ -206,46 +206,53 @@ describe("createDiscoveryFetch validation and TTL", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("allows only the latest-started attempt to publish", async () => {
+  it("serves a coalesced waiter the in-flight owner's document", async () => {
+    // Deviation from the former generation tests: overlapping eligible attempts can no
+    // longer exist, because concurrent callers coalesce onto the owner's fetch instead of
+    // starting a newer attempt that could publish over (or fail under) it.
     const issuer = nextIssuer("generation");
     const url = canonicalDiscoveryUrl(issuer);
     let resolveFirst!: (value: Response) => void;
-    let resolveSecond!: (value: Response) => void;
+    const ownerBody = { ...metadata(issuer), token_endpoint: `${issuer}/token-new` };
     fetchMock
       .mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveFirst = resolve)))
-      .mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveSecond = resolve)));
+      .mockImplementation(async () => json(ownerBody));
     const fetchDiscovery = createDiscoveryFetch(issuer);
 
     const first = fetchDiscovery(url);
     const second = fetchDiscovery(url);
-    resolveSecond(json({ ...metadata(issuer), token_endpoint: `${issuer}/token-new` }));
-    await second;
-    resolveFirst(json(metadata(issuer)));
-    await first;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFirst(json(ownerBody));
 
+    expect((await (await second).json()).token_endpoint).toBe(`${issuer}/token-new`);
+    expect((await (await first).json()).token_endpoint).toBe(`${issuer}/token-new`);
     const third = await fetchDiscovery(url);
     expect((await third.json()).token_endpoint).toBe(`${issuer}/token-new`);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("does not let an old success overwrite a newer failure", async () => {
+  it("publishes a waiter's fallthrough success after an owner network failure", async () => {
     const issuer = nextIssuer("late-failure");
     const url = canonicalDiscoveryUrl(issuer);
-    let resolveFirst!: (value: Response) => void;
+    let rejectFirst!: (reason?: unknown) => void;
     fetchMock
-      .mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveFirst = resolve)))
-      .mockImplementationOnce(() => Promise.reject(new TypeError("network down")))
-      .mockImplementationOnce(async () => json(metadata(issuer)));
+      .mockImplementationOnce(
+        () => new Promise<Response>((_resolve, reject) => (rejectFirst = reject)),
+      )
+      .mockImplementation(async () => json(metadata(issuer)));
     const fetchDiscovery = createDiscoveryFetch(issuer);
 
     const first = fetchDiscovery(url);
-    await expect(fetchDiscovery(url)).rejects.toThrow("network down");
-    resolveFirst(json(metadata(issuer)));
-    await first;
+    const second = fetchDiscovery(url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const ownerAssertion = expect(first).rejects.toThrow("network down");
+    rejectFirst(new TypeError("network down"));
+    await ownerAssertion;
 
-    // The late success must not have published; the next read goes upstream again.
+    // The coalesced waiter fell through to its own fetch and published the result.
+    expect(await (await second).json()).toEqual(metadata(issuer));
     await fetchDiscovery(url);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("does not cache a near-match URL even when its body is valid metadata", async () => {
@@ -259,13 +266,91 @@ describe("createDiscoveryFetch validation and TTL", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("does not coalesce concurrent cold requests", async () => {
-    const issuer = nextIssuer("concurrent");
+  it("coalesces concurrent eligible requests into one upstream fetch", async () => {
+    const issuer = nextIssuer("coalesce");
     const url = canonicalDiscoveryUrl(issuer);
-    fetchMock.mockImplementation(async () => json(metadata(issuer)));
+    let resolveFetch!: (value: Response) => void;
+    fetchMock
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveFetch = resolve)))
+      .mockImplementation(async () => json(metadata(issuer)));
     const fetchDiscovery = createDiscoveryFetch(issuer);
 
-    await Promise.all([fetchDiscovery(url), fetchDiscovery(url)]);
+    const first = fetchDiscovery(url);
+    const second = fetchDiscovery(url);
+    // The waiter must not start its own fetch while the owner's is in flight.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFetch(json(metadata(issuer)));
+
+    const [owner, waiter] = await Promise.all([first, second]);
+    expect(owner.status).toBe(200);
+    expect(await waiter.json()).toEqual(metadata(issuer));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a coalesced waiter fetch its own response when the owner fails validation", async () => {
+    const issuer = nextIssuer("coalesce-invalid-owner");
+    const url = canonicalDiscoveryUrl(issuer);
+    let resolveFirst!: (value: Response) => void;
+    fetchMock
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveFirst = resolve)))
+      .mockImplementation(async () => json(metadata(issuer)));
+    const fetchDiscovery = createDiscoveryFetch(issuer);
+
+    const first = fetchDiscovery(url);
+    const second = fetchDiscovery(url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFirst(json({ error: "no" }, 500));
+
+    const [owner, waiter] = await Promise.all([first, second]);
+    expect(owner.status).toBe(500);
+    expect(await waiter.json()).toEqual(metadata(issuer));
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not propagate an owner network rejection to a coalesced waiter", async () => {
+    const issuer = nextIssuer("coalesce-owner-reject");
+    const url = canonicalDiscoveryUrl(issuer);
+    let rejectFirst!: (reason?: unknown) => void;
+    fetchMock
+      .mockImplementationOnce(
+        () => new Promise<Response>((_resolve, reject) => (rejectFirst = reject)),
+      )
+      .mockImplementation(async () => json(metadata(issuer)));
+    const fetchDiscovery = createDiscoveryFetch(issuer);
+
+    const first = fetchDiscovery(url);
+    const second = fetchDiscovery(url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const ownerAssertion = expect(first).rejects.toThrow("network down");
+    rejectFirst(new TypeError("network down"));
+    await ownerAssertion;
+
+    expect(await (await second).json()).toEqual(metadata(issuer));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects only the aborted coalesced waiter and leaves the owner and other waiters unaffected", async () => {
+    const issuer = nextIssuer("coalesce-abort");
+    const url = canonicalDiscoveryUrl(issuer);
+    let resolveFetch!: (value: Response) => void;
+    fetchMock
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveFetch = resolve)))
+      .mockImplementation(async () => json(metadata(issuer)));
+    const fetchDiscovery = createDiscoveryFetch(issuer);
+    const controller = new AbortController();
+
+    const owner = fetchDiscovery(url);
+    const aborted = fetchDiscovery(url, { signal: controller.signal });
+    const waiter = fetchDiscovery(url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    const abortError: unknown = await aborted.catch((error: unknown) => error);
+    expect((abortError as { name?: unknown }).name).toBe("AbortError");
+
+    resolveFetch(json(metadata(issuer)));
+    expect((await owner).status).toBe(200);
+    expect(await (await waiter).json()).toEqual(metadata(issuer));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

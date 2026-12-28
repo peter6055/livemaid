@@ -11,6 +11,9 @@ const h = vi.hoisted(() => {
     journals: new Map<string, Doc>(),
     collections: new Map<string, Doc[]>(),
     failAuditInsert: false,
+    journalFinds: 0,
+    journalUpdates: [] as string[],
+    findCounts: {} as Record<string, number>,
   };
 
   function collectionFor(name: string): Doc[] {
@@ -67,6 +70,8 @@ const h = vi.hoisted(() => {
 
     return {
       async findOne(filter: Doc) {
+        if (isJournal) state.journalFinds += 1;
+        else state.findCounts[name] = (state.findCounts[name] ?? 0) + 1;
         return all().find((doc) => matches(doc, filter)) ?? null;
       },
       find(filter: Doc) {
@@ -103,6 +108,13 @@ const h = vi.hoisted(() => {
         return { acknowledged: true, insertedId: doc._id };
       },
       async updateOne(filter: Doc, update: Doc) {
+        if (isJournal) {
+          state.journalUpdates.push(
+            typeof (update.$set as Doc | undefined)?.state === "string"
+              ? ((update.$set as Doc).state as string)
+              : "(none)",
+          );
+        }
         const doc = all().find((entry) => matches(entry, filter));
         if (!doc) return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
         for (const [key, value] of Object.entries(update.$set ?? {})) {
@@ -219,10 +231,17 @@ function insertPlan(
 
 const userId = new ObjectId("64b000000000000000000001");
 
+function resetOpCounts(): void {
+  state.journalFinds = 0;
+  state.journalUpdates.length = 0;
+  state.findCounts = {};
+}
+
 beforeEach(() => {
   state.journals.clear();
   state.collections.clear();
   state.failAuditInsert = false;
+  resetOpCounts();
   delete process.env.DEMO_MODE;
   delete process.env.MONGODB_URI;
 });
@@ -349,5 +368,109 @@ describe("durable mutation journal", () => {
     // Corrupt the committed row's immutable content; replay must not accept it.
     collectionFor("auditLogs")[0].actorId = "someone-else";
     await expect(writeAuditLog(receipt)).rejects.toThrow();
+  });
+
+  it("skips the prepared re-read when the prepared row is passed through", async () => {
+    const { intent, plan } = insertPlan("op-passed-prepared", userId);
+    const prepared = await prepareAuditedMutation(intent, plan);
+    resetOpCounts();
+
+    await runAuditedMutation(
+      intent,
+      async (operationId) => {
+        await applyPreparedMutation(operationId);
+        return null;
+      },
+      prepared,
+    );
+
+    // Journal reads for the whole run: apply (1) + complete (1) + audit commit
+    // (2) = 4, with no getPreparedMutation pre-read beyond those (5 before).
+    expect(state.journalFinds).toBe(4);
+    expect(state.journals.get("op-passed-prepared")?.state).toBe("complete");
+  });
+
+  it("refuses the callback when the passed prepared row is already complete", async () => {
+    const { intent, plan } = insertPlan("op-passed-complete", userId);
+    const prepared = await prepareAuditedMutation(intent, plan);
+    const callback = vi.fn(async () => null);
+
+    await expect(
+      runAuditedMutation(intent, callback, { ...prepared, state: "complete" }),
+    ).rejects.toBeInstanceOf(MutationConflictError);
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it("completes in one state transition with no intermediate audited write", async () => {
+    const { intent, plan } = insertPlan("op-one-transition", userId);
+    const prepared = await prepareAuditedMutation(intent, plan);
+    resetOpCounts();
+
+    await runAuditedMutation(
+      intent,
+      async (operationId) => {
+        await applyPreparedMutation(operationId);
+        return null;
+      },
+      prepared,
+    );
+
+    expect(state.journalUpdates.filter((entry) => entry === "audited")).toHaveLength(0);
+    expect(state.journalUpdates.filter((entry) => entry === "complete")).toHaveLength(1);
+    expect(state.journals.get("op-one-transition")?.state).toBe("complete");
+  });
+
+  it("verifies targets once across apply and completion on the run path", async () => {
+    const { intent, plan } = insertPlan("op-verify-once", userId);
+    const prepared = await prepareAuditedMutation(intent, plan);
+    resetOpCounts();
+
+    await runAuditedMutation(
+      intent,
+      async (operationId) => {
+        await applyPreparedMutation(operationId);
+        return null;
+      },
+      prepared,
+    );
+
+    // Users reads: applyStep (1) + apply verification (1); completion reuses
+    // the apply receipt instead of verifying a second time.
+    expect(state.findCounts.users).toBe(2);
+  });
+
+  it("still verifies targets again on a standalone completion", async () => {
+    const { intent, plan } = insertPlan("op-verify-standalone", userId);
+    await prepareAuditedMutation(intent, plan);
+    resetOpCounts();
+
+    await applyPreparedMutation("op-verify-standalone");
+    await completeAuditedMutation("op-verify-standalone");
+
+    // Users reads: applyStep (1) + apply verification (1) + standalone
+    // completion verification (1) = 3.
+    expect(state.findCounts.users).toBe(3);
+    expect(state.journals.get("op-verify-standalone")?.state).toBe("complete");
+  });
+
+  it("completes a journal already in audited state", async () => {
+    const { intent, plan } = insertPlan("op-audited-recovery", userId);
+    await prepareAuditedMutation(intent, plan);
+    const receipt = await applyPreparedMutation("op-audited-recovery");
+    const auditReceipt = await writeAuditLog(receipt);
+
+    // Simulate a row persisted by older code in the intermediate audited state.
+    const journal = state.journals.get("op-audited-recovery")!;
+    journal.state = "audited";
+    journal.auditReceipt = auditReceipt;
+    resetOpCounts();
+
+    await completeAuditedMutation("op-audited-recovery");
+
+    expect(state.journals.get("op-audited-recovery")?.state).toBe("complete");
+    expect(collectionFor("auditLogs")).toHaveLength(1);
+    // First completion CAS targets `applied` (misses), fallback targets `audited`.
+    expect(state.journalUpdates.filter((entry) => entry === "complete")).toHaveLength(2);
+    expect(state.journalUpdates.filter((entry) => entry === "audited")).toHaveLength(0);
   });
 });

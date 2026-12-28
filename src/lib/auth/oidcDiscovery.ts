@@ -21,6 +21,9 @@ type CachedDiscovery = {
 const cache = new Map<string, CachedDiscovery>();
 // Monotonic per-URL request generation: only the latest-started eligible attempt may publish.
 const generations = new Map<string, number>();
+// One in-flight eligible fetch per cache key: concurrent callers await the owner's published
+// entry (or a null failure, then fetch themselves) instead of duplicating the upstream fetch.
+const inflight = new Map<string, Promise<CachedDiscovery | null>>();
 
 function replaceDoubleSlash(pathname: string): string {
   return pathname.includes("//") ? pathname.replace("//", "/") : pathname;
@@ -60,6 +63,7 @@ type EffectiveRequest = {
   method: string;
   headers: Headers;
   hasBody: boolean;
+  signal: AbortSignal | null;
 };
 
 /** RequestInit overrides win over the Request; URL/string inputs default to a bodyless GET. */
@@ -75,7 +79,8 @@ function effectiveRequest(input: RequestInfo | URL, init?: RequestInit): Effecti
         : new Headers();
   const hasBody =
     init?.body !== undefined && init.body !== null ? true : request ? request.body !== null : false;
-  return { url: requestUrl(input), method, headers, hasBody };
+  const signal = init?.signal ?? request?.signal ?? null;
+  return { url: requestUrl(input), method, headers, hasBody, signal };
 }
 
 function ineligible(request: EffectiveRequest, canonicalUrl: string): boolean {
@@ -118,6 +123,37 @@ function fromCache(entry: CachedDiscovery): Response {
   return new Response(entry.body, { status: entry.status, headers: entry.headers });
 }
 
+function abortReason(signal: AbortSignal): unknown {
+  const reason = (signal as { reason?: unknown }).reason;
+  if (reason !== undefined) return reason;
+  const error = new Error("This operation was aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+/** Wait for the owner's entry, but stop waiting (with this caller's own abort) if signalled. */
+function awaitInflight(
+  entry: Promise<CachedDiscovery | null>,
+  signal: AbortSignal | null,
+): Promise<CachedDiscovery | null> {
+  if (!signal) return entry;
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    entry.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * Create the cache-aware fetch for one immutable configured issuer. The issuer is captured here,
  * never taken from a callback or request.
@@ -135,44 +171,75 @@ export function createDiscoveryFetch(issuer: string): typeof fetch {
     // delegate unchanged and never inspect, populate or evict the cache.
     if (ineligible(request, canonicalUrl)) return fetch(input, init);
 
-    const now = Date.now();
-    const cached = cache.get(cacheKey);
-    if (cached) {
-      const age = now - cached.fetchedAt;
-      if (age >= 0 && age < TTL_MS) return fromCache(cached);
-      // Expired or clock-rewound data must not be served or revived.
-      cache.delete(cacheKey);
+    // Loop: a coalesced waiter whose owner failed (null entry) retries as the next owner.
+    for (;;) {
+      const now = Date.now();
+      const cached = cache.get(cacheKey);
+      if (cached) {
+        const age = now - cached.fetchedAt;
+        if (age >= 0 && age < TTL_MS) return fromCache(cached);
+        // Expired or clock-rewound data must not be served or revived.
+        cache.delete(cacheKey);
+      }
+
+      const pending = inflight.get(cacheKey);
+      if (pending) {
+        // Coalesced waiter: never fetch, publish or bump the generation. Its own signal
+        // still controls how long it waits. A failed owner (null) falls through to the
+        // loop so this caller makes its own fetch with its own signal semantics.
+        const entry = await awaitInflight(pending, request.signal);
+        if (entry) {
+          const age = Date.now() - entry.fetchedAt;
+          if (age >= 0 && age < TTL_MS) return fromCache(entry);
+        }
+        continue;
+      }
+
+      // Fetch owner (unchanged semantics): this caller alone fetches, validates and may
+      // publish. The newest-started attempt alone may publish, so a late success cannot
+      // overwrite a newer refresh or failure.
+      const generation = (generations.get(cacheKey) ?? 0) + 1;
+      generations.set(cacheKey, generation);
+
+      let settle!: (entry: CachedDiscovery | null) => void;
+      const entryPromise = new Promise<CachedDiscovery | null>((resolve) => {
+        settle = resolve;
+      });
+      inflight.set(cacheKey, entryPromise);
+      let published: CachedDiscovery | null = null;
+      try {
+        const response = await fetch(input, init);
+        if (response.status !== 200 || response.redirected) return response;
+        if (!isJsonContentType(response.headers.get("content-type"))) return response;
+        if (response.headers.has("set-cookie")) return response;
+
+        let body: string;
+        let parsed: unknown;
+        try {
+          body = await response.clone().text();
+          parsed = JSON.parse(body);
+        } catch {
+          return response;
+        }
+        if (!isMetadata(parsed, configuredIssuer)) return response;
+
+        if (generations.get(cacheKey) !== generation) return response;
+
+        // Timestamp only after the whole document validated, so TTL starts at completion.
+        published = {
+          body,
+          headers: [...response.headers],
+          status: response.status,
+          fetchedAt: Date.now(),
+        };
+        cache.set(cacheKey, published);
+        return response;
+      } finally {
+        // Waiters get the published entry, or null on any failure/rejection, and fall
+        // through to their own fetch. The owner itself still returns/throws as before.
+        settle(published);
+        if (inflight.get(cacheKey) === entryPromise) inflight.delete(cacheKey);
+      }
     }
-
-    // No in-flight coalescing: every caller owns its fetch/signal. The newest-started attempt
-    // alone may publish, so a late success cannot overwrite a newer refresh or failure.
-    const generation = (generations.get(cacheKey) ?? 0) + 1;
-    generations.set(cacheKey, generation);
-
-    const response = await fetch(input, init);
-    if (response.status !== 200 || response.redirected) return response;
-    if (!isJsonContentType(response.headers.get("content-type"))) return response;
-    if (response.headers.has("set-cookie")) return response;
-
-    let body: string;
-    let parsed: unknown;
-    try {
-      body = await response.clone().text();
-      parsed = JSON.parse(body);
-    } catch {
-      return response;
-    }
-    if (!isMetadata(parsed, configuredIssuer)) return response;
-
-    if (generations.get(cacheKey) !== generation) return response;
-
-    // Timestamp only after the whole document validated, so TTL starts at completion.
-    cache.set(cacheKey, {
-      body,
-      headers: [...response.headers],
-      status: response.status,
-      fetchedAt: Date.now(),
-    });
-    return response;
   };
 }

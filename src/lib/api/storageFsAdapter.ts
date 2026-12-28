@@ -441,10 +441,14 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     }
     const { intent, plan } = sealed;
     await context.markWriteStarted();
-    await prepareAuditedMutation(intent, plan);
-    await runAuditedMutation(intent, async (operationId) => {
-      await applyPreparedMutation(operationId);
-    });
+    const prepared = await prepareAuditedMutation(intent, plan);
+    await runAuditedMutation(
+      intent,
+      async (operationId) => {
+        await applyPreparedMutation(operationId);
+      },
+      prepared,
+    );
   }
 
   function makeHandle(context: StoreLockContext): {
