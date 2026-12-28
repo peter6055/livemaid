@@ -20,7 +20,8 @@ Behavior:
 - All diagrams/folders in `data/` are globally visible and editable.
 - Per-user preferences are stored in MongoDB under the fixed `local` owner; `MONGODB_URI` is required for them (see [`preferences.md`](./preferences.md)).
 - New diagrams and folders are created without a `workspaceId`.
-- New comments are stored with `authorId: "anonymous"`.
+- New comments are stored with `authorId: "anonymous"` and no `authorName`; the UI labels them
+  "Standalone User".
 - URLs are flat: `/`, `/editor/{id}`, `/editor/{id}/duplicate`.
 - Writes are allowed unless `DEMO_MODE=true`.
 
@@ -34,7 +35,10 @@ Behavior:
 - Auth.js v5 with a generic OIDC provider and JWT sessions.
 - Users, workspaces, memberships, and audit logs live in MongoDB.
 - Diagrams stay on disk but are scoped by `workspaceId`.
-- Comments are attributed to the signed-in user via the session.
+- Comments are attributed to the signed-in user via the session (`authorId` = user id, plus an
+  `authorName` display-name snapshot from `session.user.name ?? session.user.email`). Messages
+  without `authorName` (standalone comments and pre-existing workspace comments) render as
+  "Standalone User".
 - URLs are workspace-scoped: `/workspace/{id}`, `/workspace/{id}/editor/{id}`, etc.
 - Roles: **admin** (invite/remove/change roles) vs. **member** (create/edit/delete diagrams, view workspace settings read-only).
 - Every workspace member can open `/workspace/{id}/settings`: General renders read-only for everyone; Members is read-only for non-admins. A signed-in user who is not a member of that workspace is redirected to `/restricted`. Mutations (invite, role change, remove) stay admin-only in the API — the view being open does not widen write access. Account activation is a global setting, not a workspace-admin capability; members show an Active/Inactive status but no control.

@@ -63,6 +63,8 @@ export interface DiagramCommentMessage {
   id: string;
   content: string;
   authorId: string;
+  /** Display name captured from the workspace session; absent for standalone/legacy messages. */
+  authorName?: string;
   timestamp: string;
 }
 
@@ -218,6 +220,9 @@ export function normalizeDiagramDocument(
                     : `comment-${index}-message-${messageIndex}`,
                 content: message.content,
                 authorId: typeof message.authorId === "string" ? message.authorId : "anonymous",
+                ...(typeof message.authorName === "string"
+                  ? { authorName: message.authorName }
+                  : {}),
                 timestamp:
                   typeof message.timestamp === "string"
                     ? message.timestamp

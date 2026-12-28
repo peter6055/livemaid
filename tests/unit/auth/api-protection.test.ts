@@ -635,7 +635,7 @@ describe("API route protection and workspace scoping", () => {
   });
 
   describe("comments", () => {
-    it("uses session.user.id as authorId for new comments", async () => {
+    it("uses session.user.id and display name as author for new comments", async () => {
       mockedAuth.auth.mockResolvedValue(makeSession(WS1, "user-session"));
       mockedStorage.getDiagram.mockResolvedValue(makeDiagram(WS1, { createdBy: "user-session" }));
       mockedStorage.saveDiagram.mockResolvedValue(undefined);
@@ -644,6 +644,7 @@ describe("API route protection and workspace scoping", () => {
         jsonRequest("http://localhost/api/diagrams/diagram-1/comments", "POST", {
           content: "Hello",
           authorId: "malicious-user",
+          authorName: "Mallory",
         }),
         { params: Promise.resolve({ id: "diagram-1" }) },
       );
@@ -651,9 +652,10 @@ describe("API route protection and workspace scoping", () => {
 
       expect(res.status).toBe(201);
       expect(json.messages[0].authorId).toBe("user-session");
+      expect(json.messages[0].authorName).toBe("Test User");
     });
 
-    it("uses session.user.id as authorId for comment replies", async () => {
+    it("uses session.user.id and display name as author for comment replies", async () => {
       mockedAuth.auth.mockResolvedValue(makeSession(WS1, "user-session"));
       mockedStorage.getDiagram.mockResolvedValue(
         makeDiagram(WS1, {
@@ -678,6 +680,7 @@ describe("API route protection and workspace scoping", () => {
           commentId: "comment-1",
           content: "Reply",
           authorId: "malicious-user",
+          authorName: "Mallory",
         }),
         { params: Promise.resolve({ id: "diagram-1" }) },
       );
@@ -685,6 +688,7 @@ describe("API route protection and workspace scoping", () => {
 
       expect(res.status).toBe(200);
       expect(json.messages[json.messages.length - 1].authorId).toBe("user-session");
+      expect(json.messages[json.messages.length - 1].authorName).toBe("Test User");
     });
 
     it("returns 404 for a missing comment thread without a mutation or success audit", async () => {

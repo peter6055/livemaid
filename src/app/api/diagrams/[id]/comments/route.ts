@@ -245,6 +245,7 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
 
     return await withStoreMutation(async (store) => {
       let authorId = "anonymous";
+      let authorName: string | undefined;
       let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
       let scope: VisibilityScope | undefined;
 
@@ -253,6 +254,7 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
         session = await getRequiredSession();
         scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
         authorId = session.user.id;
+        authorName = session.user.name ?? session.user.email ?? undefined;
       }
       const freshOwner = session ? clientOwnerFromSession(session) : await getClientOwner();
       assertClientOwner(request, freshOwner, true);
@@ -266,7 +268,7 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
           const nextComment: DiagramComment = {
             id: commentId,
             anchor: normalizeAnchor(body.anchor, current.code),
-            messages: [{ id: nanoid(), content, authorId, timestamp: now }],
+            messages: [{ id: nanoid(), content, authorId, authorName, timestamp: now }],
             resolved: false,
             starred: false,
             createdAt: now,
@@ -325,6 +327,7 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
 
     return await withStoreMutation(async (store) => {
       let authorId = "anonymous";
+      let authorName: string | undefined;
       let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
       let scope: VisibilityScope | undefined;
 
@@ -333,6 +336,7 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
         session = await getRequiredSession();
         scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
         authorId = session.user.id;
+        authorName = session.user.name ?? session.user.email ?? undefined;
       }
       const freshOwner = session ? clientOwnerFromSession(session) : await getClientOwner();
       assertClientOwner(request, freshOwner, true);
@@ -371,7 +375,13 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
             : typeof body.content === "string" && body.content.trim()
               ? [
                   ...existing.messages,
-                  { id: nanoid(), content: body.content.trim(), authorId, timestamp: now },
+                  {
+                    id: nanoid(),
+                    content: body.content.trim(),
+                    authorId,
+                    authorName,
+                    timestamp: now,
+                  },
                 ]
               : existing.messages;
           const updatedComment: DiagramComment = {
