@@ -2,7 +2,7 @@ import { auth, isAuthEnabled } from "@/lib/auth";
 import { appUrl } from "@/lib/api/url";
 import { getLoginRedirect, safeRedirectPath } from "@/lib/auth/redirects";
 import { BrandLogo } from "@/components/BrandLogo";
-import { AlertCircle } from "lucide-react";
+import { ErrorBanner } from "./ErrorBanner";
 import { SignInButton } from "./SignInButton";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
@@ -104,19 +104,13 @@ export default async function LoginPage({
             </div>
 
             {sessionExpired && (
-              <div className="flex items-start gap-3 rounded-xl border border-[#B9A2FF]/60 bg-[#F4F0FF] px-4 py-3 text-sm text-[#3A2D6B]">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <p>Your session has expired. Please sign in again.</p>
-              </div>
+              <ErrorBanner>Your session has expired. Please sign in again.</ErrorBanner>
             )}
 
             {accessDenied && (
-              <div className="flex items-start gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm text-amber-900">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <p>
-                  Sign-in was denied. Ask a workspace admin to check your account and invitation.
-                </p>
-              </div>
+              <ErrorBanner>
+                Sign-in was denied. Ask a workspace admin to check your account and invitation.
+              </ErrorBanner>
             )}
 
             <SignInButton callbackUrl={callbackUrl} />

@@ -22,11 +22,9 @@ import {
   assertDiagramAccess,
   getVisibilityScope,
   RouteAuthError,
-  type VisibilityScope,
 } from "@/lib/auth/routeAuth";
 import {
   assertClientOwner,
-  clientOwnerFromSession,
   getClientOwner,
   handleClientRouteError,
   requireMutationOwner,
@@ -49,6 +47,24 @@ const MAX_ANCHOR_COORDINATE = 1_000_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+// Start independent async checks together while letting the caller keep the original error
+// precedence by inspecting results in order; never leaves an unhandled rejection behind.
+function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
+  return promise.then(
+    (value) => ({ ok: true, value }),
+    (error) => ({ ok: false, error }),
+  );
+}
+
+class CommentNotFoundError extends Error {
+  constructor() {
+    super("Comment not found");
+    this.name = "CommentNotFoundError";
+  }
 }
 
 function invalidAnchor(): never {
@@ -167,17 +183,28 @@ async function handleGet(request: Request, { params }: { params: Promise<{ id: s
     const authEnabled = await isAuthEnabled();
     const requestOwner = await getClientOwner();
     assertClientOwner(request, requestOwner, false);
-    if (requestOwner) {
-      await assertActorRateLimit("list", {
-        userId: requestOwner.userId,
-        workspaceId: requestOwner.workspaceId,
-      });
-    }
-    let scope: VisibilityScope | undefined;
-    if (!isDemoMode() && authEnabled) {
-      const session = await getRequiredSession();
-      scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
-    }
+    const authOn = !isDemoMode() && authEnabled;
+    const session = authOn ? await getRequiredSession() : undefined;
+    // Rate limiting and the current DB role check are independent reads; keep the original
+    // rate-limit-first error precedence while overlapping them.
+    const ratePromise = settle(
+      requestOwner
+        ? assertActorRateLimit("list", {
+            userId: requestOwner.userId,
+            workspaceId: requestOwner.workspaceId,
+          })
+        : Promise.resolve(),
+    );
+    const scopePromise = settle(
+      authOn && session
+        ? getVisibilityScope(session, getUserWorkspaceId(session) ?? "")
+        : Promise.resolve(undefined),
+    );
+    const rateResult = await ratePromise;
+    if (!rateResult.ok) throw rateResult.error;
+    const scopeResult = await scopePromise;
+    if (!scopeResult.ok) throw scopeResult.error;
+    const scope = scopeResult.value;
 
     const diagram = await getDiagram(id);
     if (!diagram) {
@@ -224,12 +251,25 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
     assertTrustedMutationOrigin(request);
 
     const owner = await requireMutationOwner(request);
-    if (owner) {
-      await assertActorRateLimit("write", {
-        userId: owner.userId,
-        workspaceId: owner.workspaceId,
-      });
-    }
+    const authOn = !isDemoMode() && (await isAuthEnabled());
+    const session = authOn ? await getRequiredSession() : undefined;
+    // Start the independent write checks together; await rate limit first, then body validation,
+    // then the membership scope, preserving the original failure precedence.
+    const ratePromise = settle(
+      owner
+        ? assertActorRateLimit("write", {
+            userId: owner.userId,
+            workspaceId: owner.workspaceId,
+          })
+        : Promise.resolve(),
+    );
+    const scopePromise = settle(
+      authOn && session
+        ? getVisibilityScope(session, getUserWorkspaceId(session) ?? "")
+        : Promise.resolve(undefined),
+    );
+    const rateResult = await ratePromise;
+    if (!rateResult.ok) throw rateResult.error;
 
     const body = await readJsonObject(request);
     const content = typeof body.content === "string" ? body.content.trim() : "";
@@ -242,23 +282,15 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
         { status: 400 },
       );
     }
+    const scopeResult = await scopePromise;
+    if (!scopeResult.ok) throw scopeResult.error;
+    const scope = scopeResult.value;
 
     return await withStoreMutation(async (store) => {
-      let authorId = "anonymous";
-      let authorName: string | undefined;
-      let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
-      let scope: VisibilityScope | undefined;
-
-      const authEnabled = await isAuthEnabled();
-      if (!isDemoMode() && authEnabled) {
-        session = await getRequiredSession();
-        scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
-        authorId = session.user.id;
-        authorName = session.user.name ?? session.user.email ?? undefined;
-      }
-      const freshOwner = session ? clientOwnerFromSession(session) : await getClientOwner();
-      assertClientOwner(request, freshOwner, true);
-
+      const authorId = scope?.userId ?? "anonymous";
+      const authorName = scope
+        ? (session?.user.name ?? session?.user.email ?? undefined)
+        : undefined;
       const now = new Date().toISOString();
       const commentId = nanoid();
       const comment = await store.mutateDiagram(
@@ -284,7 +316,7 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
           };
         },
         {
-          actorId: scope?.userId ?? freshOwner?.userId ?? "local",
+          actorId: scope?.userId ?? owner?.userId ?? "local",
           workspaceId: scope?.workspaceId,
           action: "comment.create",
           targetId: commentId,
@@ -306,12 +338,23 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
     assertTrustedMutationOrigin(request);
 
     const owner = await requireMutationOwner(request);
-    if (owner) {
-      await assertActorRateLimit("write", {
-        userId: owner.userId,
-        workspaceId: owner.workspaceId,
-      });
-    }
+    const authOn = !isDemoMode() && (await isAuthEnabled());
+    const session = authOn ? await getRequiredSession() : undefined;
+    const ratePromise = settle(
+      owner
+        ? assertActorRateLimit("write", {
+            userId: owner.userId,
+            workspaceId: owner.workspaceId,
+          })
+        : Promise.resolve(),
+    );
+    const scopePromise = settle(
+      authOn && session
+        ? getVisibilityScope(session, getUserWorkspaceId(session) ?? "")
+        : Promise.resolve(undefined),
+    );
+    const rateResult = await ratePromise;
+    if (!rateResult.ok) throw rateResult.error;
 
     const body = await readJsonObject(request);
     const commentId = typeof body.commentId === "string" ? body.commentId : "";
@@ -324,52 +367,26 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
         { status: 400 },
       );
     }
+    const scopeResult = await scopePromise;
+    if (!scopeResult.ok) throw scopeResult.error;
+    const scope = scopeResult.value;
 
+    const now = new Date().toISOString();
     return await withStoreMutation(async (store) => {
-      let authorId = "anonymous";
-      let authorName: string | undefined;
-      let session: Awaited<ReturnType<typeof getRequiredSession>> | undefined;
-      let scope: VisibilityScope | undefined;
+      const authorId = scope?.userId ?? "anonymous";
+      const authorName = scope
+        ? (session?.user.name ?? session?.user.email ?? undefined)
+        : undefined;
 
-      const authEnabled = await isAuthEnabled();
-      if (!isDemoMode() && authEnabled) {
-        session = await getRequiredSession();
-        scope = await getVisibilityScope(session, getUserWorkspaceId(session) ?? "");
-        authorId = session.user.id;
-        authorName = session.user.name ?? session.user.email ?? undefined;
-      }
-      const freshOwner = session ? clientOwnerFromSession(session) : await getClientOwner();
-      assertClientOwner(request, freshOwner, true);
-
-      // Reject an absent or cross-diagram thread before any timestamp/id allocation, write or
-      // success audit. The same concealed 404 is used for a thread that never existed and for a
-      // thread owned by another diagram.
-      const current = await store.getDiagram(id);
-      if (!current) {
-        return finalizeDeniedResponse(
-          context,
-          { error: "Diagram not found" },
-          404,
-          "resource_unavailable",
-        );
-      }
-      if (scope) assertDiagramAccess(scope, current);
-      if (!(current.comments ?? []).some((entry) => entry.id === commentId)) {
-        return finalizeDeniedResponse(
-          context,
-          { error: "Comment not found" },
-          404,
-          "resource_unavailable",
-        );
-      }
-
-      const now = new Date().toISOString();
+      // The thread check happens inside the single diagram read/mutation so an absent or
+      // cross-diagram thread is rejected before any write or success audit, without reading the
+      // record twice.
       const comment = await store.mutateDiagram<DiagramComment>(
         id,
         (current) => {
           if (scope) assertDiagramAccess(scope, current);
           const existing = (current.comments ?? []).find((entry) => entry.id === commentId);
-          if (!existing) throw new StorageMutationError("not_found");
+          if (!existing) throw new CommentNotFoundError();
           const nextMessages = Array.isArray(body.message)
             ? existing.messages
             : typeof body.content === "string" && body.content.trim()
@@ -403,7 +420,7 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
           };
         },
         {
-          actorId: scope?.userId ?? freshOwner?.userId ?? "local",
+          actorId: scope?.userId ?? owner?.userId ?? "local",
           workspaceId: scope?.workspaceId,
           action: "comment.update",
           targetId: commentId,
@@ -413,6 +430,22 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
       return NextResponse.json(comment);
     });
   } catch (error) {
+    if (error instanceof CommentNotFoundError) {
+      return finalizeDeniedResponse(
+        context,
+        { error: "Comment not found" },
+        404,
+        "resource_unavailable",
+      );
+    }
+    if (error instanceof StorageMutationError && error.code === "not_found") {
+      return finalizeDeniedResponse(
+        context,
+        { error: "Diagram not found" },
+        404,
+        "resource_unavailable",
+      );
+    }
     return finalizeRouteError(error, context, handleClientRouteError);
   }
 }

@@ -451,7 +451,17 @@ function localJournalError(error: unknown, operationId: string): Error {
   return error instanceof Error ? error : new MutationUnavailableError(undefined, operationId);
 }
 
-async function journalStore(operationId?: string): Promise<JournalStore> {
+async function journalStore(
+  operationId?: string,
+  known?: DbMutationJournal,
+): Promise<JournalStore> {
+  if (known) {
+    const sink = known.recovery?.sink;
+    if (sink === "local") return localJournal;
+    if (sink === "mongo") {
+      return (await getMutationJournalCollection()) as unknown as JournalStore;
+    }
+  }
   if (operationId) {
     try {
       const local = await readLocalJournal(operationId);
@@ -815,18 +825,26 @@ export async function prepareAuditedMutation(
 
 /** Roll a prepared plan forward exactly once and verify every target image. */
 export async function applyPreparedMutation(operationId: string): Promise<AppliedReceipt> {
-  const journal = await journalStore(operationId);
-  const loaded = await journal.findOne({ _id: operationId });
+  return (await applyPreparedMutationState(operationId)).receipt;
+}
+
+async function applyPreparedMutationState(
+  operationId: string,
+  known?: DbMutationJournal,
+): Promise<{ receipt: AppliedReceipt; row: DbMutationJournal }> {
+  const knownRow = known && known._id === operationId ? known : undefined;
+  const journal = await journalStore(operationId, knownRow);
+  const loaded = knownRow ?? (await journal.findOne({ _id: operationId }));
   if (!loaded || loaded.state === "aborted") {
     throw new MutationUnavailableError(undefined, operationId);
   }
-  if (terminalState(loaded.state)) return receiptOf(loaded);
+  if (terminalState(loaded.state)) return { receipt: receiptOf(loaded), row: loaded };
 
   if (loaded.state === "applying") {
     const reread = await journal.findOne({ _id: operationId });
     if (!reread || reread.state === "aborted")
       throw new MutationUnavailableError(undefined, operationId);
-    if (terminalState(reread.state)) return receiptOf(reread);
+    if (terminalState(reread.state)) return { receipt: receiptOf(reread), row: reread };
     throw new MutationPendingError(undefined, operationId);
   }
   if (loaded.state !== "prepared") {
@@ -842,7 +860,7 @@ export async function applyPreparedMutation(operationId: string): Promise<Applie
     const reread = await journal.findOne({ _id: operationId });
     if (!reread || reread.state === "aborted")
       throw new MutationUnavailableError(undefined, operationId);
-    if (terminalState(reread.state)) return receiptOf(reread);
+    if (terminalState(reread.state)) return { receipt: receiptOf(reread), row: reread };
     throw new MutationPendingError(undefined, operationId);
   }
 
@@ -886,10 +904,13 @@ export async function applyPreparedMutation(operationId: string): Promise<Applie
   );
   if (stored.modifiedCount !== 1) {
     const reread = await journal.findOne({ _id: operationId });
-    if (reread && terminalState(reread.state)) return receiptOf(reread);
+    if (reread && terminalState(reread.state)) return { receipt: receiptOf(reread), row: reread };
     throw new MutationPendingError(undefined, operationId);
   }
-  return receipt;
+  return {
+    receipt,
+    row: { ...loaded, state: "applied", appliedReceipt: receipt, updatedAt: new Date() },
+  };
 }
 
 /**
@@ -901,10 +922,12 @@ export async function applyPreparedMutation(operationId: string): Promise<Applie
  */
 export async function completeAuditedMutation(
   operationId: string,
-  options?: { verifiedTargets?: unknown },
+  options?: { verifiedTargets?: unknown; loadedRow?: DbMutationJournal },
 ): Promise<AuditCommitReceipt> {
-  const journal = await journalStore(operationId);
-  const loaded = await journal.findOne({ _id: operationId });
+  const knownRow =
+    options?.loadedRow && options.loadedRow._id === operationId ? options.loadedRow : undefined;
+  const journal = await journalStore(operationId, knownRow);
+  const loaded = knownRow ?? (await journal.findOne({ _id: operationId }));
   if (!loaded || loaded.state === "aborted")
     throw new MutationUnavailableError(undefined, operationId);
   if (loaded.state === "complete") {
@@ -930,7 +953,7 @@ export async function completeAuditedMutation(
   let auditReceipt = loaded.auditReceipt;
   if (!auditReceipt) {
     try {
-      auditReceipt = await writeAuditLog(receipt);
+      auditReceipt = await writeAuditLog(receipt, loaded);
     } catch (error) {
       if (error instanceof AuditLogConflictError) {
         throw new MutationConflictError(error.message, operationId);
@@ -1095,12 +1118,13 @@ export async function reconcilePendingMutations(limit = 25): Promise<{
   };
   try {
     const journal = (await getMutationJournalCollection()) as unknown as JournalStore;
-    const [appliedRows, auditedRows, applyingRows] = await Promise.all([
-      journal.find({ state: "applied" }).limit(limit).toArray(),
-      journal.find({ state: "audited" }).limit(limit).toArray(),
-      journal.find({ state: "applying" }).limit(limit).toArray(),
-    ]);
-    const rows = [...appliedRows, ...auditedRows];
+    // One bounded query for every non-terminal state instead of three round trips.
+    const pendingRows = await journal
+      .find({ state: { $in: ["applied", "audited", "applying"] } })
+      .limit(limit * 3)
+      .toArray();
+    const rows = pendingRows.filter((row) => row.state === "applied" || row.state === "audited");
+    const applyingRows = pendingRows.filter((row) => row.state === "applying");
     for (const row of rows) {
       try {
         await completeAuditedMutation(row._id);
@@ -1132,10 +1156,11 @@ export async function reconcilePendingMutations(limit = 25): Promise<{
     if (hasMongoSink()) throw error;
   }
   try {
-    const [localRows, localApplying] = await Promise.all([
-      listLocalJournals(["applied", "audited"]),
-      listLocalJournals(["applying"]),
-    ]);
+    const localPending = await listLocalJournals(["applied", "audited", "applying"]);
+    const localRows = localPending.filter(
+      (row) => row.state === "applied" || row.state === "audited",
+    );
+    const localApplying = localPending.filter((row) => row.state === "applying");
     for (const row of localRows.slice(0, limit)) {
       try {
         await completeAuditedMutation(row._id);
@@ -1304,10 +1329,13 @@ export async function runAuditedMutation<T>(
     );
   }
   const result = await operation(intent.operationId);
-  const receipt = await applyPreparedMutation(intent.operationId);
   // The callback's return value is not proof: the verified receipt is. Its targets were
   // verified by apply in this same request, so completion need not verify them again.
-  await completeAuditedMutation(intent.operationId, { verifiedTargets: receipt.targets });
+  const applied = await applyPreparedMutationState(intent.operationId, prepared);
+  await completeAuditedMutation(intent.operationId, {
+    verifiedTargets: applied.receipt.targets,
+    loadedRow: applied.row,
+  });
   return result;
 }
 

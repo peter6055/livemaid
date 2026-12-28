@@ -29,11 +29,44 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { CardMenu, CardMenuButton, cardMenuItemClass } from "@/components/ui/card-menu";
 
-function StableSvgHtml({ html, className }: { html: string; className?: string }) {
+// Tall diagrams (vertical flowcharts, class/ER) collapse into an unreadable strip when fitted
+// into the landscape preview box, so they are shown at natural scale from the top instead.
+export function isTallPreviewSvg(svg: string): boolean {
+  const match = /<svg\b[^>]*\bviewBox="([^"]+)"/i.exec(svg);
+  const parts = match?.[1]
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  if (!parts || parts.length !== 4 || parts.some((part) => !Number.isFinite(part))) return false;
+  const [, , width, height] = parts;
+  return width > 0 && height > 0 && width / height < 0.6;
+}
+
+function StableSvgHtml({
+  html,
+  className,
+  tall = false,
+}: {
+  html: string;
+  className?: string;
+  tall?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (ref.current) ref.current.innerHTML = html;
-  }, [html]);
+    const host = ref.current;
+    if (!host) return;
+    host.innerHTML = html;
+    if (!tall) return;
+    const svg = host.firstElementChild;
+    if (!(svg instanceof SVGSVGElement)) return;
+    const box = svg.viewBox.baseVal;
+    if (box.width <= 0 || box.height <= 0) return;
+    svg.setAttribute("width", String(box.width));
+    svg.setAttribute("height", String(box.height));
+    svg.style.width = "auto";
+    svg.style.height = "auto";
+    svg.style.maxWidth = "100%";
+  }, [html, tall]);
   return <div ref={ref} className={className} />;
 }
 
@@ -183,6 +216,7 @@ export function DiagramCard({
 
   const parsedType = diagram.code ? determineDiagramType(diagram.code) : diagram.type;
   const isSupported = getDiagramCapability(parsedType) === "two-way";
+  const tallPreview = svgContent ? isTallPreviewSvg(svgContent) : false;
   const href = appUrl(`/editor/${diagram.id}`);
 
   const [dragging, setDragging] = useState(false);
@@ -454,7 +488,14 @@ export function DiagramCard({
               ) : svgContent ? (
                 <StableSvgHtml
                   html={svgContent}
-                  className="w-full h-full p-2 flex items-center justify-center opacity-70 pointer-events-none text-zinc-900 [&>svg]:w-full [&>svg]:h-full [&>svg]:max-w-full [&>svg]:max-h-full"
+                  tall={tallPreview}
+                  className={`w-full h-full p-2 flex ${
+                    tallPreview ? "items-start" : "items-center"
+                  } justify-center opacity-70 pointer-events-none text-zinc-900 ${
+                    tallPreview
+                      ? "[&>svg]:max-w-full"
+                      : "[&>svg]:w-full [&>svg]:h-full [&>svg]:max-w-full [&>svg]:max-h-full"
+                  }`}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-1 px-4 text-center">

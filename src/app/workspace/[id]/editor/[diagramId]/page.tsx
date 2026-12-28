@@ -16,10 +16,18 @@ export default async function WorkspaceEditorPage({
 
   // Current workspace membership precedes the editor mount; diagram-level authority stays
   // with the editing API.
-  await getPageSession(
+  const session = await getPageSession(
     `/workspace/${encodeURIComponent(workspaceId)}/editor/${encodeURIComponent(diagramId)}`,
     workspaceId,
   );
+  const currentUserName = session?.user.name ?? session?.user.email ?? undefined;
 
-  return <LiveMaidEditor documentId={diagramId} isDemo={isDemo} workspaceId={workspaceId} />;
+  return (
+    <LiveMaidEditor
+      documentId={diagramId}
+      isDemo={isDemo}
+      workspaceId={workspaceId}
+      currentUserName={currentUserName}
+    />
+  );
 }

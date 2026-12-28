@@ -271,10 +271,12 @@ export function LiveMaidEditor({
   documentId,
   isDemo = false,
   workspaceId,
+  currentUserName,
 }: {
   documentId: string;
   isDemo?: boolean;
   workspaceId?: string;
+  currentUserName?: string;
 }) {
   const IS_DEMO_MODE = isDemo;
   const router = useRouter();
@@ -2582,6 +2584,7 @@ export function LiveMaidEditor({
             id: tempMessageId,
             content: trimmed,
             authorId: "anonymous",
+            ...(currentUserName ? { authorName: currentUserName } : {}),
             timestamp: now,
           },
         ],
@@ -2641,7 +2644,7 @@ export function LiveMaidEditor({
         toast.error("Failed to add comment");
       }
     },
-    [activeCommentId, documentId, replaceCommentInDoc, setDoc],
+    [activeCommentId, currentUserName, documentId, replaceCommentInDoc, setDoc],
   );
 
   const submitCommentComposer = useCallback(
@@ -2739,6 +2742,7 @@ export function LiveMaidEditor({
             id: tempMessageId,
             content,
             authorId: "anonymous",
+            ...(currentUserName ? { authorName: currentUserName } : {}),
             timestamp: now,
           },
         ],
@@ -2774,7 +2778,7 @@ export function LiveMaidEditor({
         toast.error("Failed to add reply");
       }
     },
-    [commentReplyDrafts, doc?.comments, documentId, replaceCommentInDoc],
+    [commentReplyDrafts, currentUserName, doc?.comments, documentId, replaceCommentInDoc],
   );
 
   const toggleCommentResolved = useCallback(

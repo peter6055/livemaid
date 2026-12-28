@@ -96,13 +96,13 @@ test.describe("sequence participant comments", () => {
     const pin = await addCommentToShape(page, actorMan);
     await expectPinAnchoredRightOf(page, await pin.getAttribute("title"), 2);
 
-    // The actor must remain selectable after a comment exists. The hover
-    // reorder-handle is the app's intended click surface for actors.
+    // The actor must remain selectable after a comment exists, and its existing
+    // pin suppresses the add-comment affordance. The hover reorder-handle is the
+    // app's intended click surface for actors.
     await actorMan.click({ force: true });
     await page.waitForTimeout(600);
-    await expect(page.locator('button[title="Add comment to selection"]')).toBeVisible({
-      timeout: 10000,
-    });
+    await expect(page.locator('button[title="Add comment to selection"]')).toHaveCount(0);
+    await expect(page.locator('[aria-label^="Open comment thread"]')).toBeVisible();
   });
 
   test("plain participant box keeps the pin connected", async ({ page }) => {

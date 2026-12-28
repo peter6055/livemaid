@@ -12,7 +12,6 @@ import { getTrustedClientIp } from "@/lib/security/trustedClientIp";
 import { withSecurityLock } from "./securityLock";
 import { effectiveMembershipAuthority } from "./mutationVisibility";
 import {
-  applyPreparedMutation,
   completeAuditedMutation,
   computePlanDigest,
   digestValue,
@@ -193,10 +192,8 @@ async function runMembershipMutation(args: {
     steps: [step],
   };
   plan.audit.planDigest = computePlanDigest(plan);
-  await prepareAuditedMutation(intent, plan);
-  await runAuditedMutation(intent, async (operationId) => {
-    await applyPreparedMutation(operationId);
-  });
+  const prepared = await prepareAuditedMutation(intent, plan);
+  await runAuditedMutation(intent, async () => {}, prepared);
 }
 
 const UNKNOWN_OUTCOME = "Workspace administration outcome is unknown; retry after reconciliation";

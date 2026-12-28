@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { BSON, Long, ObjectId, type Collection } from "mongodb";
-import { getMutationJournalCollection } from "@/lib/db/collections";
+import { getMutationJournalCollection, type DbMutationJournal } from "@/lib/db/collections";
 import { getMongoClient } from "@/lib/db/client";
 import { isDemoMode } from "@/lib/env";
 import { readLocalJournal, writeLocalAuditRow } from "@/lib/api/storageJournal";
@@ -169,11 +169,17 @@ function auditIdentity(row: AuditLog): string {
  * applied image (targets, plan digest and operation id). Insert is immutable and idempotent per
  * operation id: an exact duplicate succeeds, any different event for the same id obstructs.
  */
-export async function writeAuditLog(receipt: AppliedMutationReceipt): Promise<AuditCommitReceipt> {
-  return commitAppliedAudit(receipt);
+export async function writeAuditLog(
+  receipt: AppliedMutationReceipt,
+  loadedRecord?: DbMutationJournal,
+): Promise<AuditCommitReceipt> {
+  return commitAppliedAudit(receipt, loadedRecord);
 }
 
-async function assertAppliedReceipt(receipt: AppliedMutationReceipt): Promise<{
+async function assertAppliedReceipt(
+  receipt: AppliedMutationReceipt,
+  loadedRecord?: DbMutationJournal,
+): Promise<{
   intent: { actorId: string; workspaceId?: string; action: AuditAction; targetId: string };
   planDigest: string;
   auditId: string;
@@ -186,6 +192,7 @@ async function assertAppliedReceipt(receipt: AppliedMutationReceipt): Promise<{
     throw new AuditLogConflictError("An applied receipt requires an operation id");
   }
   const record =
+    (loadedRecord && loadedRecord._id === receipt.operationId ? loadedRecord : null) ??
     (await readLocalJournal(receipt.operationId)) ??
     (await (await getMutationJournalCollection()).findOne({ _id: receipt.operationId }));
   if (!record) throw new AuditLogUnavailableError("No journal record for the applied receipt");
@@ -230,8 +237,11 @@ async function assertAppliedReceipt(receipt: AppliedMutationReceipt): Promise<{
   };
 }
 
-async function commitAppliedAudit(receipt: AppliedMutationReceipt): Promise<AuditCommitReceipt> {
-  const planned = await assertAppliedReceipt(receipt);
+async function commitAppliedAudit(
+  receipt: AppliedMutationReceipt,
+  loadedRecord?: DbMutationJournal,
+): Promise<AuditCommitReceipt> {
+  const planned = await assertAppliedReceipt(receipt, loadedRecord);
   const commit: AuditCommitReceipt = {
     operationId: receipt.operationId,
     auditId: planned.auditId,

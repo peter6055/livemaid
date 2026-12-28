@@ -6,6 +6,7 @@ import { Loader2, ShieldCheck, XCircle } from "lucide-react";
 import { appUrl } from "@/lib/api/url";
 import { invalidateClientIdentity, parseClientOwner } from "@/lib/clientIdentity";
 import { sendPopupHint } from "@/app/auth-popup/complete/PopupComplete";
+import { ErrorBanner } from "./ErrorBanner";
 
 const HINT_KEY = "livemaid:auth-popup";
 const POPUP_MARKER = "livemaid:auth-popup-window";
@@ -351,9 +352,7 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
       </span>
       {status === "verification-error" ? (
         <>
-          <p role="alert" className="text-sm font-medium text-red-700">
-            Could not verify sign-in. Try verification again.
-          </p>
+          <ErrorBanner>Could not verify sign-in. Try verification again.</ErrorBanner>
           <Button
             type="button"
             variant="outline"
@@ -365,16 +364,8 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
           </Button>
         </>
       ) : null}
-      {status === "error" ? (
-        <p role="alert" className="text-sm font-medium text-red-700">
-          {SIGN_IN_FAILED}
-        </p>
-      ) : null}
-      {cancelled ? (
-        <p role="alert" className="text-sm font-medium text-red-700">
-          {SIGN_IN_CANCELLED}
-        </p>
-      ) : null}
+      {status === "error" ? <ErrorBanner>{SIGN_IN_FAILED}</ErrorBanner> : null}
+      {cancelled ? <ErrorBanner>{SIGN_IN_CANCELLED}</ErrorBanner> : null}
     </div>
   );
 }

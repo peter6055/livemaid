@@ -826,11 +826,6 @@ export default function Dashboard({
     if (!payload.name.trim()) return false;
     const lifetime = captureClientLifetime();
     if (!lifetime || !beginAction("__create__", "Creating diagram")) return false;
-    // Open while the submit gesture is active so browsers do not block the editor tab.
-    const editor = window.open("", "_blank");
-    if (editor) editor.opener = null;
-    let editorOpened = false;
-
     try {
       const res = await apiFetch(
         appUrl("/api/diagrams"),
@@ -852,21 +847,17 @@ export default function Dashboard({
       if (!res.ok) throw new Error("Failed to create");
       const newDoc = await res.json();
       if (!isCurrentClientLifetime(lifetime)) return;
-      if (editor) {
-        editor.location.href = appUrl(`/editor/${newDoc.id}`);
-        editorOpened = true;
-      }
+      // Open only once the diagram exists, so no blank tab waits on a slow create.
+      window.open(appUrl(`/editor/${newDoc.id}`), "_blank", "noopener,noreferrer");
       broadcastDashboardRefresh();
       await waitForRefresh(lifetime.signal);
       if (isCurrentClientLifetime(lifetime)) setIsCreateOpen(false);
       return true;
     } catch (error) {
-      editor?.close();
       if (!isCurrentClientLifetime(lifetime)) return false;
       toast.error("Failed to create diagram");
       return false;
     } finally {
-      if (!editorOpened) editor?.close();
       endAction("__create__");
     }
   };
@@ -1618,7 +1609,7 @@ export default function Dashboard({
                     </div>
                   )}
                   <span className="max-w-[180px] truncate text-sm font-normal text-muted-foreground">
-                    {session.user.email}
+                    {session.user.name ?? session.user.email}
                   </span>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-60">

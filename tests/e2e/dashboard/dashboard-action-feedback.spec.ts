@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { stubPreferences } from "./dashboard-preferences-stub";
 import { stubDashboardDiagrams } from "./dashboard-diagrams-stub";
 
@@ -325,20 +325,24 @@ test("create stays busy through refresh and opens the new editor", async ({ page
   await page.getByRole("button", { name: "New Diagram" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Create diagram" });
   await dialog.getByLabel("Diagram name").fill("Created diagram");
-  const popupPromise = page.waitForEvent("popup");
+  let popups = 0;
+  page.on("popup", () => popups++);
   await dialog.getByRole("button", { name: "Create diagram", exact: true }).click();
-  const popup = await popupPromise;
+  let popup: Page | undefined;
   try {
     await expect(dialog).toHaveAttribute("aria-busy", "true");
     await expect(dialog.getByRole("status")).toHaveText("Creating diagram");
     await expect(dialog.getByRole("button", { name: "Creating diagram" })).toBeDisabled();
     await expect(dialog.getByLabel("Diagram name")).toBeDisabled();
     await expect(dialog.getByRole("button", { name: "Close" })).toHaveCount(0);
+    expect(popups).toBe(0);
     await page.screenshot({ path: testInfo.outputPath("create-mutation.png") });
     const request = page.waitForRequest(
       (req) => new URL(req.url()).pathname === "/api/diagrams" && req.method() === "GET",
     );
+    const popupPromise = page.waitForEvent("popup");
     mutation.release();
+    popup = await popupPromise;
     await request;
     await expect(dialog).toHaveAttribute("aria-busy", "true");
     await page.screenshot({ path: testInfo.outputPath("create-refresh.png") });
@@ -348,11 +352,11 @@ test("create stays busy through refresh and opens the new editor", async ({ page
   }
   await expect(dialog).toBeHidden();
   await expect(page.locator("[data-diagram-id='created']")).toBeVisible();
-  await expect.poll(() => popup.url()).toContain("/editor/created");
-  await popup.close();
+  await expect.poll(() => popup!.url()).toContain("/editor/created");
+  await popup!.close();
 });
 
-test("failed create closes the placeholder and allows retry", async ({ page }) => {
+test("failed create shows an error and allows retry", async ({ page }) => {
   const diagrams = await setupActions(page);
   let fail = true;
   await page.route(/\/api\/diagrams$/, async (route) => {
@@ -364,11 +368,11 @@ test("failed create closes the placeholder and allows retry", async ({ page }) =
   await page.getByRole("button", { name: "New Diagram" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Create diagram" });
   await dialog.getByLabel("Diagram name").fill("Retry diagram");
-  const firstPopup = page.waitForEvent("popup");
+  let popups = 0;
+  page.on("popup", () => popups++);
   await dialog.getByRole("button", { name: "Create diagram", exact: true }).click();
-  const popup = await firstPopup;
   await expect(page.getByText("Failed to create diagram", { exact: true })).toBeVisible();
-  await expect.poll(() => popup.isClosed()).toBe(true);
+  expect(popups).toBe(0);
   await expect(dialog.getByLabel("Diagram name")).toHaveValue("Retry diagram");
   fail = false;
   const retryPopup = page.waitForEvent("popup");

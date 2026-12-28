@@ -38,7 +38,6 @@ import { LOCK_SAFE_RELEASE, withFsStoreLock, type StoreLockContext } from "./sto
 import { canAccessResource, type VisibilityScope } from "@/lib/auth/visibility";
 import { RouteAuthError } from "@/lib/auth/routeAuth";
 import {
-  applyPreparedMutation,
   assertValidAuditedMutation,
   MutationConflictError,
   MutationPendingError,
@@ -130,11 +129,11 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     return path.join(dir, `${safeName(id)}.json`);
   }
 
-  async function readJson<T>(
+  async function readJsonRecord<T>(
     dir: string,
     id: string,
     parse: (raw: unknown) => T,
-  ): Promise<T | null> {
+  ): Promise<{ value: T; raw: unknown } | null> {
     const file = fileFor(dir, id);
     let content: string;
     try {
@@ -146,10 +145,19 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
       throw unavailable();
     }
     try {
-      return parse(JSON.parse(content));
+      const raw: unknown = JSON.parse(content);
+      return { value: parse(raw), raw };
     } catch {
       throw unavailable();
     }
+  }
+
+  async function readJson<T>(
+    dir: string,
+    id: string,
+    parse: (raw: unknown) => T,
+  ): Promise<T | null> {
+    return (await readJsonRecord(dir, id, parse))?.value ?? null;
   }
 
   async function readRecords<T>(dir: string, parse: (raw: unknown) => T): Promise<T[]> {
@@ -442,13 +450,7 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     const { intent, plan } = sealed;
     await context.markWriteStarted();
     const prepared = await prepareAuditedMutation(intent, plan);
-    await runAuditedMutation(
-      intent,
-      async (operationId) => {
-        await applyPreparedMutation(operationId);
-      },
-      prepared,
-    );
+    await runAuditedMutation(intent, async () => {}, prepared);
   }
 
   function makeHandle(context: StoreLockContext): {
@@ -539,8 +541,9 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
       ): Promise<T> {
         assertLive();
         await ensureDataDir();
-        const current = await readJson(DATA_DIR, id, parseDiagram);
-        if (!current || current.deletedAt) throw notFound();
+        const record = await readJsonRecord(DATA_DIR, id, parseDiagram);
+        if (!record || record.value.deletedAt) throw notFound();
+        const current = record.value;
         // Synchronous, single execution: callers cannot await a stale snapshot in between.
         const { document, result } = mutate(current);
         assertStableDiagram(current, document);
@@ -550,8 +553,7 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
           await publishUpdate(DATA_DIR, id, normalizeForWrite(document));
           return result;
         }
-        const before = await readFsRecord("diagram", id);
-        if (before === null) throw notFound();
+        const before = record.raw;
         const after = withMutationMarker(
           normalizeDiagramDocument(document),
           nextMutationRevision(before),
@@ -567,8 +569,9 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
       ): Promise<T> {
         assertLive();
         await ensureFoldersDir();
-        const current = await readJson(FOLDERS_DIR, id, parseFolder);
-        if (!current || current.deletedAt) throw notFound();
+        const record = await readJsonRecord(FOLDERS_DIR, id, parseFolder);
+        if (!record || record.value.deletedAt) throw notFound();
+        const current = record.value;
         const { document, result } = mutate(current);
         assertStableFolder(current, document);
         if (!audit) {
@@ -576,8 +579,7 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
           await publishUpdate(FOLDERS_DIR, id, normalizeFolderForWrite(document));
           return result;
         }
-        const before = await readFsRecord("folder", id);
-        if (before === null) throw notFound();
+        const before = record.raw;
         const after = withMutationMarker(
           normalizeFolder(document),
           nextMutationRevision(before),

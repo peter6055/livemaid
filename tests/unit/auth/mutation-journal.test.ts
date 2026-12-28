@@ -375,18 +375,10 @@ describe("durable mutation journal", () => {
     const prepared = await prepareAuditedMutation(intent, plan);
     resetOpCounts();
 
-    await runAuditedMutation(
-      intent,
-      async (operationId) => {
-        await applyPreparedMutation(operationId);
-        return null;
-      },
-      prepared,
-    );
+    await runAuditedMutation(intent, async () => null, prepared);
 
-    // Journal reads for the whole run: apply (1) + complete (1) + audit commit
-    // (2) = 4, with no getPreparedMutation pre-read beyond those (5 before).
-    expect(state.journalFinds).toBe(4);
+    // Apply and completion use the passed/persisted rows: no journal re-reads after prepare.
+    expect(state.journalFinds).toBe(0);
     expect(state.journals.get("op-passed-prepared")?.state).toBe("complete");
   });
 

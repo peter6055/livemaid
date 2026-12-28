@@ -60,5 +60,11 @@ test.describe("comment mode on shapes", () => {
     await expect(page.locator("[data-comment-bubble]")).toContainText("Looks good", {
       timeout: 10000,
     });
+
+    // Reselecting a node that already has an unresolved comment hides the add-comment affordance.
+    await page.keyboard.press("Escape");
+    await node.click();
+    await expect(page.locator('button[title="Custom style"]')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('button[title="Add comment to selection"]')).toHaveCount(0);
   });
 });

@@ -75,40 +75,50 @@ test.describe("dashboard previews", () => {
     await page.screenshot({ path: testInfo.outputPath("preview-types.png") });
   });
 
-  test("fits tall class, ER, flowchart and sequence diagrams inside their previews", async ({
+  test("shows tall diagrams at a readable scale and fits wide diagrams inside their previews", async ({
     page,
   }, testInfo) => {
     await mockDashboard(page, [
       "classDiagram\n Animal <|-- Duck\n Animal : +name\n Animal : +age\n Animal : +eat()\n Duck : +swim()",
       "erDiagram\n CUSTOMER ||--o{ ORDER : places\n CUSTOMER {\n string name\n string email\n int age\n }\n ORDER {\n int id\n string status\n }",
       "flowchart TD\n A --> B --> C --> D --> E",
+      "flowchart TD\n A[Start] --> B[End]",
       "sequenceDiagram\n Alice->>Bob: Hello\n Bob->>Alice: Hi\n Alice->>Bob: Goodbye\n Bob->>Alice: Bye",
     ]);
     await page.setViewportSize({ width: 1400, height: 1200 });
     await page.goto("/");
     const previews = page.locator('[data-preview-state="ready"]');
-    await expect(previews.locator("svg")).toHaveCount(4, { timeout: 20_000 });
+    await expect(previews.locator("svg")).toHaveCount(5, { timeout: 20_000 });
     await page.screenshot({ path: testInfo.outputPath("preview-fitting.png") });
-    for (const preview of await previews.all()) {
+    const tall = [true, true, true, false, false];
+    const cards = await previews.all();
+    for (const [index, preview] of cards.entries()) {
       const bounds = await preview.evaluate((element) => {
         const svg = element.querySelector("svg")!;
         const outer = element.getBoundingClientRect();
         const inner = svg.getBoundingClientRect();
+        const node = svg.querySelector(".node rect, .node polygon, .node path");
         return {
           left: inner.left - outer.left,
           top: inner.top - outer.top,
           right: outer.right - inner.right,
           bottom: outer.bottom - inner.bottom,
           width: inner.width,
-          height: inner.height,
-          aspectRatio: svg.preserveAspectRatio.baseVal.align,
+          nodeWidth: node?.getBoundingClientRect().width ?? 0,
+          aspectAlign: svg.preserveAspectRatio.baseVal.align,
         };
       });
       expect(bounds.width).toBeGreaterThan(0);
-      expect(bounds.height).toBeGreaterThan(0);
-      expect(bounds.aspectRatio).not.toBe(1); // SVG preserveAspectRatio="none" distorts diagrams.
-      for (const edge of [bounds.left, bounds.top, bounds.right, bounds.bottom]) {
+      expect(bounds.aspectAlign).not.toBe(1); // SVG preserveAspectRatio="none" distorts diagrams.
+      for (const edge of [bounds.left, bounds.top, bounds.right]) {
         expect(edge).toBeGreaterThanOrEqual(-1);
+      }
+      if (tall[index]) {
+        // Natural-scale crop: nodes stay legible and the rest of the diagram clips below.
+        expect(bounds.nodeWidth).toBeGreaterThan(60);
+        expect(bounds.bottom).toBeLessThan(0);
+      } else {
+        expect(bounds.bottom).toBeGreaterThanOrEqual(-1);
       }
     }
   });
