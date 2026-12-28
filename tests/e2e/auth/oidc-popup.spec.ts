@@ -237,7 +237,7 @@ test("COOP-severed provider window continues the original tab without allowing d
   const popup = await heldPopup(page, { waiting: false });
   expect((await heldResponse).headers()["cross-origin-opener-policy"]).toBe("same-origin");
   // COOP reports the old WindowProxy closed even though the provider page is alive, so the true
-  // window state is unknowable here: report the cancellation and keep the attempt alive.
+  // window state is unknowable here: report the cancellation and recover the sign-in button.
   await expect
     .poll(() =>
       page.evaluate(
@@ -247,30 +247,28 @@ test("COOP-severed provider window continues the original tab without allowing d
     .toBe(true);
   expect(popup.isClosed()).toBe(false);
   await anonymous(page.context());
-  await expect(page.getByRole("button", { name: /sign-in cancelled/i })).toBeDisabled();
   await expect(page.getByRole("main").getByRole("alert")).toContainText(/cancelled/i);
-  await expect(page.getByRole("button", { name: LOGIN })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: LOGIN })).toBeEnabled();
   expect((await requests()).filter((entry) => entry.kind === "authorize")).toHaveLength(1);
   await screenshot(page, "coop-cancelled");
-  // A genuine completion still wins over the notice.
-  await complete(popup, page, identity.destination);
-  await admitted(page.context(), identity);
 });
 
-test("closing the OIDC popup reports a cancellation and does not enable a competing attempt", async ({
+test("closing the OIDC popup reports a cancellation and lets the user sign in again", async ({
   page,
 }) => {
   const identity = await prepare();
   await openLogin(page, identity.destination);
   const popup = await heldPopup(page);
   await popup.close();
-  await expect(page.getByRole("button", { name: /sign-in cancelled/i })).toBeDisabled();
   await expect(page.getByRole("main").getByRole("alert")).toContainText(
     /authentication cancelled/i,
   );
-  await expect(page.getByRole("button", { name: LOGIN })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: LOGIN })).toBeEnabled();
   expect((await requests()).filter((entry) => entry.kind === "authorize")).toHaveLength(1);
   await screenshot(page, "closed-popup-cancelled");
+  const retry = await heldPopup(page);
+  await complete(retry, page, identity.destination);
+  await admitted(page.context(), identity);
 });
 
 test("spoofed popup completion hints cannot navigate without a real server session", async ({
@@ -282,7 +280,7 @@ test("spoofed popup completion hints cannot navigate without a real server sessi
     (request) =>
       request.method() === "POST" && new URL(request.url()).pathname === "/api/auth/signin/oidc",
   );
-  const popup = await heldPopup(page);
+  await heldPopup(page);
   const request = await signInRequest;
   const destination = new URLSearchParams(request.postData() ?? "").get("callbackUrl");
   const attempt = destination ? new URL(destination, APP).searchParams.get("attempt") : null;
@@ -325,6 +323,7 @@ test("spoofed popup completion hints cannot navigate without a real server sessi
   await expect(
     page.getByRole("alert").filter({ hasText: /could not verify sign-in/i }),
   ).toBeVisible();
+  await expect(page.getByRole("button", { name: LOGIN })).toBeEnabled();
   expect(new URL(page.url()).pathname).toBe("/login");
   await anonymous(page.context());
   expect((await requests()).some((entry) => entry.kind === "token")).toBe(false);
@@ -333,8 +332,9 @@ test("spoofed popup completion hints cannot navigate without a real server sessi
   ).toBe(0);
   await screenshot(page, "spoofed-hint-refused");
 
-  // A subsequent real callback is still allowed to finish the original attempt.
-  await complete(popup, page, identity.destination);
+  // A fresh real sign-in works after the failed verification.
+  const retry = await heldPopup(page);
+  await complete(retry, page, identity.destination);
   await admitted(page.context(), identity);
 });
 

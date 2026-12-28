@@ -63,11 +63,11 @@ original tab revalidates the session through
 `/api/client-owner` before continuing to the requested app path. The signal is only a hint, not
 authority. If popups or the required browser storage and messaging are unavailable, sign-in continues
 in the original tab. A denied sign-in reports an error in the original tab. Closing the verification
-window reports a cancellation there and keeps the attempt reserved: reload the page to start over. An
-identity provider can isolate its window with COOP, which makes a live provider window look closed, so
-a cancellation notice can be wrong for such a provider; a real completion still wins and finishes the
-sign-in. Closing or reloading does not cancel an in-flight provider callback or undo an existing
-session. Before retrying, ensure the previous sign-in has finished or failed; overlapping callbacks can
+window reports a cancellation there and recovers the sign-in button for a fresh attempt. An
+identity provider can isolate its window with COOP, which makes a live provider window look closed,
+so a cancellation notice can be wrong for such a provider and a fresh attempt may be needed.
+Closing or reloading does not cancel an in-flight provider callback or undo an existing session.
+Before retrying, ensure the previous sign-in has finished or failed; overlapping callbacks can
 otherwise replace the active session.
 
 ## Environment variables

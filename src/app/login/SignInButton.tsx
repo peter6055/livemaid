@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import { Loader2, ShieldCheck, XCircle } from "lucide-react";
+import { Loader2, ShieldCheck } from "lucide-react";
 import { appUrl } from "@/lib/api/url";
 import { invalidateClientIdentity, parseClientOwner } from "@/lib/clientIdentity";
 import { sendPopupHint } from "@/app/auth-popup/complete/PopupComplete";
@@ -44,7 +44,7 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-function endAttempt() {
+function endAttempt(status: typeof signInStatus = "idle") {
   const attempt = active;
   active = null;
   if (attempt) {
@@ -56,7 +56,7 @@ function endAttempt() {
       // A provider can sever the window handle with COOP.
     }
   }
-  setSignInStatus("idle");
+  setSignInStatus(status);
 }
 
 function getPopupAttempt() {
@@ -94,7 +94,7 @@ async function verifyAttempt(attempt: NonNullable<typeof active>) {
     active = null;
     setSignInStatus("navigating");
   } catch {
-    if (active === attempt) setSignInStatus("verification-error");
+    if (active === attempt) endAttempt("verification-error");
   }
 }
 
@@ -111,9 +111,9 @@ async function cancelClosedAttempt(attempt: NonNullable<typeof active>) {
       return;
     }
   } catch {
-    /* Report the cancellation; a late completion hint can still finish the sign-in. */
+    /* The session cannot be confirmed; report the cancellation below. */
   }
-  if (active === attempt && signInStatus === "waiting") setSignInStatus("cancelled");
+  if (active === attempt && signInStatus === "waiting") endAttempt("cancelled");
 }
 
 function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
@@ -195,14 +195,10 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
           "attempt" in value &&
           value.attempt === id &&
           active === attempt &&
-          (signInStatus === "waiting" ||
-            signInStatus === "verifying" ||
-            signInStatus === "verification-error" ||
-            signInStatus === "cancelled")
+          (signInStatus === "waiting" || signInStatus === "verifying")
         ) {
           if ("outcome" in value && value.outcome === "failed") {
-            endAttempt();
-            setSignInStatus("error");
+            endAttempt("error");
           } else if (!("outcome" in value)) {
             void verifyAttempt(attempt);
           }
@@ -238,7 +234,7 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
         timer = window.setInterval(() => {
           if (active !== attempt || signInStatus !== "waiting") return;
           // `closed` is the only cross-origin signal. A provider that isolates its window with COOP
-          // makes it true while that window is still open; the completion hint still wins later.
+          // makes it true while that window is still open; the user can retry from a fresh attempt.
           if (!verificationWindow.closed) return;
           window.clearInterval(timer);
           void cancelClosedAttempt(attempt);
@@ -300,11 +296,10 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
         if (active !== attempt) return;
         // The window went away before it could reach the provider: that is a cancellation.
         if (popup && popup.closed) {
-          setSignInStatus("cancelled");
+          endAttempt("cancelled");
           return;
         }
-        endAttempt();
-        setSignInStatus("error");
+        endAttempt("error");
       }
     })();
   }
@@ -323,10 +318,15 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
   }
 
   return (
-    <div className="flex w-full flex-col gap-2">
+    <div className="flex w-full flex-col gap-4">
+      {status === "verification-error" ? (
+        <ErrorBanner>Could not verify sign-in. Try signing in again.</ErrorBanner>
+      ) : null}
+      {status === "error" ? <ErrorBanner>{SIGN_IN_FAILED}</ErrorBanner> : null}
+      {cancelled ? <ErrorBanner>{SIGN_IN_CANCELLED}</ErrorBanner> : null}
       <Button
         type="button"
-        disabled={loading || cancelled || status === "verification-error"}
+        disabled={loading}
         aria-busy={loading}
         aria-label={loading ? busyLabel : undefined}
         onClick={startSignIn}
@@ -334,38 +334,14 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
       >
         {loading ? (
           <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" />
-        ) : cancelled ? (
-          <XCircle aria-hidden="true" className="h-5 w-5" />
         ) : (
-          <ShieldCheck className="h-5 w-5" />
+          <ShieldCheck aria-hidden="true" className="h-5 w-5" />
         )}
-        {loading ? (
-          <span aria-hidden="true">{busyLabel}</span>
-        ) : cancelled ? (
-          "Sign-in cancelled"
-        ) : (
-          "Sign in with SSO"
-        )}
+        {loading ? <span aria-hidden="true">{busyLabel}</span> : "Sign in with SSO"}
       </Button>
       <span role="status" className="sr-only">
         {loading ? busyLabel : ""}
       </span>
-      {status === "verification-error" ? (
-        <>
-          <ErrorBanner>Could not verify sign-in. Try verification again.</ErrorBanner>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              if (active) void verifyAttempt(active);
-            }}
-          >
-            Retry verification
-          </Button>
-        </>
-      ) : null}
-      {status === "error" ? <ErrorBanner>{SIGN_IN_FAILED}</ErrorBanner> : null}
-      {cancelled ? <ErrorBanner>{SIGN_IN_CANCELLED}</ErrorBanner> : null}
     </div>
   );
 }
