@@ -23,12 +23,14 @@ import os from "node:os";
 import path from "node:path";
 import {
   fetchServiceDomain,
+  gql,
   listEnvironments,
   pickEnvironment,
   pickToken,
   prEnvironmentCandidates,
   requireEnv,
   resolvePrBaseUrl,
+  resolveServiceId,
 } from "./railway-deploy-pr.mjs";
 
 export const SNAPSHOT_VERSION = 2;
@@ -279,34 +281,24 @@ export async function resolveSnapshotTarget({
   return { environmentId: target.id, environmentName: target.name, baseUrl };
 }
 
-export function listDeployments({ projectId, environmentName, serviceName, env = process.env }) {
-  const result = spawnSync(
-    "railway",
-    [
-      "deployment",
-      "list",
-      "--project",
-      projectId,
-      "--environment",
-      environmentName,
-      "--service",
-      serviceName,
-      "--json",
-    ],
-    { env, encoding: "utf8" },
+/** Avoid CLI's rate-limited deployment endpoint; query the GraphQL API directly. */
+export async function listDeployments({ tokenInfo, projectId, environmentId, serviceId }) {
+  const data = await gql(
+    tokenInfo,
+    `query deployments($input: DeploymentListInput!) {
+      deployments(input: $input, first: 20) {
+        edges { node { id status createdAt } }
+      }
+    }`,
+    {
+      input: {
+        projectId,
+        environmentId,
+        serviceId,
+      },
+    },
   );
-  if (result.status !== 0 || !result.stdout) {
-    throw new Error(
-      `railway deployment list failed (${result.status ?? "error"}): ${outputOf(result)}`,
-    );
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(result.stdout);
-  } catch {
-    throw new Error("railway deployment list returned invalid JSON");
-  }
-  return Array.isArray(parsed) ? parsed : [];
+  return data.deployments.edges.map((edge) => edge.node);
 }
 
 function newestDeployment(deployments) {
@@ -420,11 +412,12 @@ export async function runSnapshot({
     return snapshot;
   }
 
-  const deployments = listDeploymentsFn({
+  const serviceId = await resolveServiceId(tokenInfo, projectId, serviceName);
+  const deployments = await listDeploymentsFn({
+    tokenInfo,
     projectId,
-    environmentName: target.environmentName,
-    serviceName,
-    env,
+    environmentId: target.environmentId,
+    serviceId,
   });
   const current = newestDeployment(deployments);
   if (!current || ["FAILED", "CRASHED", "REMOVED", "SKIPPED"].includes(current.status)) {
@@ -505,17 +498,19 @@ export async function runRestore({
     throw new Error("Cannot restore: snapshot file has an invalid capturedAt timestamp");
   }
   const timeoutMs = Number(env.SNAPSHOT_WAIT_TIMEOUT_MS ?? 600_000);
+  const serviceId = await resolveServiceId(tokenInfo, projectId, serviceName);
   const deployment = await waitForNewDeployment({
     after: capturedAtMs,
     listFn: () =>
       listDeploymentsFn({
+        tokenInfo,
         projectId,
-        environmentName: target.environmentName,
-        serviceName,
-        env,
+        environmentId: target.environmentId,
+        serviceId,
       }),
     delayFn,
     timeoutMs,
+    intervalMs: 10_000,
   });
   console.log(`New deployment ${deployment.id ?? "(unknown)"} is healthy; restoring snapshot`);
 
