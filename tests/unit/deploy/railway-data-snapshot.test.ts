@@ -146,9 +146,10 @@ describe("SSH command construction", () => {
     expect(command).toContain("__LIVEMAID_SNAPSHOT_END__");
   });
 
-  it("extracts the stream into /app", () => {
+  it("extracts the stream into /app and restores app-user ownership", () => {
     const command = restoreRemoteCommand();
-    expect(command).toContain("tar xzf - -C /app");
+    expect(command).toContain("tar xzf - -C /app --no-same-owner");
+    expect(command).toContain('chown -R "$OWN" /app/data');
   });
 });
 

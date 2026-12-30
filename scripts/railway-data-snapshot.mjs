@@ -187,7 +187,15 @@ export function snapshotRemoteCommand() {
 }
 
 export function restoreRemoteCommand() {
-  return "set -e; mkdir -p /app; tar xzf - -C /app";
+  // railway ssh may run as root; extraction must leave /app/data writable by the app user
+  // (nextjs), not the archived/SSH uid.
+  return [
+    "set -e",
+    "mkdir -p /app/data",
+    "OWN=$(stat -c '%u:%g' /app/data)",
+    "tar xzf - -C /app --no-same-owner",
+    'if [ "$(id -u)" = "0" ]; then chown -R "$OWN" /app/data; fi',
+  ].join("; ");
 }
 
 /** Extract the gzip archive from marker-delimited base64 output and ignore CLI noise. */
