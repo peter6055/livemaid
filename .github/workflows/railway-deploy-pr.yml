@@ -3,12 +3,12 @@ name: cd/railway-pr
 # TEMPORARY WORKAROUND (until diagrams/folders move to MongoDB):
 # Railway's Free plan allows one volume per project and MongoDB already uses it, so
 # LiveMaid's filesystem diagrams/folders are lost on every deploy. Until the MongoDB
-# diagram/folder storage migration lands (peter6055/livemaid-project#260), snapshot them
-# from the outgoing deployment via the public API, upload the snapshot as a GitHub
-# artifact, and restore them after the new deployment is healthy.
-# Limits: writes between snapshot and restore are lost; comments, version history,
-# sub-pages, original IDs/timestamps and soft-deleted records are not restored; workspace
-# auth and demo deployments cannot be snapshotted anonymously and are skipped.
+# diagram/folder storage migration lands (peter6055/livemaid-project#260), archive
+# /app/data from the outgoing deployment over `railway ssh` (no LiveMaid data API),
+# upload the archive as a GitHub artifact, and extract it after the new deployment is
+# healthy. This works in standalone, workspace and demo deployments.
+# Limits: writes between snapshot and restore are lost; /app/data/.livemaid (locks,
+# rate-limit counters, mutation journal and local secrets) is excluded.
 on:
   pull_request:
     branches:
@@ -40,6 +40,13 @@ jobs:
 
       - name: Install Railway CLI
         run: npm install -g @railway/cli
+
+      # TEMPORARY (peter6055/livemaid-project#260): register an ephemeral SSH key for the
+      # `railway ssh` snapshot/restore steps; removed in the final always() step.
+      - name: Setup ephemeral Railway SSH key
+        run: node scripts/railway-data-snapshot.mjs setup-ssh
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
 
       # TEMPORARY (peter6055/livemaid-project#260): preserve diagrams/folders across deploy.
       - name: Snapshot diagrams and folders before deploy
@@ -79,3 +86,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           SNAPSHOT_FILE: /tmp/livemaid-pr-${{ github.event.pull_request.number }}.json
           SNAPSHOT_WAIT_TIMEOUT_MS: 600000
+
+      - name: Remove ephemeral Railway SSH key
+        if: always()
+        run: node scripts/railway-data-snapshot.mjs cleanup-ssh
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}

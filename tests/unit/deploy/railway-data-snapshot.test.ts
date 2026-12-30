@@ -1,47 +1,73 @@
+import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 
 // main() in railway-data-snapshot.mjs is guarded by an import.meta.url check,
 // so importing it here is side-effect-free.
-type FetchMock = (url: string, init?: RequestInit) => Promise<Response>;
+type RunResult = {
+  status: number | null;
+  stdout?: string;
+  stderr?: string;
+  error?: Error;
+  signal?: NodeJS.Signals | null;
+};
+type RunFn = (args: string[], options?: Record<string, unknown>) => RunResult;
 
 const {
-  orderFoldersForRestore,
-  detectTargetAccess,
-  fetchAllPages,
+  parseSnapshotOutput,
+  buildSshArgs,
+  snapshotRemoteCommand,
+  restoreRemoteCommand,
+  captureSnapshot,
   restoreSnapshot,
-  requestWithRetry,
+  resolveSnapshotTarget,
   waitForNewDeployment,
 } = (await import("../../../scripts/railway-data-snapshot.mjs")) as {
-  orderFoldersForRestore: (
-    folders: Array<{
-      id: string;
-      name?: string;
-      parentId?: string | null;
-      deletedAt?: string | null;
-      starred?: boolean;
-    }>,
-  ) => Array<{ id: string }>;
-  detectTargetAccess: (
-    baseUrl: string,
-    options?: { fetchImpl?: FetchMock },
-  ) => Promise<{ kind: string; ownerHeader?: string; reason?: string }>;
-  fetchAllPages: (options: {
-    baseUrl: string;
-    path: string;
-    unwrap: (body: unknown) => unknown;
-    fetchImpl?: FetchMock;
-  }) => Promise<unknown[]>;
+  parseSnapshotOutput: (output: string) => Buffer;
+  buildSshArgs: (options: {
+    projectId: string;
+    environmentName: string;
+    serviceName: string;
+    keyPath: string;
+    remoteCommand: string;
+  }) => string[];
+  snapshotRemoteCommand: () => string;
+  restoreRemoteCommand: () => string;
+  captureSnapshot: (options: {
+    projectId: string;
+    environmentName: string;
+    serviceName: string;
+    keyPath: string;
+    env?: Record<string, string | undefined>;
+    runFn?: RunFn;
+  }) => Buffer;
   restoreSnapshot: (options: {
-    baseUrl: string;
-    ownerHeader: string;
-    snapshot: { folders: unknown[]; diagrams: unknown[] };
-    fetchImpl?: FetchMock;
-  }) => Promise<{ folders: number; diagrams: number }>;
-  requestWithRetry: (
-    url: string,
-    init?: RequestInit,
-    options?: { fetchImpl?: FetchMock; delayFn?: (ms: number) => Promise<void> },
-  ) => Promise<Response>;
+    projectId: string;
+    environmentName: string;
+    serviceName: string;
+    keyPath: string;
+    archive: Buffer;
+    env?: Record<string, string | undefined>;
+    runFn?: RunFn;
+  }) => { bytes: number };
+  resolveSnapshotTarget: (options: {
+    tokenInfo?: unknown;
+    projectId: string;
+    serviceName: string;
+    prNumber?: string | number;
+    environmentName?: string;
+    env?: Record<string, string | undefined>;
+    baseUrlOverride?: string;
+    listFn?: (
+      tokenInfo: unknown,
+      projectId: string,
+    ) => Promise<Array<{ id: string; name: string }>>;
+    domainFn?: (options: {
+      projectId: string;
+      environmentName: string;
+      serviceName: string;
+      env: unknown;
+    }) => string | undefined;
+  }) => Promise<{ environmentId: string; environmentName: string; baseUrl: string } | null>;
   waitForNewDeployment: (options: {
     after: number;
     listFn: () => Promise<Array<{ id: string; status: string; createdAt: string }>>;
@@ -52,246 +78,184 @@ const {
   }) => Promise<{ id: string; status: string; createdAt: string }>;
 };
 
-const baseUrl = "https://livemaid-livemaid-pr-158.up.railway.app";
+const archive = gzipSync(Buffer.from("diagram-json"));
+const archiveBase64 = archive.toString("base64");
 
-function jsonResponse(body: unknown, init?: ResponseInit): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-    ...init,
-  });
-}
-
-describe("orderFoldersForRestore", () => {
-  it("places parents before children and keeps unrelated folders", () => {
-    const order = orderFoldersForRestore([
-      { id: "child", parentId: "parent" },
-      { id: "parent", parentId: null },
-      { id: "other", parentId: null },
-    ]);
-    expect(order.map((folder) => folder.id).sort()).toEqual(["child", "other", "parent"]);
-    expect(order.findIndex((folder) => folder.id === "parent")).toBeLessThan(
-      order.findIndex((folder) => folder.id === "child"),
-    );
+describe("parseSnapshotOutput", () => {
+  it("extracts the gzip archive between markers and ignores CLI noise", () => {
+    const wrapped = [
+      "Connecting...",
+      "__LIVEMAID_SNAPSHOT_BEGIN__",
+      ...archiveBase64.match(/.{1,76}/g)!,
+      "__LIVEMAID_SNAPSHOT_END__",
+      "Disconnected",
+    ].join("\n");
+    expect(parseSnapshotOutput(wrapped)).toEqual(archive);
   });
 
-  it("tolerates dangling parents and folder cycles", () => {
-    const order = orderFoldersForRestore([
-      { id: "orphan", parentId: "missing" },
-      { id: "a", parentId: "b" },
-      { id: "b", parentId: "a" },
-    ]);
-    expect(order.map((folder) => folder.id).sort()).toEqual(["a", "b", "orphan"]);
+  it("rejects output without markers", () => {
+    expect(() => parseSnapshotOutput("CLI banner only")).toThrow(/markers/);
   });
 
-  it("skips deleted folders", () => {
-    const order = orderFoldersForRestore([
-      { id: "live", parentId: null },
-      { id: "gone", parentId: null, deletedAt: "2026-01-01T00:00:00.000Z" },
-    ]);
-    expect(order.map((folder) => folder.id)).toEqual(["live"]);
+  it("rejects an empty payload", () => {
+    expect(() =>
+      parseSnapshotOutput("__LIVEMAID_SNAPSHOT_BEGIN__\n__LIVEMAID_SNAPSHOT_END__"),
+    ).toThrow(/empty archive/);
+  });
+
+  it("rejects payloads that are not gzip", () => {
+    const notGzip = Buffer.from("plain text").toString("base64");
+    expect(() =>
+      parseSnapshotOutput(`__LIVEMAID_SNAPSHOT_BEGIN__\n${notGzip}\n__LIVEMAID_SNAPSHOT_END__`),
+    ).toThrow(/gzip/);
   });
 });
 
-describe("fetchAllPages", () => {
-  it("follows offset and after cursor headers", async () => {
-    const urls: string[] = [];
-    const fetchImpl: FetchMock = async (url) => {
-      urls.push(url);
-      if (urls.length === 1) {
-        return jsonResponse(
-          { items: [{ id: "d1" }] },
-          { headers: { "x-livemaid-next-offset": "1" } },
-        );
-      }
-      return jsonResponse({ items: [{ id: "d2" }] });
-    };
-    const items = await fetchAllPages({
-      baseUrl,
-      path: "/api/diagrams",
-      unwrap: (body) => (body as { items?: unknown[] }).items,
-      fetchImpl,
-    });
-    expect(items).toEqual([{ id: "d1" }, { id: "d2" }]);
-    expect(urls[0]).toContain("limit=100&offset=0");
-    expect(urls[1]).toContain("limit=100&offset=1");
-  });
-
-  it("uses the after cursor with offset=0", async () => {
-    const urls: string[] = [];
-    const fetchImpl: FetchMock = async (url) => {
-      urls.push(url);
-      if (urls.length === 1) {
-        return jsonResponse([{ id: "f1" }], { headers: { "x-livemaid-next-after": "f1" } });
-      }
-      return jsonResponse([{ id: "f2" }]);
-    };
-    const items = await fetchAllPages({
-      baseUrl,
-      path: "/api/folders",
-      unwrap: (body) => body,
-      fetchImpl,
-    });
-    expect(items).toEqual([{ id: "f1" }, { id: "f2" }]);
-    expect(urls[1]).toContain("offset=0");
-    expect(urls[1]).toContain("after=f1");
-  });
-});
-
-describe("detectTargetAccess", () => {
-  it("returns the standalone owner header", async () => {
-    const result = await detectTargetAccess(baseUrl, {
-      fetchImpl: async () =>
-        jsonResponse({
-          owner: { deploymentId: "abc", userId: "local", workspaceId: null },
-        }),
-    });
-    expect(result).toEqual({
-      kind: "standalone",
-      ownerHeader: JSON.stringify(["abc", "local", null]),
-    });
-  });
-
-  it("classifies workspace auth responses as auth-protected", async () => {
-    const result = await detectTargetAccess(baseUrl, {
-      fetchImpl: async () => new Response("Unauthorized", { status: 401 }),
-    });
-    expect(result.kind).toBe("workspace_auth");
-  });
-
-  it("classifies demo responses with no owner", async () => {
-    const result = await detectTargetAccess(baseUrl, {
-      fetchImpl: async () => jsonResponse({ owner: null }),
-    });
-    expect(result.kind).toBe("demo");
-  });
-
-  it("classifies network failures as unreachable", async () => {
-    const result = await detectTargetAccess(baseUrl, {
-      fetchImpl: async () => {
-        throw new Error("connection refused");
-      },
-    });
-    expect(result.kind).toBe("unreachable");
-  });
-});
-
-describe("restoreSnapshot", () => {
-  it("remaps folders, preserves hierarchy and reapplies stars", async () => {
-    const requests: Array<{ url: string; method: string; body: unknown; headers: Headers }> = [];
-    let folderCount = 0;
-    let diagramCount = 0;
-    const fetchImpl: FetchMock = async (url, init = {}) => {
-      const method = init.method ?? "GET";
-      const body = init.body ? JSON.parse(String(init.body)) : undefined;
-      requests.push({ url, method, body, headers: new Headers(init.headers) });
-      if (method === "POST" && url.endsWith("/api/folders")) {
-        folderCount += 1;
-        return jsonResponse({ id: `new-folder-${folderCount}` }, { status: 201 });
-      }
-      if (method === "POST" && url.endsWith("/api/diagrams")) {
-        diagramCount += 1;
-        return jsonResponse({ id: `new-diagram-${diagramCount}` }, { status: 201 });
-      }
-      if (method === "PUT") return jsonResponse({});
-      throw new Error(`Unexpected request ${method} ${url}`);
-    };
-
-    const stats = await restoreSnapshot({
-      baseUrl,
-      ownerHeader: JSON.stringify(["abc", "local", null]),
-      snapshot: {
-        folders: [
-          { id: "old-child", name: "Child", parentId: "old-parent", starred: false },
-          { id: "old-parent", name: "Parent", parentId: null, starred: true },
-        ],
-        diagrams: [
-          {
-            id: "old-diagram",
-            name: "Diagram",
-            type: "flowchart",
-            code: "graph TD; A-->B;",
-            folderId: "old-child",
-            starred: true,
-          },
-        ],
-      },
-      fetchImpl,
-    });
-
-    expect(stats).toEqual({ folders: 2, diagrams: 1 });
-    const posts = requests.filter((request) => request.method === "POST");
-    expect(posts.map((request) => request.body)).toEqual([
-      { name: "Parent", parentId: null },
-      { name: "Child", parentId: "new-folder-1" },
-      {
-        name: "Diagram",
-        type: "flowchart",
-        code: "graph TD; A-->B;",
-        folderId: "new-folder-2",
-      },
-    ]);
+describe("SSH command construction", () => {
+  it("passes project, environment, service, key and remote command to railway ssh", () => {
     expect(
-      requests.every((request) => request.headers.get("origin") === new URL(baseUrl).origin),
-    ).toBe(true);
-    expect(
-      requests.every(
-        (request) =>
-          request.headers.get("x-livemaid-owner") === JSON.stringify(["abc", "local", null]),
-      ),
-    ).toBe(true);
-    const stars = requests.filter((request) => request.method === "PUT");
-    expect(stars.map((request) => request.url)).toEqual([
-      `${baseUrl}/api/folders/new-folder-1`,
-      `${baseUrl}/api/diagrams/new-diagram-1`,
+      buildSshArgs({
+        projectId: "project-1",
+        environmentName: "livemaid-pr-158",
+        serviceName: "livemaid",
+        keyPath: "/home/runner/.ssh/id_ed25519",
+        remoteCommand: "echo hi",
+      }),
+    ).toEqual([
+      "ssh",
+      "-p",
+      "project-1",
+      "-e",
+      "livemaid-pr-158",
+      "-s",
+      "livemaid",
+      "-i",
+      "/home/runner/.ssh/id_ed25519",
+      "--",
+      "echo hi",
     ]);
   });
 
-  it("skips soft-deleted diagrams", async () => {
-    const fetchImpl: FetchMock = async (url, init = {}) => {
-      if (init.method === "GET") return jsonResponse({});
-      throw new Error(`Unexpected request ${url}`);
-    };
-    const stats = await restoreSnapshot({
-      baseUrl,
-      ownerHeader: "[]",
-      snapshot: {
-        folders: [],
-        diagrams: [{ id: "gone", name: "Gone", type: "flowchart", code: "x", deletedAt: "now" }],
-      },
-      fetchImpl,
-    });
-    expect(stats).toEqual({ folders: 0, diagrams: 0 });
+  it("archives /app/data excluding .livemaid metadata", () => {
+    const command = snapshotRemoteCommand();
+    expect(command).toContain("cp -R /app/data");
+    expect(command).toContain('rm -rf "$D/data/.livemaid"');
+    expect(command).toContain("tar czf");
+    expect(command).toContain("__LIVEMAID_SNAPSHOT_BEGIN__");
+    expect(command).toContain("base64");
+    expect(command).toContain("__LIVEMAID_SNAPSHOT_END__");
+  });
+
+  it("extracts the stream into /app", () => {
+    const command = restoreRemoteCommand();
+    expect(command).toContain("tar xzf - -C /app");
   });
 });
 
-describe("requestWithRetry", () => {
-  it("retries 429 responses using Retry-After", async () => {
-    const delays: number[] = [];
-    let calls = 0;
-    const fetchImpl: FetchMock = async () => {
-      calls += 1;
-      if (calls === 1) {
-        return new Response("Too many requests", {
-          status: 429,
-          headers: { "retry-after": "0" },
-        });
-      }
-      return jsonResponse({ ok: true });
+describe("captureSnapshot and restoreSnapshot", () => {
+  const baseOptions = {
+    projectId: "project-1",
+    environmentName: "livemaid-pr-158",
+    serviceName: "livemaid",
+    keyPath: "/tmp/key",
+  };
+
+  it("captures and decodes the archive", () => {
+    const calls: Array<{ args: string[]; options?: Record<string, unknown> }> = [];
+    const runFn: RunFn = (args, options) => {
+      calls.push({ args, options });
+      return {
+        status: 0,
+        stdout: `noise\n__LIVEMAID_SNAPSHOT_BEGIN__\n${archiveBase64}\n__LIVEMAID_SNAPSHOT_END__\n`,
+      };
     };
-    const response = await requestWithRetry(
-      `${baseUrl}/api/diagrams`,
-      {},
-      {
-        fetchImpl,
-        delayFn: async (ms) => {
-          delays.push(ms);
-        },
+    const result = captureSnapshot({ ...baseOptions, runFn });
+    expect(result).toEqual(archive);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toContain("--");
+    expect(calls[0].args.at(-1)).toContain("tar czf");
+  });
+
+  it("throws on SSH failure", () => {
+    const runFn: RunFn = () => ({ status: 255, stderr: "Permission denied" });
+    expect(() => captureSnapshot({ ...baseOptions, runFn })).toThrow(/Permission denied/);
+  });
+
+  it("pipes the archive to remote tar during restore", () => {
+    const calls: Array<{ args: string[]; options?: Record<string, unknown> }> = [];
+    const runFn: RunFn = (args, options) => {
+      calls.push({ args, options });
+      return { status: 0, stdout: "" };
+    };
+    const result = restoreSnapshot({ ...baseOptions, archive, runFn });
+    expect(result).toEqual({ bytes: archive.length });
+    expect(calls[0].options?.input).toBe(archive);
+    expect(calls[0].args.at(-1)).toContain("tar xzf - -C /app");
+  });
+
+  it("throws when restore fails", () => {
+    const runFn: RunFn = () => ({ status: 1, stderr: "tar: invalid archive" });
+    expect(() => restoreSnapshot({ ...baseOptions, archive, runFn })).toThrow(/invalid archive/);
+  });
+});
+
+describe("resolveSnapshotTarget", () => {
+  it("matches a configured environment name", async () => {
+    const target = await resolveSnapshotTarget({
+      projectId: "project-1",
+      serviceName: "livemaid",
+      environmentName: "sandbox",
+      listFn: async () => [{ id: "env-sandbox", name: "sandbox" }],
+      domainFn: () => undefined,
+    });
+    expect(target).toEqual({
+      environmentId: "env-sandbox",
+      environmentName: "sandbox",
+      baseUrl: "https://livemaid-sandbox.up.railway.app",
+    });
+  });
+
+  it("prefers livemaid-pr-<n> for a PR number", async () => {
+    const target = await resolveSnapshotTarget({
+      projectId: "project-1",
+      serviceName: "livemaid",
+      prNumber: "158",
+      listFn: async () => [
+        { id: "env-1", name: "pr-158" },
+        { id: "env-2", name: "livemaid-pr-158" },
+      ],
+      domainFn: () => "preview.example.com",
+    });
+    expect(target).toEqual({
+      environmentId: "env-2",
+      environmentName: "livemaid-pr-158",
+      baseUrl: "https://preview.example.com",
+    });
+  });
+
+  it("returns null when the environment does not exist yet", async () => {
+    const target = await resolveSnapshotTarget({
+      projectId: "project-1",
+      serviceName: "livemaid",
+      prNumber: "999",
+      listFn: async () => [],
+      domainFn: () => undefined,
+    });
+    expect(target).toBeNull();
+  });
+
+  it("honours an explicit base URL override", async () => {
+    const target = await resolveSnapshotTarget({
+      projectId: "project-1",
+      serviceName: "livemaid",
+      environmentName: "sandbox",
+      baseUrlOverride: "http://localhost:3434/",
+      listFn: async () => [{ id: "env-sandbox", name: "sandbox" }],
+      domainFn: () => {
+        throw new Error("domain lookup must not run");
       },
-    );
-    expect(response.status).toBe(200);
-    expect(calls).toBe(2);
-    expect(delays).toEqual([0]);
+    });
+    expect(target?.baseUrl).toBe("http://localhost:3434");
   });
 });
 
