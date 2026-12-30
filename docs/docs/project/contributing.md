@@ -151,6 +151,12 @@ The repository needs the `RAILWAY_API_TOKEN` secret and the `RAILWAY_PROJECT_ID`
 
 :::
 
+:::warning Temporary diagram/folder persistence
+
+Diagrams and folders are stored on disk, not in MongoDB. Because Railway's Free plan allows one volume per project and the MongoDB service already uses it, Railway deployments replace the container filesystem and lose diagrams/folders on every deploy. Until diagram/folder storage moves to MongoDB (tracked in [`peter6055/livemaid-project#260`](https://github.com/peter6055/livemaid-project/issues/260)), `cd/railway-pr` and `cd/railway-sandbox` snapshot diagrams/folders from the outgoing deployment via the public API before deploying, upload the snapshot as a GitHub artifact (30 days), and restore it after the new deployment is healthy. Writes between snapshot and restore are lost; comments, version history, sub-pages, original IDs/timestamps and soft-deleted records are not restored; workspace-auth and demo deployments are skipped because the public API cannot be read anonymously or is read-only. Remove this workaround once #260 lands.
+
+:::
+
 ### 4) Merge
 
 Merge the PR into `main` using squash and merge.
