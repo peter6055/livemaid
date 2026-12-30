@@ -40,10 +40,11 @@ Behavior:
   without `authorName` (standalone comments and pre-existing workspace comments) render as
   "Standalone User".
 - URLs are workspace-scoped: `/workspace/{id}`, `/workspace/{id}/editor/{id}`, etc.
-- Roles: **admin** (invite/remove/change roles) vs. **member** (create/edit/delete diagrams, view workspace settings read-only).
-- Every workspace member can open `/workspace/{id}/settings`: General renders read-only for everyone; Members is read-only for non-admins. A signed-in user who is not a member of that workspace is redirected to `/restricted`. Mutations (invite, role change, remove) stay admin-only in the API — the view being open does not widen write access. Account activation is a global setting, not a workspace-admin capability; members show an Active/Inactive status but no control.
-- Admins change a member's role from a select in each Members row (`PATCH {role}`, audited as `membership.role_change`). The row of the signed-in admin and the last remaining admin never show the control; the API enforces the same last-admin rule. There is no workspace switcher or "create workspace" UI — one workspace per session.
-- `PATCH`/`DELETE /api/workspace/{id}/members/{memberId}` checks the URL-workspace authority before anything else: 401 without a session, 403 with `x-livemaid-workspace-denied: 1` without current admin authority (also for a malformed workspace id), and only then 400 for a malformed target id. The PATCH body accepts exactly one own key `role` with `"admin"` or `"member"`; `active` alone is 403 (global account state is not a workspace-admin capability) and `role` plus `active` is 400, both before any target lookup or write. A nonexistent or foreign target of a supported command returns the same `404 {"error":"Membership not found"}` with no success audit, and a request for the target's current role returns an empty 204 without writing `updatedAt` or an audit row.
+- Roles: **owner** (the first workspace admin; permanent, cannot be removed or demoted), **admin** (invite/remove/change roles) vs. **member** (create/edit/delete diagrams, view workspace settings read-only). Owner and admin share the same workspace privileges; only the owner is protected. Admins created through invites/dashboard are unprotected and can be removed or downgraded to member.
+- Every workspace member can open `/workspace/{id}/settings`: General renders read-only for everyone; Members is read-only for non-admins. A signed-in user who is not a member of that workspace is redirected to `/restricted`. Mutations (invite, role change, remove) stay admin/owner-only in the API — the view being open does not widen write access. Account activation is a global setting, not a workspace-admin capability; members show an Active/Inactive status but no control.
+- Admins and the owner change a member's role from a select in each Members row (`PATCH {role}`, audited as `membership.role_change`). The owner row is labeled Owner and carries the Protected badge with no role or removal controls; other admin rows have no Protected badge and can be demoted or removed. The row of the signed-in user and the last remaining admin in legacy/admin-only workspaces never show the role control; the API enforces the same owner and last-admin rules.
+- `PATCH`/`DELETE /api/workspace/{id}/members/{memberId}` checks the URL-workspace authority before anything else: 401 without a session, 403 with `x-livemaid-workspace-denied: 1` without current admin/owner authority (also for a malformed workspace id), and only then 400 for a malformed target id. The PATCH body accepts exactly one own key `role` with `"admin"` or `"member"` (`owner` is never assignable); `active` alone is 403 (global account state is not a workspace-admin capability) and `role` plus `active` is 400, both before any target lookup or write. A nonexistent or foreign target of a supported command returns the same `404 {"error":"Membership not found"}` with no success audit, and a request for the target's current role returns an empty 204 without writing `updatedAt` or an audit row. Any demotion or removal targeting the owner is refused with 403 and leaves the membership unchanged.
+- Workspaces created before the owner role existed derive ownership from the workspace creator (`workspaces.createdBy`) when that creator still holds an active admin membership, so the first admin remains protected and is listed as Owner without a data migration.
 
 Every membership grant/revocation (invite, role change, remove/cancel) is one serialized service operation (`mutateMembership`/`inviteMember` in `src/lib/auth/invites.ts`) under the durable `workspace:<24-hex>` security lock. The service re-reads the enabled actor, the workspace, the scoped target and the surviving usable admins _after_ acquiring the lock, so two concurrent last-admin changes cannot both pass the guard. Admission denials and identical-role no-ops leave the membership and its `updatedAt` unchanged and write no success audit; a real change is one conditional write followed by exactly one audit row. An uncertain lock/write outcome keeps exclusion until operator recovery — see [`security-lock-recovery.md`](./security-lock-recovery.md).
 
@@ -54,7 +55,7 @@ Disabling workspace mode is an env change (`WORKSPACES_ENABLED=false` or clearin
 1. Copy `.env.example` to `.env` (or set the same vars in Compose / the host platform).
 2. Set `MONGODB_URI`, `WORKSPACES_ENABLED=true`, and the three `AUTH_OIDC_*` variables.
 3. Restart LiveMaid so Auth.js picks up the OIDC provider config.
-4. Sign in via `/login`. Only the first account (when no workspace exists yet) gets a default workspace and an admin membership. Every later account must be invited first; an uninvited sign-in is denied with `AccessDenied` on the login page.
+4. Sign in via `/login`. Only the first account (when no workspace exists yet) gets a default workspace and an owner membership. Every later account must be invited first; an uninvited sign-in is denied with `AccessDenied` on the login page.
 
 Sign-in opens the identity provider in a separate window without an opener. That window first shows
 the public `/auth-popup/preparing` placeholder (no data, no session) until the provider URL is ready,
@@ -154,7 +155,7 @@ MongoDB collections:
 - `accounts` — exact OIDC subject links `{provider, type, providerAccountId, userId}` written by the admission resolver (unique `account_subject_unique` index); the adapter only reads them.
 - `authConfiguration` — `{_id: "oidc-issuer", issuer}`; the first clean admission writes it and later logins must match it.
 - `workspaces` — `{ name, createdBy, createdAt, updatedAt }`
-- `memberships` — `{ userId, workspaceId, role, invitedEmail, status, createdAt, updatedAt }`
+- `memberships` — `{ userId, workspaceId, role, invitedEmail, status, createdAt, updatedAt }`; `role` is `owner`, `admin`, or `member` (workspaces created before the owner role derive ownership from `workspaces.createdBy` while that user remains an active admin)
 - `auditLogs` — `{ actorId, workspaceId, action, targetId, metadata, ipHash, createdAt }`
 - `userPreferences` — per-user preferences keyed by owner id (`local` in standalone mode); see [`preferences.md`](./preferences.md).
 
@@ -168,7 +169,7 @@ Every diagram and folder carries the user id that created it (`createdBy`, stamp
 
 - **Standalone mode:** the single local user can list, read, and write every diagram and folder, regardless of `createdBy` or `workspaceId`.
 - **Every role, workspace mode:** only records where `workspaceId === session workspace` **and** `createdBy === session.user.id`. Another member's diagrams stay private even inside the same workspace.
-- **Admin, additionally:** genuinely creator-less records (`createdBy` absent or `null`) **in that same workspace** — data that already carries the workspace but predates accounts. A creator-less record with no `workspaceId` is never adopted; cross-workspace legacy stays unreachable.
+- **Admin/owner, additionally:** genuinely creator-less records (`createdBy` absent or `null`) **in that same workspace** — data that already carries the workspace but predates accounts. A creator-less record with no `workspaceId` is never adopted; cross-workspace legacy stays unreachable.
 - **Malformed ownership never widens access:** `""`, whitespace, a number or any other non-null `createdBy` is not "creator-less"; missing/malformed `workspaceId` is never access. Parsing and saving preserve invalid non-null creators (non-strings become the `""` invalid marker) instead of dropping them to missing, so normalization can never manufacture creator-less legacy data.
 - **Writes:** create pins `workspaceId` and `createdBy` from the server scope; updates preserve the stored `workspaceId`/`createdBy`; edits and mode changes never transfer ownership.
 - **Login:** creates or resolves the user/workspace membership only. It does not scan or mutate diagram/folder files.
@@ -299,7 +300,7 @@ admission behavior.
 
 - The JWT carries one `workspaceId` and one `role`; there is no workspace switcher.
 - Invite-only: a second account can never bootstrap its own workspace. Upgrading from a build that auto-provisioned one workspace per account leaves those workspaces and admin memberships in place; delete them to apply invite-only to the existing accounts.
-- Every admin can access genuinely creator-less data **inside their own workspace**; workspace-less legacy and other workspaces stay unreachable, and login/mode changes never transfer ownership.
+- Every admin and the owner can access genuinely creator-less data **inside their own workspace**; workspace-less legacy and other workspaces stay unreachable, and login/mode changes never transfer ownership.
 - `removeMember` hard-deletes the membership doc because `DbMembership.status` is typed as `"active" | "pending"`. Audit logs retain the history.
 - Last-admin checks are not atomic across concurrent membership/account mutations. Overlapping changes targeting different admins can still remove the final admins; standalone-compatible coordination remains unresolved.
 

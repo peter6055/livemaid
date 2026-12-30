@@ -1,12 +1,12 @@
 import { ObjectId } from "mongodb";
-import type { DbMembership, DbUser } from "@/lib/db/collections";
+import type { DbMembership, DbUser, DbWorkspace, MembershipRole } from "@/lib/db/collections";
 import {
   getMembershipsCollection,
   getUsersCollection,
   getWorkspacesCollection,
 } from "@/lib/db/collections";
 import crypto from "node:crypto";
-import { AuthorizationError, getMembership } from "./permissions";
+import { AuthorizationError, getMembership, isAdminRole } from "./permissions";
 import { hashIp } from "./audit";
 import { getTrustedClientIp } from "@/lib/security/trustedClientIp";
 import { withSecurityLock } from "./securityLock";
@@ -30,26 +30,46 @@ const HEX24 = /^[0-9a-fA-F]{24}$/;
 export class InviteConflictError extends Error {
   constructor(
     message: string,
-    public status: 400 | 404 | 409 | 503 = 409,
+    public status: 400 | 403 | 404 | 409 | 503 = 409,
   ) {
     super(message);
     this.name = "InviteConflictError";
   }
 }
 
-export type MembershipRole = "admin" | "member";
+export type { MembershipRole };
 
-export type MembershipCommand = { kind: "role"; role: MembershipRole } | { kind: "remove" };
+export type AssignableRole = "admin" | "member";
+
+export type MembershipCommand = { kind: "role"; role: AssignableRole } | { kind: "remove" };
 
 export type WorkspaceMemberView = {
   _id: string;
   userId: string | null;
   invitedEmail: string | null;
-  role: "admin" | "member";
+  role: MembershipRole;
   status: "active" | "pending";
   email: string;
   active: boolean;
 };
+
+/**
+ * The workspace owner is the stored `owner` role, or (for workspaces created before the role
+ * existed) the creator's active admin membership. Pending/removed rows never own the workspace.
+ */
+function isOwnerMembership(
+  row: Pick<DbMembership, "role" | "userId" | "status">,
+  workspace: Pick<DbWorkspace, "createdBy"> | null,
+): boolean {
+  if (row.status === "pending") return false;
+  if (row.role === "owner") return true;
+  return (
+    row.role === "admin" &&
+    row.userId !== null &&
+    workspace !== null &&
+    row.userId.equals(workspace.createdBy)
+  );
+}
 
 /** Canonical lowercase 24-hex id, or null. Prevents case-alias split locks. */
 function canonicalId(value: unknown): string | null {
@@ -65,21 +85,23 @@ function nextRevision(membership: DbMembership): number {
  * Re-read under the workspace lock: the actor must still be an enabled user with an active
  * admin membership in an existing workspace. A stale outer session check is not authority.
  */
-async function requireEnabledAdmin(actorId: string, workspaceId: string): Promise<void> {
+async function requireEnabledAdmin(actorId: string, workspaceId: string): Promise<DbWorkspace> {
   const users = await getUsersCollection();
   const actor = await users.findOne({ _id: new ObjectId(actorId) });
   if (!actor || actor.active === false) {
     throw new AuthorizationError("Admin access required");
   }
   const workspaces = await getWorkspacesCollection();
-  if (!(await workspaces.findOne({ _id: new ObjectId(workspaceId) }))) {
+  const workspace = await workspaces.findOne({ _id: new ObjectId(workspaceId) });
+  if (!workspace) {
     throw new AuthorizationError("Admin access required");
   }
   // Effective authority only: a staged promotion is still its previous role until complete.
   const membership = await getMembership(actorId, workspaceId);
-  if (membership?.role !== "admin") {
+  if (!isAdminRole(membership?.role)) {
     throw new AuthorizationError("Admin access required");
   }
+  return workspace;
 }
 
 /** Active admins joined to existing, enabled users. Pending/disabled/orphan rows never count. */
@@ -90,7 +112,11 @@ async function countUsableAdmins(
   const memberships = await getMembershipsCollection();
   const users = await getUsersCollection();
   const admins = await memberships
-    .find({ workspaceId: new ObjectId(workspaceId), role: "admin", status: "active" })
+    .find({
+      workspaceId: new ObjectId(workspaceId),
+      role: { $in: ["owner", "admin"] },
+      status: "active",
+    })
     .toArray();
 
   let count = 0;
@@ -100,7 +126,7 @@ async function countUsableAdmins(
     const authority = await effectiveMembershipAuthority(membership);
     // A promoted admin does not count until its granting operation is complete, and a
     // missing grant receipt fails closed instead of crediting last-admin survival.
-    if (!authority || authority.status !== "active" || authority.role !== "admin") continue;
+    if (!authority || authority.status !== "active" || !isAdminRole(authority.role)) continue;
     const user = await users.findOne({ _id: membership.userId });
     if (user && user.active !== false) count += 1;
   }
@@ -117,7 +143,7 @@ function assertUsableAdminSurvives(
   action: "demote" | "remove",
   survivors: number,
 ): void {
-  if (target.status !== "active" || target.role !== "admin" || !target.userId) return;
+  if (target.status !== "active" || !isAdminRole(target.role) || !target.userId) return;
   if (survivors > 0) return;
   throw new InviteConflictError(`Cannot ${action} the last admin of this workspace`, 400);
 }
@@ -242,7 +268,7 @@ export async function mutateMembership(args: {
   }
 
   return withSecurityLock(`workspace:${workspaceId}`, async (lock) => {
-    await requireEnabledAdmin(actorId, workspaceId);
+    const workspace = await requireEnabledAdmin(actorId, workspaceId);
 
     const membershipId = canonicalId(args.membershipId);
     if (!membershipId) throw new InviteConflictError("Invalid membership id", 400);
@@ -264,6 +290,15 @@ export async function mutateMembership(args: {
       } catch (error) {
         throw retainedOutcome(error);
       }
+    }
+
+    if (isOwnerMembership(target, workspace)) {
+      throw new InviteConflictError(
+        command.kind === "remove"
+          ? "The workspace owner cannot be removed"
+          : "The workspace owner's role cannot be changed",
+        403,
+      );
     }
 
     if (command.kind === "role") {
@@ -354,7 +389,7 @@ export async function inviteMember(args: {
   actorId: string;
   workspaceId: string;
   invitedEmail: string;
-  role: MembershipRole;
+  role: AssignableRole;
   request: Request;
 }): Promise<DbMembership> {
   const actorId = canonicalId(args.actorId);
@@ -441,20 +476,27 @@ export async function inviteMember(args: {
 
 async function toMemberView(
   row: DbMembership & { user?: DbUser[] },
+  workspace: Pick<DbWorkspace, "createdBy"> | null,
 ): Promise<WorkspaceMemberView | null> {
   const user = row.user?.[0] ?? null;
   // A staged grant exposes only its previous role until the grant operation completes.
-  let role: "admin" | "member" = row.role;
+  let role: MembershipRole = row.role;
   if (row._grant && row.status === "active") {
     const authority = await effectiveMembershipAuthority(row);
     if (!authority || authority.status !== "active") return null;
     role = authority.role;
   }
+  const viewRole: MembershipRole = isOwnerMembership(
+    { role, userId: row.userId, status: row.status },
+    workspace,
+  )
+    ? "owner"
+    : role;
   return {
     _id: row._id.toString(),
     userId: row.userId?.toString() ?? null,
     invitedEmail: row.invitedEmail,
-    role,
+    role: viewRole,
     status: row.status === "pending" ? "pending" : "active",
     email: user?.email ?? row.invitedEmail ?? "",
     active: user ? user.active !== false : true,
@@ -463,20 +505,24 @@ async function toMemberView(
 
 export async function getWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberView[]> {
   const memberships = await getMembershipsCollection();
-  const rows = await memberships
-    .aggregate<DbMembership & { user?: DbUser[] }>([
-      {
-        $match: {
-          workspaceId: new ObjectId(workspaceId),
-          status: { $in: ["active", "pending"] },
+  const workspaces = await getWorkspacesCollection();
+  const [workspace, rows] = await Promise.all([
+    workspaces.findOne({ _id: new ObjectId(workspaceId) }, { projection: { createdBy: 1 } }),
+    memberships
+      .aggregate<DbMembership & { user?: DbUser[] }>([
+        {
+          $match: {
+            workspaceId: new ObjectId(workspaceId),
+            status: { $in: ["active", "pending"] },
+          },
         },
-      },
-      // One round trip for the whole list instead of a users.findOne per member.
-      { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "user" } },
-    ])
-    .toArray();
+        // One round trip for the whole list instead of a users.findOne per member.
+        { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "user" } },
+      ])
+      .toArray(),
+  ]);
 
-  const views = await Promise.all(rows.map(toMemberView));
+  const views = await Promise.all(rows.map((row) => toMemberView(row, workspace)));
   return views.filter((view): view is WorkspaceMemberView => view !== null);
 }
 
@@ -491,6 +537,11 @@ export async function getWorkspaceMembersPage(
   after?: string,
 ): Promise<{ members: WorkspaceMemberView[]; total: number; anchorMissing: boolean }> {
   const memberships = await getMembershipsCollection();
+  const workspaces = await getWorkspacesCollection();
+  const workspace = await workspaces.findOne(
+    { _id: new ObjectId(workspaceId) },
+    { projection: { createdBy: 1 } },
+  );
   const match = {
     workspaceId: new ObjectId(workspaceId),
     status: { $in: ["active", "pending"] as const },
@@ -530,7 +581,7 @@ export async function getWorkspaceMembersPage(
     .toArray();
 
   const total = page?.metadata[0]?.total ?? 0;
-  const views = await Promise.all((page?.rows ?? []).map(toMemberView));
+  const views = await Promise.all((page?.rows ?? []).map((row) => toMemberView(row, workspace)));
   return {
     members: views.filter((view): view is WorkspaceMemberView => view !== null),
     total,

@@ -4,7 +4,7 @@
 // (a promotion is applied, then audited). Until the operation's durable `complete` receipt
 // exists, readers must see the previous authority only. A referenced but missing/invalid
 // receipt is an availability failure, never a grant. Removal tombstones never confer access.
-import type { DbMembership } from "@/lib/db/collections";
+import type { DbMembership, MembershipRole } from "@/lib/db/collections";
 import { getMutationJournalCollection } from "@/lib/db/collections";
 
 export class MutationAuthorityUnavailableError extends Error {
@@ -19,7 +19,7 @@ export class MutationAuthorityUnavailableError extends Error {
 }
 
 export type EffectiveMembershipAuthority = {
-  role: "admin" | "member";
+  role: MembershipRole;
   status: "active" | "pending";
 };
 
@@ -49,7 +49,8 @@ export async function effectiveMembershipAuthority(
     typeof grant !== "object" ||
     typeof grant.operationId !== "string" ||
     grant.operationId.length === 0 ||
-    (grant.previousRole !== "admin" &&
+    (grant.previousRole !== "owner" &&
+      grant.previousRole !== "admin" &&
       grant.previousRole !== "member" &&
       grant.previousRole !== null) ||
     (grant.previousStatus !== "active" &&
@@ -75,7 +76,9 @@ export async function effectiveMembershipAuthority(
 
   if (
     grant.previousStatus === "active" &&
-    (grant.previousRole === "admin" || grant.previousRole === "member")
+    (grant.previousRole === "owner" ||
+      grant.previousRole === "admin" ||
+      grant.previousRole === "member")
   ) {
     return { role: grant.previousRole, status: "active" };
   }
@@ -92,7 +95,9 @@ export async function isEffectiveActiveMembership(row: DbMembership): Promise<bo
 /** True when a promoted admin may already be counted (the grant operation completed). */
 export async function isEffectiveAdmin(row: DbMembership): Promise<boolean> {
   const authority = await effectiveMembershipAuthority(row);
-  return authority?.status === "active" && authority.role === "admin";
+  return (
+    authority?.status === "active" && (authority.role === "owner" || authority.role === "admin")
+  );
 }
 
 /** Removal tombstones are permanent and excluded from every roster/lookup/count. */

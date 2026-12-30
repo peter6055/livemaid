@@ -31,7 +31,7 @@ export async function createDefaultWorkspace(
   return workspace;
 }
 
-export async function createAdminMembership(
+export async function createOwnerMembership(
   userId: ObjectId,
   workspaceId: ObjectId,
 ): Promise<DbMembership> {
@@ -42,7 +42,7 @@ export async function createAdminMembership(
     _id: new ObjectId(),
     userId,
     workspaceId,
-    role: "admin",
+    role: "owner",
     invitedEmail: null,
     status: "active",
     createdAt: now,
@@ -126,7 +126,7 @@ export async function ensureDefaultWorkspace(
 
     await lock.markWriteStarted();
     const workspace = await createDefaultWorkspace(user._id);
-    const membership = await createAdminMembership(user._id, workspace._id);
+    const membership = await createOwnerMembership(user._id, workspace._id);
     return { user, workspace, membership };
   });
 }

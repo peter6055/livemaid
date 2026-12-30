@@ -42,7 +42,7 @@ declare module "next-auth" {
       name?: string | null;
       image?: string | null;
       workspaceId?: string;
-      role?: "admin" | "member";
+      role?: "owner" | "admin" | "member";
     } & DefaultSession["user"];
     // Set when session state cannot be read. The proxy and route accessor fail closed
     // (503) instead of treating the caller as signed out.
@@ -53,7 +53,7 @@ declare module "next-auth" {
 declare module "@auth/core/jwt" {
   interface JWT {
     workspaceId?: string;
-    role?: "admin" | "member";
+    role?: "owner" | "admin" | "member";
     sessionEpoch?: number;
     sessionStartedAt?: number;
     sessionExpiresAt?: number;

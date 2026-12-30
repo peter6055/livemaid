@@ -336,7 +336,7 @@ function buildIdentityPlan(inputs: PlanInputs): {
       _id: membershipId,
       userId,
       workspaceId,
-      role: "admin",
+      role: "owner",
       invitedEmail: null,
       status: "active",
       createdAt: now,

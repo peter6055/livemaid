@@ -79,7 +79,7 @@ function seedUser(overrides: { sessionEpoch?: number; active?: boolean } = {}): 
   return _id;
 }
 
-function seedWorkspace(userId: ObjectId, role: "admin" | "member" = "admin"): ObjectId {
+function seedWorkspace(userId: ObjectId, role: "owner" | "admin" | "member" = "admin"): ObjectId {
   const workspaceId = new ObjectId();
   const now = new Date();
   state.workspaces.push({
@@ -196,6 +196,15 @@ describe("session state", () => {
     await expect(validateSessionIdentity(claimsFor(identity))).resolves.toEqual(identity);
   });
 
+  it("mints and validates an owner identity", async () => {
+    const userId = seedUser();
+    seedWorkspace(userId, "owner");
+    const identity = await mintSessionIdentity(userId.toHexString());
+
+    expect(identity.role).toBe("owner");
+    await expect(validateSessionIdentity(claimsFor(identity))).resolves.toEqual(identity);
+  });
+
   it("never initializes the epoch while validating", async () => {
     const userId = seedUser({ sessionEpoch: undefined });
     const workspaceId = seedWorkspace(userId);
@@ -234,7 +243,7 @@ describe("session state", () => {
     const cases: Array<[string, unknown]> = [
       ["malformed user id", { ...valid(), sub: "not-an-object-id" }],
       ["malformed workspace id", { ...valid(), workspaceId: "workspace" }],
-      ["unknown role", { ...valid(), role: "owner" }],
+      ["unknown role", { ...valid(), role: "superadmin" }],
       ["negative epoch", { ...valid(), sessionEpoch: -1 }],
       ["fractional epoch", { ...valid(), sessionEpoch: 1.5 }],
       ["string epoch", { ...valid(), sessionEpoch: "0" }],

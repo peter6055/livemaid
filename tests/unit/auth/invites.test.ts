@@ -234,12 +234,12 @@ import {
 
 const request = () => new Request("http://localhost/api/workspace/test/members");
 
-async function seedWorkspace(): Promise<DbWorkspace> {
+async function seedWorkspace(createdBy?: ObjectId): Promise<DbWorkspace> {
   const workspaceId = new ObjectId();
   const workspace: DbWorkspace = {
     _id: workspaceId,
     name: "Test Workspace",
-    createdBy: new ObjectId(),
+    createdBy: createdBy ?? new ObjectId(),
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -265,7 +265,7 @@ async function seedUser(email: string, active = true): Promise<DbUser> {
 async function addMembership(
   userId: ObjectId,
   workspaceId: ObjectId,
-  role: "admin" | "member",
+  role: "owner" | "admin" | "member",
   status: "active" | "pending" = "active",
 ): Promise<DbMembership> {
   const membership: DbMembership = {
@@ -285,7 +285,7 @@ async function addMembership(
 
 /** Workspace with one enabled actor admin; returns the seeded rows. */
 async function seedAdmin(
-  role: "admin" | "member" = "admin",
+  role: "owner" | "admin" | "member" = "admin",
 ): Promise<{ workspace: DbWorkspace; actor: DbUser; membership: DbMembership }> {
   const workspace = await seedWorkspace();
   const actor = await seedUser(`${role}-${new ObjectId().toHexString()}@example.com`);
@@ -870,5 +870,93 @@ describe("invites", () => {
     expect(match.status).toEqual({ $in: ["active", "pending"] });
     expect(members).toHaveLength(1);
     expect(members[0].email).toBe("kept@example.com");
+  });
+
+  it("protects the owner from role changes and removal even when other admins exist", async () => {
+    const workspace = await seedWorkspace();
+    const owner = await seedUser("owner@example.com");
+    const ownerMembership = await addMembership(owner._id, workspace._id, "owner");
+    const actor = await seedUser("admin-actor@example.com");
+    await addMembership(actor._id, workspace._id, "admin");
+    const workspaceId = workspace._id.toHexString();
+
+    await expect(
+      mutate(actor._id.toHexString(), workspaceId, ownerMembership._id.toHexString(), {
+        kind: "role",
+        role: "member",
+      }),
+    ).rejects.toMatchObject({
+      status: 403,
+      message: "The workspace owner's role cannot be changed",
+    });
+    await expect(
+      mutate(actor._id.toHexString(), workspaceId, ownerMembership._id.toHexString(), {
+        kind: "remove",
+      }),
+    ).rejects.toMatchObject({ status: 403, message: "The workspace owner cannot be removed" });
+
+    expect(
+      await getMembershipsCollection().then((c) => c.findOne({ _id: ownerMembership._id })),
+    ).toMatchObject({ role: "owner", status: "active" });
+    expect(await countActiveAdmins(workspaceId)).toBe(2);
+  });
+
+  it("treats the workspace creator's legacy admin membership as the owner", async () => {
+    const creator = await seedUser("creator@example.com");
+    const workspace = await seedWorkspace(creator._id);
+    const creatorMembership = await addMembership(creator._id, workspace._id, "admin");
+    const otherAdmin = await seedUser("other-admin@example.com");
+    await addMembership(otherAdmin._id, workspace._id, "admin");
+    const workspaceId = workspace._id.toHexString();
+
+    const members = await getWorkspaceMembers(workspaceId);
+    expect(members.find((member) => member.email === "creator@example.com")?.role).toBe("owner");
+    expect(members.find((member) => member.email === "other-admin@example.com")?.role).toBe(
+      "admin",
+    );
+
+    await expect(
+      mutate(otherAdmin._id.toHexString(), workspaceId, creatorMembership._id.toHexString(), {
+        kind: "role",
+        role: "member",
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      mutate(otherAdmin._id.toHexString(), workspaceId, creatorMembership._id.toHexString(), {
+        kind: "remove",
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("lets admins be demoted and removed while an owner remains", async () => {
+    const workspace = await seedWorkspace();
+    const owner = await seedUser("owner@example.com");
+    await addMembership(owner._id, workspace._id, "owner");
+    const actor = await seedUser("admin-actor@example.com");
+    await addMembership(actor._id, workspace._id, "admin");
+    const demoted = await seedUser("demoted-admin@example.com");
+    const demotedMembership = await addMembership(demoted._id, workspace._id, "admin");
+    const removed = await seedUser("removed-admin@example.com");
+    const removedMembership = await addMembership(removed._id, workspace._id, "admin");
+    const workspaceId = workspace._id.toHexString();
+
+    await expect(
+      mutate(actor._id.toHexString(), workspaceId, demotedMembership._id.toHexString(), {
+        kind: "role",
+        role: "member",
+      }),
+    ).resolves.toMatchObject({ changed: true });
+    expect(
+      await getMembershipsCollection().then((c) => c.findOne({ _id: demotedMembership._id })),
+    ).toMatchObject({ role: "member", status: "active" });
+
+    await expect(
+      mutate(actor._id.toHexString(), workspaceId, removedMembership._id.toHexString(), {
+        kind: "remove",
+      }),
+    ).resolves.toMatchObject({ changed: true });
+    expect(
+      await getMembershipsCollection().then((c) => c.findOne({ _id: removedMembership._id })),
+    ).toMatchObject({ status: "removed" });
   });
 });

@@ -2450,7 +2450,7 @@ export default function Dashboard({
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         workspaceId={workspaceId}
-        isAdmin={session?.user?.role === "admin"}
+        isAdmin={session?.user?.role === "admin" || session?.user?.role === "owner"}
         defaultTab={settingsTab}
       />
     </div>

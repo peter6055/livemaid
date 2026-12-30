@@ -1,7 +1,15 @@
 import { ObjectId } from "mongodb";
-import type { DbMembership } from "@/lib/db/collections";
+import type { DbMembership, MembershipRole } from "@/lib/db/collections";
 import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
 import { effectiveMembershipAuthority } from "./mutationVisibility";
+
+export function isAdminRole(role: MembershipRole | null | undefined): boolean {
+  return role === "owner" || role === "admin";
+}
+
+function isMembershipRole(role: unknown): role is MembershipRole {
+  return role === "owner" || role === "admin" || role === "member";
+}
 
 export class AuthorizationError extends Error {
   code = "FORBIDDEN" as const;
@@ -47,14 +55,12 @@ export async function isUserActive(userId: string): Promise<boolean> {
 
 export async function isAdmin(userId: string, workspaceId: string): Promise<boolean> {
   const membership = await getMembership(userId, workspaceId);
-  return membership?.role === "admin";
+  return membership?.status === "active" && isAdminRole(membership.role);
 }
 
 export async function isMember(userId: string, workspaceId: string): Promise<boolean> {
   const membership = await getMembership(userId, workspaceId);
-  return (
-    membership?.status === "active" && (membership.role === "admin" || membership.role === "member")
-  );
+  return membership?.status === "active" && isMembershipRole(membership.role);
 }
 
 export async function requireAdmin(userId: string, workspaceId: string): Promise<void> {
@@ -66,9 +72,9 @@ export async function requireAdmin(userId: string, workspaceId: string): Promise
 export async function requireMemberRole(
   userId: string,
   workspaceId: string,
-): Promise<"admin" | "member"> {
+): Promise<MembershipRole> {
   const membership = await getMembership(userId, workspaceId);
-  if (!membership || (membership.role !== "admin" && membership.role !== "member")) {
+  if (!membership || !isMembershipRole(membership.role)) {
     throw new AuthorizationError("Workspace membership required");
   }
   return membership.role;

@@ -136,7 +136,7 @@ import {
   normalizeEmail,
   ensureDefaultWorkspace,
   getActiveWorkspace,
-  createAdminMembership,
+  createOwnerMembership,
   createDefaultWorkspace,
 } from "@/lib/auth/workspace";
 import {
@@ -166,7 +166,7 @@ describe("workspace", () => {
     expect(normalizeEmail("  Test.User@EXAMPLE.COM  ")).toBe("test.user@example.com");
   });
 
-  it("creates a default workspace and admin membership on first call", async () => {
+  it("creates a default workspace and owner membership on first call", async () => {
     const user = seedUser("workspace-default@example.com", "Default User");
     await (await getUsersCollection()).insertOne(user);
 
@@ -177,7 +177,7 @@ describe("workspace", () => {
     expect(workspace.createdBy.toString()).toBe(user._id.toString());
     expect(membership.userId?.toString()).toBe(user._id.toString());
     expect(membership.workspaceId.toString()).toBe(workspace._id.toString());
-    expect(membership.role).toBe("admin");
+    expect(membership.role).toBe("owner");
     expect(membership.status).toBe("active");
   });
 
@@ -197,7 +197,7 @@ describe("workspace", () => {
     const user = seedUser("workspace-active@example.com");
     await (await getUsersCollection()).insertOne(user);
     const workspace = await createDefaultWorkspace(user._id, "Active Workspace");
-    await createAdminMembership(user._id, workspace._id);
+    await createOwnerMembership(user._id, workspace._id);
 
     const active = await getActiveWorkspace(user._id.toString());
 

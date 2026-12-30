@@ -454,7 +454,7 @@ describe("OIDC identity admission", () => {
     expect(result.accepted).toBe(true);
     expect(records.get("users")).toHaveLength(1);
     expect(records.get("workspaces")).toHaveLength(1);
-    expect(result.token).toMatchObject({ sub: result.persisted?.id, role: "admin" });
+    expect(result.token).toMatchObject({ sub: result.persisted?.id, role: "owner" });
   });
 
   it("fails closed when the subject was linked before issuer binding existed", async () => {

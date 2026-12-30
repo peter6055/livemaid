@@ -66,10 +66,13 @@ describe("workspace/creator visibility predicate", () => {
     expect(canAccessResource(admin, otherMember)).toBe(false);
   });
 
-  it("grants an admin creator-less records only in the same workspace", () => {
+  it("grants an admin and the owner creator-less records only in the same workspace", () => {
+    const owner: VisibilityScope = { userId: "owner-1", workspaceId: WS1, role: "owner" };
     expect(canAccessResource(admin, legacyMine)).toBe(true);
     expect(canAccessResource(admin, { createdBy: null, workspaceId: WS1 })).toBe(true);
     expect(canAccessResource(admin, legacyForeign)).toBe(false);
+    expect(canAccessResource(owner, legacyMine)).toBe(true);
+    expect(canAccessResource(owner, legacyForeign)).toBe(false);
     expect(canAccessResource(member, legacyMine)).toBe(false);
     expect(canAccessResource(member, { createdBy: null, workspaceId: WS1 })).toBe(false);
   });
@@ -104,7 +107,7 @@ describe("workspace/creator visibility predicate", () => {
     );
     expect(
       canAccessResource(
-        { userId: "user-1", workspaceId: WS1, role: "owner" } as unknown as VisibilityScope,
+        { userId: "user-1", workspaceId: WS1, role: "superadmin" } as unknown as VisibilityScope,
         mine,
       ),
     ).toBe(false);

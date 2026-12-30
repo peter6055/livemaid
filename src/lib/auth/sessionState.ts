@@ -10,6 +10,7 @@ import {
   getWorkspacesCollection,
   type DbMembership,
   type DbUser,
+  type MembershipRole,
 } from "@/lib/db/collections";
 import {
   applyPreparedMutation,
@@ -44,7 +45,7 @@ const REVOCATION_ACTION = "user.session_revoke";
 export type SessionIdentity = {
   userId: string;
   workspaceId: string;
-  role: "admin" | "member";
+  role: MembershipRole;
   sessionEpoch: number;
   sessionStartedAt: number;
   sessionExpiresAt: number;
@@ -86,8 +87,8 @@ function isSecond(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isRole(value: unknown): value is "admin" | "member" {
-  return value === "admin" || value === "member";
+function isRole(value: unknown): value is MembershipRole {
+  return value === "owner" || value === "admin" || value === "member";
 }
 
 function noActiveMembership(): SessionStateInvalidError {

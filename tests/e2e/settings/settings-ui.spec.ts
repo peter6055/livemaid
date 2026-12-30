@@ -25,8 +25,17 @@ async function openSettings(page: Page) {
 async function mockMembers(page: Page, viewerIsAdmin = true, mutationDelayMs = 0) {
   const members = [
     {
-      _id: "member-admin",
+      _id: "member-owner",
       userId: adminId,
+      invitedEmail: null,
+      role: "owner",
+      status: "active",
+      email: "owner@example.com",
+      active: true,
+    },
+    {
+      _id: "member-admin",
+      userId: "user-admin-2",
       invitedEmail: null,
       role: "admin",
       status: "active",
@@ -200,9 +209,9 @@ test("shows compact member counts, invite controls, read-only status, and row ac
   const mutations = await mockMembers(page, true, 1_000);
   await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
 
-  await expect(page.getByText("3 members")).toBeVisible();
+  await expect(page.getByText("4 members")).toBeVisible();
   await expect(page.getByText("1 pending")).toBeVisible();
-  await expect(page.getByTestId("member-row")).toHaveCount(3);
+  await expect(page.getByTestId("member-row")).toHaveCount(4);
   // Account activation is not a workspace capability: status is read-only text, never a switch.
   await expect(page.getByRole("switch")).toHaveCount(0);
   const memberRow = page.getByTestId("member-row").filter({ hasText: "member@example.com" });
@@ -262,6 +271,36 @@ test("shows compact member counts, invite controls, read-only status, and row ac
       .map(({ body }) => body)
       .every((body) => !Object.prototype.hasOwnProperty.call(body as object, "active")),
   ).toBe(true);
+});
+
+test("owner is protected while admins can be changed and removed", async ({ page }) => {
+  const mutations = await mockMembers(page);
+  await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
+
+  const ownerRow = page.getByTestId("member-row").filter({ hasText: "owner@example.com" });
+  await expect(ownerRow).toContainText("Protected");
+  await expect(ownerRow.getByText("owner", { exact: true })).toBeVisible();
+  await expect(ownerRow.getByRole("combobox")).toHaveCount(0);
+  await expect(ownerRow.getByRole("button", { name: /^Remove / })).toHaveCount(0);
+
+  const adminRow = page.getByTestId("member-row").filter({ hasText: "admin@example.com" });
+  await expect(adminRow).not.toContainText("Protected");
+  const adminRole = adminRow.getByRole("combobox", { name: "Role for admin@example.com" });
+  await expect(adminRole).toBeVisible();
+  await expect(adminRow.getByRole("button", { name: "Remove admin@example.com" })).toBeVisible();
+
+  await adminRole.click();
+  await page.getByRole("option", { name: "Member" }).click();
+  await expect(adminRole).toContainText("member");
+
+  await adminRow.getByRole("button", { name: "Remove admin@example.com" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(adminRow).toHaveCount(0);
+
+  expect(mutations.filter(({ method }) => method === "PATCH").map(({ body }) => body)).toEqual([
+    { role: "member" },
+  ]);
+  expect(mutations.filter(({ method }) => method === "DELETE")).toHaveLength(1);
 });
 
 test("clearly locks member management for non-admin viewers", async ({ page }) => {

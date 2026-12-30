@@ -41,11 +41,13 @@ import { toast } from "sonner";
 const PAGE_SIZES = [10, 25, 50, 100] as const;
 const DEFAULT_PAGE_SIZE = 10;
 
+type MemberRole = "owner" | "admin" | "member";
+
 type Member = {
   _id: string;
   userId?: string | null;
   invitedEmail?: string | null;
-  role: "admin" | "member";
+  role: MemberRole;
   status: "active" | "pending";
   email: string | null;
   active: boolean;
@@ -89,7 +91,9 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
   const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [page, setPage] = useState(1);
 
-  const isAdmin = members.some((m) => m.userId === currentUserId && m.role === "admin");
+  const isAdmin = members.some(
+    (m) => m.userId === currentUserId && (m.role === "owner" || m.role === "admin"),
+  );
 
   const query = search.trim().toLowerCase();
   const filteredMembers = useMemo(
@@ -178,7 +182,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
   };
 
   const handleChangeRole = async (member: Member, nextRole: "admin" | "member") => {
-    if (!isAdmin || member.role === nextRole) return;
+    if (!isAdmin || member.role === nextRole || member.role === "owner") return;
     setChangingRoleId(member._id);
     try {
       const res = await apiFetch(appUrl(`/api/workspace/${workspaceId}/members/${member._id}`), {
@@ -201,7 +205,9 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
   };
 
   const pendingCount = members.filter((member) => member.status === "pending").length;
-  const adminCount = members.filter((member) => member.role === "admin").length;
+  const adminCount = members.filter(
+    (member) => member.status === "active" && (member.role === "owner" || member.role === "admin"),
+  ).length;
 
   return (
     <section className="space-y-4" aria-label="Workspace members">
@@ -340,13 +346,13 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
               visibleMembers.map((member) => {
                 const label = memberLabel(member);
                 const isPending = member.status === "pending";
-                const canRemove = isAdmin && (isPending || member.role !== "admin");
-                // Role changes skip yourself and the last remaining admin (the API enforces the
-                // same last-admin rule; this keeps the control from offering a dead action).
+                const isOwner = member.role === "owner";
+                // The owner is permanent; legacy workspaces without an owner still keep their
+                // last active admin (the API enforces the same rule).
+                const isSoleAdmin = !isPending && member.role === "admin" && adminCount === 1;
+                const canRemove = isAdmin && (isPending || (!isOwner && !isSoleAdmin));
                 const canChangeRole =
-                  isAdmin &&
-                  member.userId !== currentUserId &&
-                  !(member.role === "admin" && adminCount === 1);
+                  isAdmin && !isOwner && !isSoleAdmin && member.userId !== currentUserId;
                 return (
                   <div
                     key={member._id}
@@ -374,9 +380,9 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                     </div>
 
                     <div className="ml-auto flex shrink-0 items-center gap-2">
-                      {member.role === "admin" && !isPending ? (
+                      {isOwner && !isPending ? (
                         <span
-                          title="Admins can't be removed from this workspace"
+                          title="The workspace owner cannot be removed or have their role changed"
                           className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground"
                         >
                           <Lock className="size-3" aria-hidden="true" />

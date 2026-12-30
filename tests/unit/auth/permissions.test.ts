@@ -87,12 +87,13 @@ import {
   isUserActive,
   requireAdmin,
   requireMember,
+  requireMemberRole,
   AuthorizationError,
 } from "@/lib/auth/permissions";
 import { getMembershipsCollection, getUsersCollection } from "@/lib/db/collections";
 import { MutationAuthorityUnavailableError } from "@/lib/auth/mutationVisibility";
 
-async function seedMembership(role: "admin" | "member", status: "active" | "pending") {
+async function seedMembership(role: "owner" | "admin" | "member", status: "active" | "pending") {
   const memberships = await getMembershipsCollection();
   const userId = new ObjectId();
   const workspaceId = new ObjectId();
@@ -189,6 +190,15 @@ describe("permissions", () => {
   it("requireAdmin resolves for admins", async () => {
     const { userId, workspaceId } = await seedMembership("admin", "active");
     await expect(requireAdmin(userId, workspaceId)).resolves.toBeUndefined();
+  });
+
+  it("treats the owner as an admin member", async () => {
+    const owner = await seedMembership("owner", "active");
+
+    expect(await isAdmin(owner.userId, owner.workspaceId)).toBe(true);
+    expect(await isMember(owner.userId, owner.workspaceId)).toBe(true);
+    await expect(requireAdmin(owner.userId, owner.workspaceId)).resolves.toBeUndefined();
+    await expect(requireMemberRole(owner.userId, owner.workspaceId)).resolves.toBe("owner");
   });
 
   it("requireMember throws AuthorizationError for non-members", async () => {

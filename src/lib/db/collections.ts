@@ -8,6 +8,8 @@ import type {
 } from "@/lib/auth/mutationTypes";
 import { getMongoClient } from "./client";
 
+export type MembershipRole = "owner" | "admin" | "member";
+
 export interface DbMutationMarker {
   revision: number;
   operationId: string;
@@ -24,7 +26,7 @@ export interface DbUser {
   _mutation?: DbMutationMarker;
   _grant?: {
     operationId: string;
-    previousRole: "admin" | "member" | null;
+    previousRole: MembershipRole | null;
     previousStatus: "active" | "pending" | null;
   };
   createdAt: Date;
@@ -38,7 +40,7 @@ export interface DbWorkspace {
   _mutation?: DbMutationMarker;
   _grant?: {
     operationId: string;
-    previousRole: "admin" | "member" | null;
+    previousRole: MembershipRole | null;
     previousStatus: "active" | "pending" | null;
   };
   createdAt: Date;
@@ -49,7 +51,7 @@ export interface DbMembership {
   _id: ObjectId;
   userId: ObjectId | null;
   workspaceId: ObjectId;
-  role: "admin" | "member";
+  role: MembershipRole;
   invitedEmail: string | null;
   status: "active" | "pending" | "removed";
   /** Permanent removal tombstone: the row is never revived and is excluded from all queries. */
@@ -57,7 +59,7 @@ export interface DbMembership {
   _mutation?: DbMutationMarker;
   _grant?: {
     operationId: string;
-    previousRole: "admin" | "member" | null;
+    previousRole: MembershipRole | null;
     previousStatus: "active" | "pending" | null;
   };
   createdAt: Date;

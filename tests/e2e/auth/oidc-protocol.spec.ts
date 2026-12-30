@@ -1073,7 +1073,7 @@ test("ID-11 uninvited user is denied and the update trigger cannot create a work
 // ---------------------------------------------------------------------------
 // ID-12 — bootstrap race: two eligible first users on an empty installation
 // ---------------------------------------------------------------------------
-test("ID-12 concurrent first sign-ins create exactly one workspace and one admin", async ({
+test("ID-12 concurrent first sign-ins create exactly one workspace and one owner", async ({
   browser,
 }) => {
   await wipeDatabase();
@@ -1095,7 +1095,7 @@ test("ID-12 concurrent first sign-ins create exactly one workspace and one admin
   const sessionB = await sessionOf(contextB);
   const state = await withTestDb(async (db) => ({
     workspaces: await db.collection("workspaces").countDocuments(),
-    admins: await db.collection("memberships").countDocuments({ role: "admin", status: "active" }),
+    admins: await db.collection("memberships").countDocuments({ role: "owner", status: "active" }),
     users: await db.collection("users").countDocuments(),
     memberships: await db.collection("memberships").find({}).toArray(),
   }));
