@@ -63,8 +63,14 @@ function runCommand(command, args, options = {}) {
   return spawnSync(command, args, { encoding: "utf8", ...options });
 }
 
+function publicKeyFingerprint(publicKeyPath) {
+  const result = runCommand("ssh-keygen", ["-lf", publicKeyPath], { timeout: 15_000 });
+  if (result.status !== 0) return "";
+  return result.stdout.trim().split(/\s+/)[1] ?? "";
+}
+
 /** Create, trust the host key for, and register an ephemeral Railway SSH key. */
-export function setupSshKey({ env = process.env, homeDir = os.homedir() } = {}) {
+export async function setupSshKey({ homeDir = os.homedir() } = {}) {
   const paths = sshPaths(homeDir);
   fs.mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(paths.dir, 0o700);
@@ -93,39 +99,58 @@ export function setupSshKey({ env = process.env, homeDir = os.homedir() } = {}) 
     fs.appendFileSync(paths.knownHostsPath, scanned.stdout, { mode: 0o600 });
   }
 
-  const registered = runCommand(
-    "railway",
-    ["ssh", "keys", "add", "-n", `livemaid-ci-${Date.now()}`],
-    {
-      env,
-      timeout: 60_000,
-    },
+  // Register through GraphQL rather than `railway ssh keys add`; the CLI path hit Railway's
+  // rate-limited endpoint after a couple of workflow runs.
+  const tokenInfo = pickToken();
+  const publicKey = fs.readFileSync(paths.publicKeyPath, "utf8").trim();
+  const data = await gql(
+    tokenInfo,
+    `mutation sshPublicKeyCreate($input: SshPublicKeyCreateInput!) {
+      sshPublicKeyCreate(input: $input) { id fingerprint name }
+    }`,
+    { input: { name: `livemaid-ci-${Date.now()}`, publicKey } },
   );
-  if (registered.status !== 0) {
-    throw new Error(`railway ssh keys add failed: ${outputOf(registered)}`);
-  }
-  console.log("Registered ephemeral Railway SSH key");
+  const key = data.sshPublicKeyCreate;
+  fs.writeFileSync(`${paths.keyPath}.railway-id`, key.id, { mode: 0o600 });
+  console.log(`Registered ephemeral Railway SSH key ${key.fingerprint ?? key.id}`);
   return paths.keyPath;
 }
 
 /** Remove the ephemeral key registered by setupSshKey. Never throws during CI cleanup. */
-export function cleanupSshKey({ env = process.env, homeDir = os.homedir() } = {}) {
-  const paths = sshPaths(homeDir);
-  if (!fs.existsSync(paths.publicKeyPath)) return;
-  const fingerprintResult = runCommand("ssh-keygen", ["-lf", paths.publicKeyPath], {
-    timeout: 15_000,
-  });
-  if (fingerprintResult.status !== 0) return;
-  const fingerprint = fingerprintResult.stdout.trim().split(/\s+/)[1];
-  if (!fingerprint) return;
-  const removed = runCommand("railway", ["ssh", "keys", "remove", fingerprint], {
-    env,
-    timeout: 60_000,
-  });
-  if (removed.status === 0) {
-    console.log(`Removed ephemeral Railway SSH key ${fingerprint}`);
-  } else {
-    console.warn(`Could not remove Railway SSH key ${fingerprint}: ${outputOf(removed)}`);
+export async function cleanupSshKey({ homeDir = os.homedir() } = {}) {
+  try {
+    const paths = sshPaths(homeDir);
+    const idFile = `${paths.keyPath}.railway-id`;
+    let keyId = fs.existsSync(idFile) ? fs.readFileSync(idFile, "utf8").trim() : "";
+    const tokenInfo = pickToken();
+
+    if (!keyId && fs.existsSync(paths.publicKeyPath)) {
+      const fingerprint = publicKeyFingerprint(paths.publicKeyPath);
+      if (fingerprint) {
+        const data = await gql(
+          tokenInfo,
+          `{ sshPublicKeys(first: 50) { edges { node { id fingerprint } } } }`,
+        );
+        const match = data.sshPublicKeys.edges
+          .map((edge) => edge.node)
+          .find((key) => key.fingerprint === fingerprint);
+        keyId = match?.id ?? "";
+      }
+    }
+    if (!keyId) return;
+
+    await gql(
+      tokenInfo,
+      `mutation sshPublicKeyDelete($id: String!) { sshPublicKeyDelete(id: $id) }`,
+      {
+        id: keyId,
+      },
+    );
+    console.log(`Removed ephemeral Railway SSH key ${keyId}`);
+  } catch (error) {
+    console.warn(
+      `Could not remove ephemeral Railway SSH key: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 
@@ -530,9 +555,9 @@ async function main() {
   const command = process.argv[2];
   const file = process.env.SNAPSHOT_FILE || "/tmp/livemaid-snapshot.json";
   if (command === "setup-ssh") {
-    setupSshKey();
+    await setupSshKey();
   } else if (command === "cleanup-ssh") {
-    cleanupSshKey();
+    await cleanupSshKey();
   } else if (command === "snapshot") {
     await runSnapshot({ file });
   } else if (command === "restore") {
