@@ -368,11 +368,15 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                     <div className="min-w-[11rem] flex-1">
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-medium">{label}</span>
-                        {member.status === "pending" && (
+                        {member.status === "pending" ? (
                           <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal">
                             Pending
                           </Badge>
-                        )}
+                        ) : isAdmin && !isOwner ? (
+                          <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal">
+                            {member.active ? "Active" : "Inactive"}
+                          </Badge>
+                        ) : null}
                       </div>
                       <p className="mt-0.5 text-xs capitalize text-muted-foreground">
                         {member.role}
@@ -387,10 +391,6 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
                         >
                           <Lock className="size-3" aria-hidden="true" />
                           Protected
-                        </span>
-                      ) : isAdmin && member.status === "active" ? (
-                        <span className="w-14 text-right text-xs text-muted-foreground">
-                          {member.active ? "Active" : "Inactive"}
                         </span>
                       ) : null}
 
