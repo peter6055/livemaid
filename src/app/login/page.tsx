@@ -2,7 +2,6 @@ import { auth, isAuthEnabled } from "@/lib/auth";
 import { appUrl } from "@/lib/api/url";
 import { getLoginRedirect, safeRedirectPath } from "@/lib/auth/redirects";
 import { BrandLogo } from "@/components/BrandLogo";
-import { ErrorBanner } from "./ErrorBanner";
 import { SignInButton } from "./SignInButton";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
@@ -29,6 +28,11 @@ export default async function LoginPage({
   if (alreadySignedIn) redirect(alreadySignedIn);
   const accessDenied = error === "AccessDenied";
   const sessionExpired = reason === "expired";
+  const serverMessage = sessionExpired
+    ? "Your session has expired. Please sign in again."
+    : accessDenied
+      ? "Sign-in was denied. Ask a workspace admin to check your account and invitation."
+      : null;
   const callbackUrl = appUrl(redirectTarget ?? "/");
 
   return (
@@ -103,17 +107,7 @@ export default async function LoginPage({
               </p>
             </div>
 
-            {sessionExpired && (
-              <ErrorBanner>Your session has expired. Please sign in again.</ErrorBanner>
-            )}
-
-            {accessDenied && (
-              <ErrorBanner>
-                Sign-in was denied. Ask a workspace admin to check your account and invitation.
-              </ErrorBanner>
-            )}
-
-            <SignInButton callbackUrl={callbackUrl} />
+            <SignInButton callbackUrl={callbackUrl} serverMessage={serverMessage} />
           </div>
         </section>
       </main>

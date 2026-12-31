@@ -116,7 +116,13 @@ async function cancelClosedAttempt(attempt: NonNullable<typeof active>) {
   if (active === attempt && signInStatus === "waiting") endAttempt("cancelled");
 }
 
-function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
+function SignInButtonInner({
+  callbackUrl,
+  serverMessage,
+}: {
+  callbackUrl: string;
+  serverMessage: string | null;
+}) {
   const popupAttempt = useSyncExternalStore(subscribePopup, getPopupAttempt, () => "preparing");
   const popupMessage = useRef<HTMLParagraphElement>(null);
   const status = useSyncExternalStore(
@@ -133,6 +139,15 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
   // The server cannot read the popup marker, so its render says "preparing" until hydration.
   const busyLabel = popupAttempt === "preparing" ? "Preparing sign-in…" : "Waiting for sign-in…";
   const cancelled = status === "cancelled";
+  // The client-side outcome is newer than the server's query-string error, so it wins.
+  const message =
+    status === "verification-error"
+      ? "Could not verify sign-in. Try signing in again."
+      : status === "error"
+        ? SIGN_IN_FAILED
+        : cancelled
+          ? SIGN_IN_CANCELLED
+          : serverMessage;
 
   useEffect(() => {
     if (!popupAttempt || popupAttempt === "preparing") return;
@@ -319,11 +334,7 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
 
   return (
     <div className="flex w-full flex-col gap-4">
-      {status === "verification-error" ? (
-        <ErrorBanner>Could not verify sign-in. Try signing in again.</ErrorBanner>
-      ) : null}
-      {status === "error" ? <ErrorBanner>{SIGN_IN_FAILED}</ErrorBanner> : null}
-      {cancelled ? <ErrorBanner>{SIGN_IN_CANCELLED}</ErrorBanner> : null}
+      {message ? <ErrorBanner>{message}</ErrorBanner> : null}
       <Button
         type="button"
         disabled={loading}
@@ -346,6 +357,12 @@ function SignInButtonInner({ callbackUrl }: { callbackUrl: string }) {
   );
 }
 
-export function SignInButton({ callbackUrl }: { callbackUrl: string }) {
-  return <SignInButtonInner callbackUrl={callbackUrl} />;
+export function SignInButton({
+  callbackUrl,
+  serverMessage,
+}: {
+  callbackUrl: string;
+  serverMessage: string | null;
+}) {
+  return <SignInButtonInner callbackUrl={callbackUrl} serverMessage={serverMessage} />;
 }
