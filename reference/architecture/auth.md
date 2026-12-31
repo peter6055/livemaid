@@ -167,10 +167,10 @@ Changing modes never rewrites diagram or folder ownership.
 
 Every diagram and folder carries the user id that created it (`createdBy`, stamped by the create endpoints) and, in workspace mode, the `workspaceId` it belongs to. Visibility requires **both** the selected workspace and the creator boundary: joining a workspace never reveals a colleague's records.
 
-- **Standalone mode:** the single local user can list, read, and write every diagram and folder, regardless of `createdBy` or `workspaceId`.
-- **Every role, workspace mode:** only records where `workspaceId === session workspace` **and** `createdBy === session.user.id`. Another member's diagrams stay private even inside the same workspace.
-- **Admin/owner, additionally:** genuinely creator-less records (`createdBy` absent or `null`) **in that same workspace** — data that already carries the workspace but predates accounts. A creator-less record with no `workspaceId` is never adopted; cross-workspace legacy stays unreachable.
-- **Malformed ownership never widens access:** `""`, whitespace, a number or any other non-null `createdBy` is not "creator-less"; missing/malformed `workspaceId` is never access. Parsing and saving preserve invalid non-null creators (non-strings become the `""` invalid marker) instead of dropping them to missing, so normalization can never manufacture creator-less legacy data.
+- **Standalone mode:** the single local user can list, read, and write every diagram and folder, regardless of `createdBy` or `workspaceId` — including records created by workspace users.
+- **Every role, workspace mode:** only records where `workspaceId === session workspace` **and** `createdBy === session.user.id`. Another member's workspace diagrams stay private even inside the same workspace.
+- **Admin/owner, additionally:** genuinely creator-less records (`createdBy` absent or `null`) **in that same workspace**, plus workspace-less legacy/standalone records (`workspaceId` absent, `null` or `""`) read and write. Cross-workspace records stay unreachable.
+- **Malformed ownership never widens access inside a workspace:** `""`, whitespace, a number or any other non-null `createdBy` is not "creator-less" for a scoped record; a non-empty malformed `workspaceId` never matches access. Parsing and saving preserve invalid non-null creators (non-strings become the `""` invalid marker) instead of dropping them to missing, so normalization can never manufacture creator-less workspace data.
 - **Writes:** create pins `workspaceId` and `createdBy` from the server scope; updates preserve the stored `workspaceId`/`createdBy`; edits and mode changes never transfer ownership.
 - **Login:** creates or resolves the user/workspace membership only. It does not scan or mutate diagram/folder files.
 
@@ -178,9 +178,9 @@ Comment endpoints use the same workspace+creator rule.
 
 The pure predicate lives in `src/lib/auth/visibility.ts` (`canAccessResource`, `filterVisibleResources`); `src/lib/auth/routeAuth.ts` builds the scope from the session + current Mongo membership and owns the 404 assertions. List routes filter file-backed records using this predicate, so their scan cost increases with the size of the store.
 
-In the file-system adapter the rule runs in memory over `normalizeDiagramDocument()`/`normalizeFolder()` output; a record with `workspaceId: undefined` never matches the selected workspace.
+In the file-system adapter the rule runs in memory over `normalizeDiagramDocument()`/`normalizeFolder()` output; a record with `workspaceId: undefined` is a legacy/standalone record, visible to workspace owners/admins but not members.
 
-Promoting a member to admin widens what they see to creator-less data **already inside the selected workspace**; no migration step rewrites records.
+Promoting a member to admin widens what they see to creator-less data already inside the selected workspace and workspace-less legacy/standalone records; no migration step rewrites records.
 
 ## Demo mode
 
@@ -300,7 +300,7 @@ admission behavior.
 
 - The JWT carries one `workspaceId` and one `role`; there is no workspace switcher.
 - Invite-only: a second account can never bootstrap its own workspace. Upgrading from a build that auto-provisioned one workspace per account leaves those workspaces and admin memberships in place; delete them to apply invite-only to the existing accounts.
-- Every admin and the owner can access genuinely creator-less data **inside their own workspace**; workspace-less legacy and other workspaces stay unreachable, and login/mode changes never transfer ownership.
+- Every admin and the owner can access genuinely creator-less data inside their own workspace and workspace-less legacy/standalone records; other workspaces stay unreachable, and login/mode changes never transfer ownership.
 - `removeMember` hard-deletes the membership doc because `DbMembership.status` is typed as `"active" | "pending"`. Audit logs retain the history.
 - Last-admin checks are not atomic across concurrent membership/account mutations. Overlapping changes targeting different admins can still remove the final admins; standalone-compatible coordination remains unresolved.
 

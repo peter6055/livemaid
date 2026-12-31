@@ -23,31 +23,33 @@ LiveMaid stores roles in the `memberships` collection. Each user has one row for
 ## The visibility rule
 
 ```ts
+const privileged = scope.role === "owner" || scope.role === "admin";
+if (resource.workspaceId == null || resource.workspaceId === "") return privileged; // standalone/legacy
 if (resource.workspaceId !== scope.workspaceId) return false; // exact workspace first, always
 if (resource.createdBy === scope.userId) return true; // your own record — both roles
-return scope.role === "admin" && resource.createdBy == null; // admin: genuinely creator-less records
+return privileged && resource.createdBy == null; // owner/admin: creator-less in same workspace
 ```
 
-| Viewer                    | Standalone mode          | Workspace mode                                                                                         |
-| ------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------ |
-| **Member**                | every diagram and folder | only records with `createdBy` = their user id                                                          |
-| **Admin**                 | every diagram and folder | their own records **plus** records with no `createdBy` (created before accounts or in standalone mode) |
-| **Another member's work** | —                        | hidden from everyone, **including admins**                                                             |
+| Viewer                    | Standalone mode                                | Workspace mode                                                                                                                   |
+| ------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **Member**                | every diagram and folder                       | only records with `createdBy` = their user id in their workspace                                                                 |
+| **Owner / Admin**         | every diagram and folder                       | their own records, creator-less records in the same workspace, **and** workspace-less standalone/legacy records (read and write) |
+| **Another member's work** | visible (standalone has no per-user filtering) | hidden from everyone, **including admins**                                                                                       |
 
 This rule has two effects:
 
 - Joining a workspace does not share diagrams. Membership gives access to the workspace only, such as the members list and settings. Each creator owns their own data.
-- An admin can see creator-less records in the same workspace. An admin cannot see another member's diagrams. LiveMaid has no moderation view and no "assign owner" action today. Standalone records have no `workspaceId`. They stay invisible until you adopt them. See [Modes](./modes).
+- Owners and admins can read and write creator-less records in the same workspace and all workspace-less standalone/legacy records. An admin cannot see another member's workspace diagrams. Standalone records have no `workspaceId`; they are visible to owners/admins without migration. You can still stamp them explicitly with `scripts/adopt-legacy-documents.mjs` if you want to assign them to one user. See [Modes](./modes).
 
 ## Modes and the API
 
-| Mode           | Session  | What the API returns     | Writes                          |
-| -------------- | -------- | ------------------------ | ------------------------------- |
-| **Standalone** | none     | every diagram and folder | allowed, persisted              |
-| **Workspace**  | required | the ownership rule above | allowed for accessible records  |
-| **Demo**       | none     | everything in `./demo`   | `403` or no-op; never persisted |
+| Mode           | Session  | What the API returns                                                   | Writes                          |
+| -------------- | -------- | ---------------------------------------------------------------------- | ------------------------------- |
+| **Standalone** | none     | every diagram and folder, including records created by workspace users | allowed, persisted              |
+| **Workspace**  | required | the ownership rule above                                               | allowed for accessible records  |
+| **Demo**       | none     | everything in `./demo`                                                 | `403` or no-op; never persisted |
 
-Standalone mode does not filter records. It does not set `createdBy` or `workspaceId`. After you switch to workspace mode, you cannot see those records. Each read needs the exact workspace. An operator must adopt them with `scripts/adopt-legacy-documents.mjs` first. See [Modes](./modes).
+Standalone mode does not filter records and does not set `createdBy` or `workspaceId`. After you switch to workspace mode, owners and admins can still read and write standalone-era records; members cannot. The adopt script can stamp workspace and creator metadata if you want to assign those records to a specific user. See [Modes](./modes).
 
 ## Status codes
 
@@ -61,23 +63,23 @@ Standalone mode does not filter records. It does not set `createdBy` or `workspa
 
 ## Endpoints
 
-"Own" means the record's `createdBy` equals the caller's user ID. "Creator-less" means the record has no `createdBy`. This happens for records created in standalone mode or before accounts existed.
+"Own" means the record's `createdBy` equals the caller's user ID. "Creator-less" means the record has no `createdBy`. "Legacy/standalone" means the record has no `workspaceId`, as records created in standalone mode or before accounts existed do.
 
-Admins can see their own records and creator-less records in the same workspace. Admins are not superusers. They never see another member's records. A new record always belongs to the user who created it.
+Owners and admins can see their own records, creator-less records in the same workspace, and workspace-less legacy/standalone records. Admins are not superusers. They never see another member's workspace records. A new record always belongs to the user who created it.
 
-| Endpoint                                                   | Member                              | Admin                                          |
-| ---------------------------------------------------------- | ----------------------------------- | ---------------------------------------------- |
-| `GET /api/diagrams`                                        | own records                         | own + creator-less records                     |
-| `POST /api/diagrams`                                       | `createdBy` = caller, own workspace | same — creates an **own** record               |
-| `GET /api/diagrams/:id`                                    | own → `200`, otherwise `404`        | own or creator-less → `200`, otherwise `404`   |
-| `PUT /api/diagrams/:id`                                    | own → `200`, otherwise `404`        | own or creator-less → `200`, otherwise `404`   |
-| `DELETE /api/diagrams/:id`                                 | own → `204`, otherwise `404`        | own or creator-less → `204`, otherwise `404`   |
-| `GET/POST/PATCH /api/diagrams/:id/comments`                | own diagram, otherwise `404`        | own or creator-less diagram, otherwise `404`   |
-| `GET /api/folders`                                         | own records                         | own + creator-less records                     |
-| `POST /api/folders`                                        | `createdBy` = caller, own workspace | same — creates an **own** record               |
-| `GET/PATCH/DELETE /api/folders/:id`                        | own → allowed, otherwise `404`      | own or creator-less → allowed, otherwise `404` |
-| `GET /api/workspace/:id/members`                           | member of that workspace → `200`    | member of that workspace → `200`               |
-| `POST/PATCH/DELETE /api/workspace/:id/members[/:memberId]` | `403`                               | allowed                                        |
+| Endpoint                                                   | Member                              | Owner / Admin                                                    |
+| ---------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------- |
+| `GET /api/diagrams`                                        | own records                         | own + same-workspace creator-less + legacy/standalone records    |
+| `POST /api/diagrams`                                       | `createdBy` = caller, own workspace | same — creates an **own** record                                 |
+| `GET /api/diagrams/:id`                                    | own → `200`, otherwise `404`        | own or accessible legacy/creator-less → `200`, otherwise `404`   |
+| `PUT /api/diagrams/:id`                                    | own → `200`, otherwise `404`        | own or accessible legacy/creator-less → `200`, otherwise `404`   |
+| `DELETE /api/diagrams/:id`                                 | own → `204`, otherwise `404`        | own or accessible legacy/creator-less → `204`, otherwise `404`   |
+| `GET/POST/PATCH /api/diagrams/:id/comments`                | own diagram, otherwise `404`        | own or accessible legacy/creator-less diagram, otherwise `404`   |
+| `GET /api/folders`                                         | own records                         | own + same-workspace creator-less + legacy/standalone records    |
+| `POST /api/folders`                                        | `createdBy` = caller, own workspace | same — creates an **own** record                                 |
+| `GET/PATCH/DELETE /api/folders/:id`                        | own → allowed, otherwise `404`      | own or accessible legacy/creator-less → allowed, otherwise `404` |
+| `GET /api/workspace/:id/members`                           | member of that workspace → `200`    | member of that workspace → `200`                                 |
+| `POST/PATCH/DELETE /api/workspace/:id/members[/:memberId]` | `403`                               | allowed                                                          |
 
 Addressing works this way. List endpoints accept `?workspaceId=`. If you do not supply one, they use the session's workspace. Item endpoints always use the session's workspace. So a query string cannot reach another workspace. If the caller has no workspace, list endpoints return an empty list (`{"items":[],"total":0}` for diagrams, `[]` for folders). Item endpoints return `404`.
 

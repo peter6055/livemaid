@@ -2,9 +2,9 @@
 // Stamp standalone-era diagrams and folders into one workspace so a deployment that switched
 // to workspace mode can see them again.
 //
-// Records created in standalone mode carry neither `workspaceId` nor `createdBy`, and the
-// visibility policy never grants access without exact workspace metadata. Switching modes does
-// not reassign anything, so those records stay invisible until an operator adopts them here.
+// Records created in standalone mode carry neither `workspaceId` nor `createdBy`. Workspace
+// owners/admins can already read and write them, but members cannot. Switching modes does not
+// reassign anything; run this script to stamp them into a workspace and a specific user.
 // A stale `createdBy` (identities deleted when the workspace was cleared) is pointed at the
 // target user so the admin does not lose records they used to own.
 //

@@ -205,7 +205,7 @@ const mockedAuth = {
     (userId: string, workspaceId: string) => Promise<void>
   >,
   requireMemberRole: auth.requireMemberRole as unknown as Mock<
-    (userId: string, workspaceId: string) => Promise<"admin" | "member">
+    (userId: string, workspaceId: string) => Promise<"owner" | "admin" | "member">
   >,
   requireAdmin: auth.requireAdmin as unknown as Mock<
     (userId: string, workspaceId: string) => Promise<void>
@@ -240,7 +240,7 @@ const WS2 = "6af948aebc57a59c868280b9";
 function makeSession(
   workspaceId: string,
   userId = "user-1",
-  role: "admin" | "member" = "member",
+  role: "owner" | "admin" | "member" = "member",
 ): Session {
   return {
     user: { id: userId, email: "test@example.com", name: "Test User", workspaceId, role },
@@ -385,17 +385,21 @@ describe("API route protection and workspace scoping", () => {
       expect(json.items[0].id).toBe("d1");
     });
 
-    it("shows an admin their own diagrams plus creator-less ones in the same workspace, but not other members' or foreign legacy", async () => {
+    it("shows an admin their own, same-workspace creator-less, and workspace-less legacy/standalone diagrams, but not other members' or foreign workspace records", async () => {
       const scopedLegacy = makeDiagram(WS1, { id: "scoped-legacy" });
       delete scopedLegacy.createdBy;
       const foreignLegacy = makeDiagram(WS2, { id: "foreign-legacy" });
       delete foreignLegacy.createdBy;
+      const standalone = makeDiagram("", { id: "standalone" });
+      delete standalone.workspaceId;
+      delete standalone.createdBy;
       mockedAuth.auth.mockResolvedValue(makeSession(WS1, "admin-1", "admin"));
       mockedAuth.requireMemberRole.mockResolvedValue("admin");
       mockedStorage.getDiagrams.mockResolvedValue([
         makeDiagram(WS1, { id: "admin-own", createdBy: "admin-1" }),
         scopedLegacy,
         foreignLegacy,
+        standalone,
         makeDiagram(WS1, { id: "member-diagram", createdBy: "user-2" }),
       ]);
 
@@ -405,6 +409,7 @@ describe("API route protection and workspace scoping", () => {
       expect(json.items.map((item: DiagramDocument) => item.id)).toEqual([
         "admin-own",
         "scoped-legacy",
+        "standalone",
       ]);
     });
 
@@ -558,6 +563,63 @@ describe("API route protection and workspace scoping", () => {
       expect(mockedStorage.saveDiagram).toHaveBeenCalledWith(
         expect.objectContaining({ name: "Renamed", workspaceId: WS1 }),
       );
+    });
+
+    it("lets admins read, update, and delete workspace-less legacy/standalone diagrams without rewriting ownership", async () => {
+      const standalone = makeDiagram(WS1, { id: "diagram-1" });
+      delete standalone.workspaceId;
+      delete standalone.createdBy;
+      mockedAuth.auth.mockResolvedValue(makeSession(WS1, "admin-1", "admin"));
+      mockedAuth.requireMemberRole.mockResolvedValue("admin");
+      mockedStorage.getDiagram.mockResolvedValue(standalone);
+      mockedStorage.saveDiagram.mockResolvedValue(undefined);
+
+      const read = await getDiagram(new Request("http://localhost/api/diagrams/diagram-1"), {
+        params: Promise.resolve({ id: "diagram-1" }),
+      });
+      expect(read.status).toBe(200);
+
+      const update = await putDiagram(
+        jsonRequest("http://localhost/api/diagrams/diagram-1", "PUT", { name: "Renamed" }),
+        { params: Promise.resolve({ id: "diagram-1" }) },
+      );
+      expect(update.status).toBe(200);
+      const saved = mockedStorage.saveDiagram.mock.calls.at(-1)?.[0];
+      expect(saved?.name).toBe("Renamed");
+      expect(saved?.workspaceId).toBeUndefined();
+      expect(saved?.createdBy).toBeUndefined();
+
+      const remove = await deleteDiagramById(
+        deleteRequest("http://localhost/api/diagrams/diagram-1"),
+        { params: Promise.resolve({ id: "diagram-1" }) },
+      );
+      expect(remove.status).toBe(204);
+    });
+
+    it("lets owners read and update workspace-less legacy/standalone diagrams without rewriting ownership", async () => {
+      const standalone = makeDiagram(WS1, { id: "diagram-1" });
+      delete standalone.workspaceId;
+      delete standalone.createdBy;
+      mockedAuth.auth.mockResolvedValue(makeSession(WS1, "owner-1", "owner"));
+      mockedAuth.requireMemberRole.mockResolvedValue("owner");
+      mockedStorage.getDiagram.mockResolvedValue(standalone);
+      mockedStorage.saveDiagram.mockResolvedValue(undefined);
+
+      const read = await getDiagram(new Request("http://localhost/api/diagrams/diagram-1"), {
+        params: Promise.resolve({ id: "diagram-1" }),
+      });
+      expect(read.status).toBe(200);
+
+      const update = await putDiagram(
+        jsonRequest("http://localhost/api/diagrams/diagram-1", "PUT", { name: "Owner rename" }),
+        { params: Promise.resolve({ id: "diagram-1" }) },
+      );
+      expect(update.status).toBe(200);
+      const saved = mockedStorage.saveDiagram.mock.calls.at(-1)?.[0];
+      expect(saved?.name).toBe("Owner rename");
+      expect(saved?.workspaceId).toBeUndefined();
+      expect(saved?.createdBy).toBeUndefined();
+      mockedStorage.getDiagram.mockResolvedValue(undefined);
     });
 
     it("returns 404 when an admin opens a diagram another member created", async () => {
@@ -743,24 +805,59 @@ describe("API route protection and workspace scoping", () => {
   });
 
   describe("folder CRUD", () => {
-    it("shows an admin their own folders plus creator-less ones in the same workspace, but not other members' or foreign legacy", async () => {
+    it("shows an admin their own, same-workspace creator-less, and workspace-less legacy/standalone folders, but not other members' or foreign workspace records", async () => {
       const scopedLegacy = makeFolder(WS1, { id: "scoped-legacy" });
       delete scopedLegacy.createdBy;
       const foreignLegacy = makeFolder(WS2, { id: "foreign-legacy" });
       delete foreignLegacy.createdBy;
+      const standalone = makeFolder("", { id: "standalone" });
+      delete standalone.workspaceId;
+      delete standalone.createdBy;
       mockedAuth.auth.mockResolvedValue(makeSession(WS1, "admin-1", "admin"));
       mockedAuth.requireMemberRole.mockResolvedValue("admin");
       mockedStorage.getFolders.mockResolvedValue([
         makeFolder(WS1, { id: "admin-own", createdBy: "admin-1" }),
         scopedLegacy,
         foreignLegacy,
+        standalone,
         makeFolder(WS1, { id: "member-folder", createdBy: "user-2" }),
       ]);
 
       const res = await getFolders(new Request("http://localhost/api/folders"));
       const json = await res.json();
 
-      expect(json.map((item: Folder) => item.id)).toEqual(["admin-own", "scoped-legacy"]);
+      expect(json.map((item: Folder) => item.id)).toEqual([
+        "admin-own",
+        "scoped-legacy",
+        "standalone",
+      ]);
+    });
+
+    it("lets admins read and update workspace-less legacy/standalone folders without rewriting ownership", async () => {
+      const standalone = makeFolder(WS1, { id: "folder-1" });
+      delete standalone.workspaceId;
+      delete standalone.createdBy;
+      mockedAuth.auth.mockResolvedValue(makeSession(WS1, "admin-1", "admin"));
+      mockedAuth.requireMemberRole.mockResolvedValue("admin");
+      mockedStorage.getFolder.mockResolvedValue(standalone);
+      mockedStorage.getFolders.mockResolvedValue([]);
+      mockedStorage.saveFolder.mockResolvedValue(undefined);
+
+      const read = await getFolder(new Request("http://localhost/api/folders/folder-1"), {
+        params: Promise.resolve({ id: "folder-1" }),
+      });
+      expect(read.status).toBe(200);
+
+      const update = await putFolder(
+        jsonRequest("http://localhost/api/folders/folder-1", "PUT", { name: "Renamed" }),
+        { params: Promise.resolve({ id: "folder-1" }) },
+      );
+      expect(update.status).toBe(200);
+      const saved = mockedStorage.saveFolder.mock.calls.at(-1)?.[0];
+      expect(saved?.name).toBe("Renamed");
+      expect(saved?.workspaceId).toBeUndefined();
+      expect(saved?.createdBy).toBeUndefined();
+      mockedStorage.getFolder.mockResolvedValue(undefined);
     });
 
     it("shows a member only the folders they created", async () => {

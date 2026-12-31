@@ -98,11 +98,12 @@ export async function getVisibilityScope(
   return { userId: session.user.id, workspaceId: canonicalSelected, role };
 }
 
-// - Standalone mode: callers skip this filter, so the single local user sees everything.
+// - Standalone mode: callers skip this filter, so the single local user sees and edits every
+//   record, including records created by workspace users.
 // - Every role: their own records (`createdBy` matches) in the selected workspace.
-// - Admin, additionally: genuinely creator-less records in that same workspace — created before
-//   accounts existed or while the app ran in standalone mode. Another member's records stay
-//   private even from an admin.
+// - Owner/admin, additionally: genuinely creator-less records in that same workspace, and
+//   workspace-less legacy/standalone records. Another member's records stay private even from
+//   an admin.
 function assertResourceAccess(
   scope: VisibilityScope,
   resource: ResourceMetadata,

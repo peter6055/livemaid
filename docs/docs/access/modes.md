@@ -64,8 +64,9 @@ You only need `DEMO_MODE=true`. LiveMaid reads it at runtime. The dashboard and 
 | Workspace  | the creator's workspace | the signed-in user |
 
 - Updates never change either field. Switching modes never reassigns records. There is no import step. There is no way to transfer ownership.
-- Standalone records have no `workspaceId`. The visibility rules never grant access to a record without one. Admins do not get an exception. After you switch to workspace mode, adopt the records if you want to see them:
+- Standalone records have no `workspaceId`. In workspace mode, owners and admins can read and write them; members cannot. You can optionally stamp them into a workspace and user with:
   `node scripts/adopt-legacy-documents.mjs --workspace-id <id> --user-id <id> [--apply]`
+- Standalone mode skips the visibility filter, so every diagram and folder is readable and writable there, including records workspace users created.
 - Demo mode never writes records. Ownership does not apply.
 
 ## Moving a deployment between modes
@@ -80,7 +81,7 @@ If you switch from workspace to standalone mode, LiveMaid turns off access contr
 
 :::
 
-You do not need to migrate anything. To show existing standalone diagrams to one specific member later, you must assign a creator to those records. LiveMaid has no endpoint for this today. So they stay admin-only.
+You do not need to migrate anything. After switching to workspace mode, owners and admins can see and edit standalone-era diagrams and folders; members cannot. To give a specific member access, assign the records to that user with `scripts/adopt-legacy-documents.mjs` and stamp them into the workspace. LiveMaid has no API endpoint for this today.
 
 ## Related
 

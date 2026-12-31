@@ -46,18 +46,30 @@ const legacyForeign = { id: "legacy-foreign", workspaceId: WS2 };
 describe("workspace/creator visibility predicate", () => {
   beforeEach(() => requireMemberRole.mockReset());
 
-  it("requires exact workspace equality before anything else", () => {
+  it("keeps scoped records behind exact workspace equality", () => {
     // Same creator, different workspace: the workspace boundary wins.
     expect(canAccessResource(member, foreignWorkspace)).toBe(false);
     expect(canAccessResource(admin, foreignWorkspace)).toBe(false);
-    // No workspace metadata is never access, even for the creator.
-    expect(canAccessResource(member, { createdBy: "user-1" })).toBe(false);
-    expect(canAccessResource(admin, { createdBy: "user-1" })).toBe(false);
-    expect(canAccessResource(member, { createdBy: "user-1", workspaceId: "" })).toBe(false);
     // Stored metadata is not case-folded into access.
     expect(canAccessResource(member, { createdBy: "user-1", workspaceId: WS1.toUpperCase() })).toBe(
       false,
     );
+  });
+
+  it("grants owners and admins workspace-less legacy/standalone records, but not members", () => {
+    const owner: VisibilityScope = { userId: "owner-1", workspaceId: WS1, role: "owner" };
+    const unscopedRecords = [
+      { createdBy: "user-1" },
+      { createdBy: null },
+      { createdBy: "stale-user" },
+      { createdBy: "user-1", workspaceId: "" },
+      { workspaceId: null },
+    ];
+    for (const record of unscopedRecords) {
+      expect(canAccessResource(admin, record)).toBe(true);
+      expect(canAccessResource(owner, record)).toBe(true);
+      expect(canAccessResource(member, record)).toBe(false);
+    }
   });
 
   it("grants the creator their records in their workspace only", () => {
@@ -114,11 +126,20 @@ describe("workspace/creator visibility predicate", () => {
     expect(canAccessResource(undefined as unknown as VisibilityScope, mine)).toBe(false);
   });
 
-  it("filters without reordering and drops foreign/legacy records", () => {
+  it("filters without reordering and includes workspace-less legacy records for admins", () => {
     const adminOwn = { id: "admin-own", createdBy: "admin-1", workspaceId: WS1 };
-    const resources = [otherMember, foreignWorkspace, mine, legacyForeign, adminOwn, legacyMine];
+    const standalone = { id: "standalone", createdBy: "user-2" };
+    const resources = [
+      otherMember,
+      foreignWorkspace,
+      mine,
+      legacyForeign,
+      adminOwn,
+      legacyMine,
+      standalone,
+    ];
     expect(filterVisibleResources(resources, member)).toEqual([mine]);
-    expect(filterVisibleResources(resources, admin)).toEqual([adminOwn, legacyMine]);
+    expect(filterVisibleResources(resources, admin)).toEqual([adminOwn, legacyMine, standalone]);
   });
 
   it("uses the generic 404 for denied diagram and folder assertions", () => {
@@ -138,6 +159,9 @@ describe("workspace/creator visibility predicate", () => {
     }
     expect(() => assertDiagramAccess(member, mine)).not.toThrow();
     expect(() => assertFolderAccess(admin, legacyMine)).not.toThrow();
+    const workspaceLess = { id: "legacy", createdBy: "former-user" };
+    expect(() => assertDiagramAccess(admin, workspaceLess)).not.toThrow();
+    expect(() => assertFolderAccess(admin, workspaceLess)).not.toThrow();
   });
 });
 
