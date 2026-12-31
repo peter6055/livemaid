@@ -4,7 +4,7 @@ name: cd/railway-pr
 # Railway's Free plan allows one volume per project and MongoDB already uses it, so
 # LiveMaid's filesystem diagrams/folders are lost on every deploy. Until the MongoDB
 # diagram/folder storage migration lands (peter6055/livemaid-project#260), archive
-# /app/data from the outgoing deployment over `railway ssh` (no LiveMaid data API),
+# /app/data from the outgoing deployment over the Railway SSH relay (no LiveMaid data API),
 # upload the archive as a GitHub artifact, and extract it after the new deployment is
 # healthy. This works in standalone, workspace and demo deployments.
 # Limits: writes between snapshot and restore are lost; /app/data/.livemaid (locks,
@@ -42,7 +42,7 @@ jobs:
         run: npm install -g @railway/cli
 
       # TEMPORARY (peter6055/livemaid-project#260): register an ephemeral SSH key for the
-      # `railway ssh` snapshot/restore steps; removed in the final always() step.
+      # SSH snapshot/restore steps; removed in the final always() step.
       - name: Setup ephemeral Railway SSH key
         run: node scripts/railway-data-snapshot.mjs setup-ssh
         env:

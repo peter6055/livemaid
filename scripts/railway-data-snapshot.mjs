@@ -4,8 +4,8 @@
 // LiveMaid stores diagrams and folders on the container filesystem, so every `railway up`
 // replaces that filesystem and loses them. Until diagram/folder storage moves to MongoDB
 // (tracked in peter6055/livemaid-project#260), CI archives /app/data from the outgoing
-// deployment with `railway ssh`, uploads it as a GitHub artifact, and extracts it into the
-// replacement container after the new deployment is healthy.
+// deployment over SSH to the Railway relay, uploads it as a GitHub artifact, and extracts it
+// into the replacement container after the new deployment is healthy.
 //
 // This is filesystem-level only and does not call any LiveMaid data API. It works in
 // standalone, workspace and demo deployments alike.
@@ -149,18 +149,18 @@ export async function cleanupSshKey({ homeDir = os.homedir() } = {}) {
   }
 }
 
-export function buildSshArgs({ projectId, environmentName, serviceName, keyPath, remoteCommand }) {
+export function buildSshArgs({ serviceInstanceId, keyPath, remoteCommand }) {
   return [
-    "ssh",
-    "-p",
-    projectId,
-    "-e",
-    environmentName,
-    "-s",
-    serviceName,
+    "-T",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "ConnectTimeout=15",
     "-i",
     keyPath,
-    "--",
+    `${serviceInstanceId}@${SSH_HOST}`,
     remoteCommand,
   ];
 }
@@ -209,24 +209,20 @@ export function parseSnapshotOutput(output) {
   return archive;
 }
 
-function defaultRailwayRunner(args, options) {
-  return spawnSync("railway", args, options);
+function defaultSshRunner(args, options) {
+  return spawnSync("ssh", args, options);
 }
 
-/** Archive /app/data from the current deployment over `railway ssh`. */
+/** Archive /app/data from the current deployment over the Railway SSH relay. */
 export function captureSnapshot({
-  projectId,
-  environmentName,
-  serviceName,
+  serviceInstanceId,
   keyPath,
   env = process.env,
-  runFn = defaultRailwayRunner,
+  runFn = defaultSshRunner,
 }) {
   const result = runFn(
     buildSshArgs({
-      projectId,
-      environmentName,
-      serviceName,
+      serviceInstanceId,
       keyPath,
       remoteCommand: snapshotRemoteCommand(),
     }),
@@ -239,26 +235,22 @@ export function captureSnapshot({
   );
   if (result.status !== 0) {
     const reason = result.error?.message ?? result.signal ?? `exit ${result.status}`;
-    throw new Error(`railway ssh snapshot failed (${reason}): ${outputOf(result)}`);
+    throw new Error(`SSH snapshot failed (${reason}): ${outputOf(result)}`);
   }
   return parseSnapshotOutput(typeof result.stdout === "string" ? result.stdout : "");
 }
 
-/** Extract a snapshot archive into the target deployment over `railway ssh`. */
+/** Extract a snapshot archive into the target deployment over the Railway SSH relay. */
 export function restoreSnapshot({
-  projectId,
-  environmentName,
-  serviceName,
+  serviceInstanceId,
   keyPath,
   archive,
   env = process.env,
-  runFn = defaultRailwayRunner,
+  runFn = defaultSshRunner,
 }) {
   const result = runFn(
     buildSshArgs({
-      projectId,
-      environmentName,
-      serviceName,
+      serviceInstanceId,
       keyPath,
       remoteCommand: restoreRemoteCommand(),
     }),
@@ -272,9 +264,20 @@ export function restoreSnapshot({
   );
   if (result.status !== 0) {
     const reason = result.error?.message ?? result.signal ?? `exit ${result.status}`;
-    throw new Error(`railway ssh restore failed (${reason}): ${outputOf(result)}`);
+    throw new Error(`SSH restore failed (${reason}): ${outputOf(result)}`);
   }
   return { bytes: archive.length };
+}
+
+export async function resolveServiceInstanceId({ tokenInfo, environmentId, serviceId }) {
+  const data = await gql(
+    tokenInfo,
+    `query serviceInstance($environmentId: String!, $serviceId: String!) {
+      serviceInstance(environmentId: $environmentId, serviceId: $serviceId) { id }
+    }`,
+    { environmentId, serviceId },
+  );
+  return data.serviceInstance.id;
 }
 
 export async function resolveSnapshotTarget({
@@ -410,6 +413,7 @@ export async function runSnapshot({
   listEnvironmentsFn = listEnvironments,
   domainFn = fetchServiceDomain,
   listDeploymentsFn = listDeployments,
+  resolveServiceInstanceIdFn = resolveServiceInstanceId,
   captureFn = captureSnapshot,
   wakeFn = wakeDeployment,
 }) {
@@ -460,10 +464,13 @@ export async function runSnapshot({
   }
 
   await wakeFn({ baseUrl: target.baseUrl, fetchImpl, delayFn });
+  const serviceInstanceId = await resolveServiceInstanceIdFn({
+    tokenInfo,
+    environmentId: target.environmentId,
+    serviceId,
+  });
   const archive = captureFn({
-    projectId,
-    environmentName: target.environmentName,
-    serviceName,
+    serviceInstanceId,
     keyPath,
     env,
   });
@@ -489,6 +496,7 @@ export async function runRestore({
   listEnvironmentsFn = listEnvironments,
   domainFn = fetchServiceDomain,
   listDeploymentsFn = listDeployments,
+  resolveServiceInstanceIdFn = resolveServiceInstanceId,
   restoreFn = restoreSnapshot,
 }) {
   if (!fs.existsSync(file)) {
@@ -543,10 +551,13 @@ export async function runRestore({
   console.log(`New deployment ${deployment.id ?? "(unknown)"} is healthy; restoring snapshot`);
 
   const archive = Buffer.from(snapshot.archiveBase64, "base64");
+  const serviceInstanceId = await resolveServiceInstanceIdFn({
+    tokenInfo,
+    environmentId: target.environmentId,
+    serviceId,
+  });
   const stats = restoreFn({
-    projectId,
-    environmentName: target.environmentName,
-    serviceName,
+    serviceInstanceId,
     keyPath,
     archive,
     env,

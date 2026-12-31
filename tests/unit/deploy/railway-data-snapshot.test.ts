@@ -24,26 +24,20 @@ const {
 } = (await import("../../../scripts/railway-data-snapshot.mjs")) as {
   parseSnapshotOutput: (output: string) => Buffer;
   buildSshArgs: (options: {
-    projectId: string;
-    environmentName: string;
-    serviceName: string;
+    serviceInstanceId: string;
     keyPath: string;
     remoteCommand: string;
   }) => string[];
   snapshotRemoteCommand: () => string;
   restoreRemoteCommand: () => string;
   captureSnapshot: (options: {
-    projectId: string;
-    environmentName: string;
-    serviceName: string;
+    serviceInstanceId: string;
     keyPath: string;
     env?: Record<string, string | undefined>;
     runFn?: RunFn;
   }) => Buffer;
   restoreSnapshot: (options: {
-    projectId: string;
-    environmentName: string;
-    serviceName: string;
+    serviceInstanceId: string;
     keyPath: string;
     archive: Buffer;
     env?: Record<string, string | undefined>;
@@ -112,26 +106,24 @@ describe("parseSnapshotOutput", () => {
 });
 
 describe("SSH command construction", () => {
-  it("passes project, environment, service, key and remote command to railway ssh", () => {
+  it("builds a non-interactive direct SSH relay invocation", () => {
     expect(
       buildSshArgs({
-        projectId: "project-1",
-        environmentName: "livemaid-pr-158",
-        serviceName: "livemaid",
+        serviceInstanceId: "instance-1",
         keyPath: "/home/runner/.ssh/id_ed25519",
         remoteCommand: "echo hi",
       }),
     ).toEqual([
-      "ssh",
-      "-p",
-      "project-1",
-      "-e",
-      "livemaid-pr-158",
-      "-s",
-      "livemaid",
+      "-T",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      "ConnectTimeout=15",
       "-i",
       "/home/runner/.ssh/id_ed25519",
-      "--",
+      "instance-1@ssh.railway.com",
       "echo hi",
     ]);
   });
@@ -155,9 +147,7 @@ describe("SSH command construction", () => {
 
 describe("captureSnapshot and restoreSnapshot", () => {
   const baseOptions = {
-    projectId: "project-1",
-    environmentName: "livemaid-pr-158",
-    serviceName: "livemaid",
+    serviceInstanceId: "instance-1",
     keyPath: "/tmp/key",
   };
 
@@ -173,7 +163,7 @@ describe("captureSnapshot and restoreSnapshot", () => {
     const result = captureSnapshot({ ...baseOptions, runFn });
     expect(result).toEqual(archive);
     expect(calls).toHaveLength(1);
-    expect(calls[0].args).toContain("--");
+    expect(calls[0].args).toContain("instance-1@ssh.railway.com");
     expect(calls[0].args.at(-1)).toContain("tar czf");
   });
 
