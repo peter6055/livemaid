@@ -64,7 +64,7 @@ jobs:
           name: railway-data-snapshot-sandbox
           path: /tmp/livemaid-sandbox.json
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 1
 
       - name: Repoint sandbox to off-peak region
         run: node scripts/railway-repoint-region.mjs

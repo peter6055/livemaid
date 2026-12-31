@@ -65,7 +65,7 @@ jobs:
           name: railway-data-snapshot-pr-${{ github.event.pull_request.number }}
           path: /tmp/livemaid-pr-${{ github.event.pull_request.number }}.json
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 1
 
       - name: Resolve off-peak region and deploy PR environment
         run: node scripts/railway-deploy-pr.mjs

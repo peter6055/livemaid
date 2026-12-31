@@ -92,12 +92,7 @@ export async function setupSshKey({ homeDir = os.homedir() } = {}) {
       `ssh-keyscan ${SSH_HOST} failed (outbound SSH port 22 may be blocked): ${outputOf(scanned)}`,
     );
   }
-  const existingKnownHosts = fs.existsSync(paths.knownHostsPath)
-    ? fs.readFileSync(paths.knownHostsPath, "utf8")
-    : "";
-  if (!existingKnownHosts.includes(SSH_HOST)) {
-    fs.appendFileSync(paths.knownHostsPath, scanned.stdout, { mode: 0o600 });
-  }
+  fs.appendFileSync(paths.knownHostsPath, scanned.stdout, { mode: 0o600 });
 
   // Register through GraphQL rather than `railway ssh keys add`; the CLI path hit Railway's
   // rate-limited endpoint after a couple of workflow runs.
