@@ -54,12 +54,12 @@ networks:
 
 ## Configure and start
 
-1. Setup environment variables for livemiad compose. See [environment variables](./environment-variables) for the full list. Workspace mode also requires the `AUTH_OIDC_*` variables.
+1. Setup environment variables for livemiad compose. See [environment variables](./environment-variables) for the full list. `BASE_URL` must exactly match the address you open in the browser, including the scheme and port. Workspace mode also requires the `AUTH_OIDC_*` variables.
 
    ```dotenv
    MODE=STANDALONE
 
-   BASE_URL=https://example.com
+   BASE_URL=http://your-server:3000
 
    MONGODB_URI=mongodb://mongo:27017/livemaid
    ```
