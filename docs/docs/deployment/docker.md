@@ -54,10 +54,10 @@ networks:
 
 ## Configure and start
 
-1. Setup environment variables for livemiad compose. See [environment variables](./environment-variables) for the full list.
+1. Setup environment variables for livemiad compose. See [environment variables](./environment-variables) for the full list. Workspace mode also requires the `AUTH_OIDC_*` variables.
 
    ```dotenv
-   MODE=WORKSPACE
+   MODE=STANDALONE
 
    BASE_URL=https://example.com
 
