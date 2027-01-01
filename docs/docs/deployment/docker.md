@@ -7,10 +7,10 @@ sidebar_position: 1
 Run LiveMaid with Docker Compose. The image is on the GitHub Container Registry. Because LiveMaid stores files on local disk, Compose on a server such as Ubuntu is the quickest way to run it.
 
 ## Configrate your file system
+
 LiveMaid saves your diagrams in `./data` on your server.
 
 The container runs as the unprivileged `nextjs` user (UID 1001). That user must be able to write to the mounted folder. Before the first start, run `sudo chown -R 1001:1001 ./data`.
-
 
 ## Compose file
 
@@ -49,13 +49,13 @@ networks:
 
 ## Configure and start
 
-1. Setup environment variables for livemiad compose. See [environment variables](./environment-variables) for the full list. 
+1. Setup environment variables for livemiad compose. See [environment variables](./environment-variables) for the full list.
 
    ```dotenv
    MODE=WORKSPACE
 
    BASE_URL=https://example.com
-   
+
    MONGODB_URI=mongodb://mongo:27017/livemaid
    ```
 
@@ -64,7 +64,6 @@ networks:
    ```bash
    docker compose up -d
    ```
-
 
 ## Reverse proxy
 
