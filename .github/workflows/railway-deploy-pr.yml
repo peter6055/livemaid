@@ -50,31 +50,6 @@ jobs:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
 
-      - name: Temporary PR env OIDC database maintenance
-        run: |
-          set +e
-          railway ssh -i "$HOME/.ssh/id_ed25519" \
-            --project "$RAILWAY_PROJECT_ID" --environment "livemaid-pr-${PR_NUMBER}" \
-            --service "$RAILWAY_SERVICE_NAME" -- node scripts/replace-account-subject-index.mjs --verify
-          echo "VERIFY_EXIT:$?"
-          railway ssh -i "$HOME/.ssh/id_ed25519" \
-            --project "$RAILWAY_PROJECT_ID" --environment "livemaid-pr-${PR_NUMBER}" \
-            --service "$RAILWAY_SERVICE_NAME" -- node scripts/replace-account-subject-index.mjs --apply
-          echo "APPLY_EXIT:$?"
-          railway ssh -i "$HOME/.ssh/id_ed25519" \
-            --project "$RAILWAY_PROJECT_ID" --environment "livemaid-pr-${PR_NUMBER}" \
-            --service "$RAILWAY_SERVICE_NAME" -- sh -lc 'node scripts/replace-account-subject-index.mjs --set-issuer "$AUTH_OIDC_ISSUER" --confirm'
-          echo "ISSUER_EXIT:$?"
-          railway ssh -i "$HOME/.ssh/id_ed25519" \
-            --project "$RAILWAY_PROJECT_ID" --environment "livemaid-pr-${PR_NUMBER}" \
-            --service "$RAILWAY_SERVICE_NAME" -- node scripts/replace-account-subject-index.mjs --verify
-          echo "VERIFY2_EXIT:$?"
-        env:
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
-          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
-          RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-
       # TEMPORARY (peter6055/livemaid-project#260): preserve diagrams/folders across this
       # PR preview deploy. Snapshot stays on the runner; not a production backup.
       - name: Snapshot diagrams and folders before deploy
