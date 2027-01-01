@@ -140,9 +140,8 @@ function expectRevoked(response: Response, names: string[]) {
 
 describe("proxy with real Auth.js session revalidation", () => {
   beforeEach(() => {
-    vi.stubEnv("DEMO_MODE", "false");
     vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("WORKSPACES_ENABLED", "true");
+    vi.stubEnv("MODE", "WORKSPACE");
     vi.stubEnv("MONGODB_URI", "mongodb://localhost/unused_e2e_auth");
     vi.stubEnv("AUTH_OIDC_ISSUER", "https://idp.example.test");
     vi.stubEnv("AUTH_OIDC_CLIENT_ID", "test-client");

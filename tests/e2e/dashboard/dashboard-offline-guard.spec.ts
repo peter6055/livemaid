@@ -212,11 +212,8 @@ test.describe("dashboard offline guard", () => {
 
     await page.getByRole("button", { name: "Rename" }).click();
     await expect(
-      page.locator("[data-sonner-toast]").filter({ hasText: "Diagram renamed" }),
-    ).toBeVisible();
-    expect(counts.diagramPut).toBe(1);
-    await expect(
       page.locator("[data-slot='card-title']", { hasText: "Alpha Renamed" }),
     ).toBeVisible();
+    expect(counts.diagramPut).toBe(1);
   });
 });

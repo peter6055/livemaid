@@ -20,7 +20,7 @@ export function areOidcCredentialsConfigured(): boolean {
 
 // Demo mode is read-only and never uses the user layer.
 export function workspacesRequested(): boolean {
-  return !isDemoMode() && envTruthy(process.env.WORKSPACES_ENABLED);
+  return !isDemoMode() && process.env.MODE?.trim().toUpperCase() === "WORKSPACE";
 }
 
 /**

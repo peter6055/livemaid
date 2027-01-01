@@ -2,11 +2,11 @@
 // the routes can both depend on it without an auth → journal → storage → routeAuth cycle.
 //
 // Workspace records follow workspace equality + creator ownership; an owner/admin additionally
-// reaches genuinely creator-less records in that same workspace. Owners and admins can also
-// read/write workspace-less legacy/standalone records (records created before workspaces or in
-// standalone mode); members cannot. Membership alone never exposes another member's records.
-// Standalone mode skips this filter entirely, so every record (including workspace records) is
-// readable and writable there.
+// reaches genuinely creator-less records in that same workspace. Workspace-less records are
+// readable/writable by their exact creator in any role, or by an owner/admin only when genuinely
+// creator-less; another real creator or malformed creator denies everyone else. Membership alone
+// never exposes another member's records. Standalone mode skips this filter entirely, so every
+// record (including workspace records) is readable and writable there.
 
 export type VisibilityScope = {
   userId: string;
@@ -38,15 +38,16 @@ function isPrivileged(scope: VisibilityScope): boolean {
 export function canAccessResource(scope: VisibilityScope, resource: ResourceMetadata): boolean {
   if (!isValidScope(scope)) return false;
 
-  // Legacy/standalone records carry no workspaceId (normalization maps missing/non-string to
-  // undefined; an empty string is also unscoped). Owners and admins may read and write them;
-  // members cannot.
+  // Workspace-less legacy/standalone records carry no workspaceId (missing, null or ""). Their
+  // exact creator reaches them in any role; owners/admins only reach genuinely creator-less
+  // records, never another real creator or a malformed non-null createdBy.
   if (
     resource.workspaceId === undefined ||
     resource.workspaceId === null ||
     resource.workspaceId === ""
   ) {
-    return isPrivileged(scope);
+    if (isRealCreator(resource.createdBy)) return resource.createdBy === scope.userId;
+    return isPrivileged(scope) && (resource.createdBy === undefined || resource.createdBy === null);
   }
 
   // Workspace equality comes first for scoped records. Missing, empty or foreign workspace

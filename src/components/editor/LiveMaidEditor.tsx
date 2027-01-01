@@ -68,6 +68,7 @@ import {
   Type,
   Hash,
   Copy,
+  Download,
   PanelLeftClose,
   PanelLeftOpen,
   FileQuestion,
@@ -4443,14 +4444,15 @@ export function LiveMaidEditor({
       type: doc.type,
       folderId: doc.folderId ?? null,
     });
+    if (!saved) {
+      toast.error("Could not prepare the duplicate. Save or copy your changes and try again.");
+      return null;
+    }
 
-    // If storage was unavailable, navigate without a token: the page copies the live source
-    // instead of erroring on an absent snapshot.
-    const tokenQuery = saved ? `?token=${encodeURIComponent(token)}` : "";
     return appUrl(
       workspaceId
-        ? `/workspace/${workspaceId}/editor/${doc.id}/duplicate${tokenQuery}`
-        : `/editor/${doc.id}/duplicate${tokenQuery}`,
+        ? `/workspace/${workspaceId}/editor/${doc.id}/duplicate?token=${encodeURIComponent(token)}`
+        : `/editor/${doc.id}/duplicate?token=${encodeURIComponent(token)}`,
     );
   };
 
@@ -4802,6 +4804,7 @@ export function LiveMaidEditor({
   }
 
   const currentType = determineDiagramType(code);
+  const recoveredDraftCode = unavailable && code.trim().length > 0 ? code : null;
 
   const sortedHistory = [...(doc?.versionHistory ?? [])].sort(
     (a, b) =>
@@ -5688,7 +5691,61 @@ export function LiveMaidEditor({
                 : "Return to the workspace."}
             </DialogDescription>
           </DialogHeader>
+          {recoveredDraftCode && (
+            <div className="min-w-0">
+              <p className="mb-1.5 text-xs font-medium text-muted-foreground">
+                Recovered unsaved draft
+              </p>
+              <pre
+                data-testid="recovered-draft-code"
+                className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/40 p-3 font-mono text-xs"
+              >
+                {recoveredDraftCode}
+              </pre>
+            </div>
+          )}
           <DialogFooter>
+            {recoveredDraftCode && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(recoveredDraftCode);
+                      toast.success("Recovered code copied");
+                    } catch {
+                      toast.error("Could not copy recovered code");
+                    }
+                  }}
+                >
+                  <Copy className="w-4 h-4" />
+                  Copy Code
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const blob = new Blob([recoveredDraftCode], {
+                      type: "text/plain;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement("a");
+                    link.href = url;
+                    const base =
+                      (doc?.name ?? "recovered-diagram")
+                        .replace(/[^\w.-]+/g, "_")
+                        .replace(/^_+|_+$/g, "") || "recovered-diagram";
+                    link.download = `${base}.mmd`;
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download className="w-4 h-4" />
+                  Download .mmd
+                </Button>
+              </>
+            )}
             <Button
               variant="outline"
               onClick={() => {

@@ -93,6 +93,28 @@ test.describe("dashboard card actions menu", () => {
     await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
   });
 
+  test("grid card menu is revealed by keyboard focus and on small touch screens", async ({
+    page,
+  }) => {
+    await mockDashboard(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    const card = page.locator("[data-diagram-id='diagram-alpha']");
+    await expect(card).toBeVisible();
+    const menuButton = card.getByRole("button", { name: "Card actions" });
+    const menuContainer = menuButton.locator("..");
+    await expect(menuContainer).toHaveCSS("opacity", "0");
+    await card.getByRole("link").focus();
+    await page.keyboard.press("Tab");
+    await expect(menuButton).toBeFocused();
+    await expect(menuContainer).toHaveCSS("opacity", "1");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.mouse.move(1, 1);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(menuContainer).toHaveCSS("opacity", "1");
+  });
+
   test("diagram move submenu shows Empty when there are no destinations", async ({ page }) => {
     await mockDashboard(page, []);
     await page.setViewportSize({ width: 1440, height: 900 });

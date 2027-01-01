@@ -31,7 +31,7 @@ export default async function globalSetup() {
         ...process.env,
         BASE_URL: baseURL,
         AUTH_URL: "",
-        WORKSPACES_ENABLED: "false",
+        MODE: "STANDALONE",
         AUTH_OIDC_ISSUER: "",
         AUTH_OIDC_CLIENT_ID: "",
         AUTH_OIDC_CLIENT_SECRET: "",

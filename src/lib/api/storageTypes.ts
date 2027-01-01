@@ -92,7 +92,7 @@ export interface Folder {
 
 // Whether the app runs in read-only demo mode. Read here once so every backend (and the API routes
 // that return 403s for writes) shares a single source of truth.
-export const IS_DEMO_MODE = process.env.DEMO_MODE === "true";
+export const IS_DEMO_MODE = process.env.MODE?.trim().toUpperCase() === "DEMO";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -105,6 +105,16 @@ function normalizeCreatedBy(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value === "string") return value;
   return "";
+}
+
+// Non-null non-string workspace ids become this stable non-matching marker instead of undefined, so
+// malformed records can never turn into workspace-less legacy data visible to workspace admins.
+export const INVALID_WORKSPACE_ID = "\u0000invalid";
+
+function normalizeWorkspaceId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return value;
+  return INVALID_WORKSPACE_ID;
 }
 
 // Mermaid sequence-diagram statement keywords that are not message lines.
@@ -282,7 +292,7 @@ export function normalizeDiagramDocument(
     code: raw.code || "",
     type: raw.type || "flowchart",
     folderId: typeof raw.folderId === "string" ? raw.folderId : null,
-    workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : undefined,
+    workspaceId: normalizeWorkspaceId(raw.workspaceId),
     createdBy: normalizeCreatedBy(raw.createdBy),
     starred: Boolean(raw.starred),
     starredAt: typeof raw.starredAt === "string" ? raw.starredAt : null,
@@ -299,7 +309,7 @@ export function normalizeFolder(
     id: raw.id || "",
     name: raw.name || "Untitled Folder",
     parentId: typeof raw.parentId === "string" ? raw.parentId : null,
-    workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : undefined,
+    workspaceId: normalizeWorkspaceId(raw.workspaceId),
     createdBy: normalizeCreatedBy(raw.createdBy),
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),

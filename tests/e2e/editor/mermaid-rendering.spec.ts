@@ -52,7 +52,7 @@ test.describe("Mermaid rendering", () => {
     request,
   }) => {
     test.setTimeout(180_000);
-    // The exact immutable asset is served by the app itself, with its own
+    // The exact self-contained asset is served by the app itself, with its own
     // response CSP and no inherited X-Frame-Options, and the header hash is the
     // hash of the script the frame actually runs.
     const asset = await request.get("/renderer/mermaid.html");

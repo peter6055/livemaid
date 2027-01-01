@@ -36,6 +36,39 @@ const DEFAULT_SESSION_COOKIE = "next-auth.session-token";
 const SIGNIN_ACTION = "/signin/oidc";
 const CALLBACK_ACTION = "/callback/oidc";
 const PRELOGIN_REVOKE_OPERATION = "prelogin-revoke";
+const MAX_AUTH_BODY_BYTES = 64 * 1024;
+
+class BodyTooLargeError extends Error {}
+
+/** Count actual streamed bytes and cancel the source as soon as the cap is exceeded. */
+async function readBoundedBody(request: NextRequest, maxBytes: number): Promise<string> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+    throw new BodyTooLargeError();
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      void reader.cancel().catch(() => {});
+      throw new BodyTooLargeError();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
 
 type AuthCookie = NonNullable<ResponseInternal["cookies"]>[number];
 type AuthCookieOptions = AuthCookie["options"];
@@ -92,6 +125,10 @@ function unavailable(): Response {
 
 function forbidden(): Response {
   return Response.json({ error: "Forbidden" }, { status: 403 });
+}
+
+function tooLarge(): Response {
+  return Response.json({ error: "Request body too large" }, { status: 413 });
 }
 
 function cookieName(fragment: string): string {
@@ -292,7 +329,12 @@ async function handleSignIn(
 ): Promise<Response> {
   if (!hasTrustedOrigin(request)) return forbidden();
 
-  const body = await request.text();
+  let body: string;
+  try {
+    body = await readBoundedBody(request, MAX_AUTH_BODY_BYTES);
+  } catch (error) {
+    return error instanceof BodyTooLargeError ? tooLarge() : unavailable();
+  }
   const state = createLoginState(originalCookies, returnRedirect);
   return requestState.run(state, async () => {
     try {
@@ -330,7 +372,14 @@ async function handleSignIn(
 }
 
 async function handleCallback(request: NextRequest, originalCookies: string): Promise<Response> {
-  const body = request.method === "POST" ? await request.text() : undefined;
+  let body: string | undefined;
+  if (request.method === "POST") {
+    try {
+      body = await readBoundedBody(request, MAX_AUTH_BODY_BYTES);
+    } catch (error) {
+      return error instanceof BodyTooLargeError ? tooLarge() : unavailable();
+    }
+  }
   const state = createLoginState(originalCookies, request.headers.has("x-auth-return-redirect"));
   return requestState.run(state, async () => {
     try {

@@ -41,7 +41,7 @@ For Docker, use Docker Engine with Docker Compose. The published container image
 
 - **Local development:** Run `npm install`, then `npm run dev`. Open [http://localhost:3434](http://localhost:3434). See [Contributing](./project/contributing) for the full workflow.
 - **Docker:** Run the image `ghcr.io/peter6055/livemaid:latest`. Mount `./data` so LiveMaid saves your data. See [Quick start](./deployment/docker).
-- **Read-only showcase:** Set `DEMO_MODE=true` and mount `./demo`. See [Demo mode](./access/modes#demo-mode).
+- **Read-only showcase:** Set `MODE=DEMO` and mount `./demo`. See [Demo mode](./access/modes#how-the-mode-is-chosen).
 
 ## Tech stack
 

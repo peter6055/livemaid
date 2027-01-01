@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
+  INVALID_WORKSPACE_ID,
   normalizeDiagramDocument,
   normalizeFolder,
   type DiagramDocument,
   type Folder,
 } from "@/lib/api/storageTypes";
+import { canAccessResource, type VisibilityScope } from "@/lib/auth/visibility";
 
 // #231: parsing must never turn malformed ownership into the creator-less legacy shape. These tests
 // exercise the behavior through the two public normalizers; the helper itself stays private.
@@ -145,6 +147,101 @@ describe("createdBy normalization (folder)", () => {
       expect(twice, "second normalization changed the folder").toEqual(once);
       expect(snapshot(raw), "normalization mutated the raw input").toBe(before);
       expect(typeof once.createdBy === "string" || once.createdBy === undefined).toBe(true);
+    }
+  });
+});
+
+const WORKSPACE = "6b0035ed9681f63044d91917";
+const SCOPES: VisibilityScope[] = [
+  { userId: "user-1", workspaceId: WORKSPACE, role: "member" },
+  { userId: "user-1", workspaceId: WORKSPACE, role: "admin" },
+  { userId: "user-1", workspaceId: WORKSPACE, role: "owner" },
+  { userId: "other-user", workspaceId: "6af948aebc57a59c868280b9", role: "admin" },
+];
+const MALFORMED_WORKSPACE_IDS: unknown[] = [
+  42,
+  0,
+  -1,
+  3.14,
+  false,
+  true,
+  {},
+  [],
+  { id: WORKSPACE },
+];
+
+function withWorkspaceId(
+  raw: Record<string, unknown>,
+  workspaceId: unknown,
+): Record<string, unknown> {
+  const copy = { ...raw };
+  if (workspaceId === undefined) delete copy.workspaceId;
+  else copy.workspaceId = workspaceId;
+  return copy;
+}
+
+describe("workspaceId normalization (diagram)", () => {
+  it("maps missing or nullish workspace ids to undefined and preserves strings", () => {
+    for (const workspaceId of [undefined, null]) {
+      const normalized = normalizeDiagramDocument(
+        withWorkspaceId(diagramRaw("user-1"), workspaceId),
+      );
+      expect(normalized.workspaceId).toBeUndefined();
+    }
+    for (const workspaceId of ["", WORKSPACE, "not-a-hex-workspace", INVALID_WORKSPACE_ID]) {
+      const normalized = normalizeDiagramDocument(
+        withWorkspaceId(diagramRaw("user-1"), workspaceId),
+      );
+      expect(normalized.workspaceId).toBe(workspaceId);
+    }
+  });
+
+  it("preserves malformed non-string workspace ids as a non-matching sentinel", () => {
+    for (const workspaceId of MALFORMED_WORKSPACE_IDS) {
+      for (const createdBy of ["user-1", undefined]) {
+        const normalized = normalizeDiagramDocument(
+          withWorkspaceId(diagramRaw(createdBy), workspaceId),
+        );
+        expect(normalized.workspaceId).toBe(INVALID_WORKSPACE_ID);
+        expect(normalized.workspaceId).not.toBeUndefined();
+        for (const scope of SCOPES) {
+          expect(
+            canAccessResource(scope, normalized),
+            `${JSON.stringify({ workspaceId, createdBy, role: scope.role })}`,
+          ).toBe(false);
+        }
+        expect(normalizeDiagramDocument(normalized).workspaceId).toBe(INVALID_WORKSPACE_ID);
+      }
+    }
+  });
+});
+
+describe("workspaceId normalization (folder)", () => {
+  it("maps missing or nullish workspace ids to undefined and preserves strings", () => {
+    for (const workspaceId of [undefined, null]) {
+      const normalized = normalizeFolder(withWorkspaceId(folderRaw("user-1"), workspaceId));
+      expect(normalized.workspaceId).toBeUndefined();
+    }
+    for (const workspaceId of ["", WORKSPACE, "not-a-hex-workspace", INVALID_WORKSPACE_ID]) {
+      const normalized = normalizeFolder(withWorkspaceId(folderRaw("user-1"), workspaceId));
+      expect(normalized.workspaceId).toBe(workspaceId);
+    }
+  });
+
+  it("preserves malformed non-string workspace ids as a non-matching sentinel", () => {
+    for (const workspaceId of MALFORMED_WORKSPACE_IDS) {
+      for (const createdBy of ["user-1", undefined]) {
+        const normalized = normalizeFolder(withWorkspaceId(folderRaw(createdBy), workspaceId));
+        expect(normalized.workspaceId).toBe(INVALID_WORKSPACE_ID);
+        expect(normalized.workspaceId).not.toBeUndefined();
+        for (const scope of SCOPES) {
+          expect(
+            canAccessResource(scope, normalized),
+            `${JSON.stringify({ workspaceId, createdBy, role: scope.role })}`,
+          ).toBe(false);
+        }
+        expect(normalizeFolder(normalized).workspaceId).toBe(INVALID_WORKSPACE_ID);
+      }
     }
   });
 });

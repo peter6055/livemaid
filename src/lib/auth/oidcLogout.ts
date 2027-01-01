@@ -51,6 +51,21 @@ export type OidcLogoutEvent = {
 
 type Discovery = { jwks_uri: string };
 
+function validJwksUri(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:") return true;
+    return (
+      url.protocol === "http:" &&
+      process.env.NODE_ENV !== "production" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
+
 const discoveryCache = new Map<string, { value: Discovery; at: number }>();
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
@@ -82,6 +97,9 @@ async function readDiscovery(issuer: string): Promise<Discovery> {
   if (typeof body.jwks_uri !== "string" || !body.jwks_uri) {
     throw new OidcLogoutUnavailableError("OIDC discovery has no jwks_uri");
   }
+  if (!validJwksUri(body.jwks_uri)) {
+    throw new OidcLogoutUnavailableError("OIDC discovery jwks_uri must use HTTPS");
+  }
   const value = { jwks_uri: body.jwks_uri };
   discoveryCache.set(issuer, { value, at: Date.now() });
   return value;
@@ -109,6 +127,8 @@ function audienceMatches(aud: unknown, clientId: string): boolean {
 /**
  * Validate the bounded logout token profile: configured issuer and client audience, explicit
  * RS256, 120s iat freshness, the backchannel-logout event, nonempty jti+sub and no nonce.
+ * `sid`-only tokens are rejected because no OIDC session id mapping is stored for accounts;
+ * subject resolution is provider-dependent on `sub` until that linkage exists.
  */
 export async function verifyOidcLogoutToken(token: string): Promise<OidcLogoutEvent> {
   if (typeof token !== "string" || token.length === 0 || token.length > 16_384) {
@@ -147,7 +167,10 @@ export async function verifyOidcLogoutToken(token: string): Promise<OidcLogoutEv
   }
   const subject = payload.sub;
   if (typeof subject !== "string" || subject.length === 0) {
-    throw new OidcLogoutInvalidError("Logout token has no subject");
+    // sid-only logout would require an OIDC session id to account mapping that is not stored.
+    throw new OidcLogoutInvalidError(
+      "Logout token has no subject; sid-only tokens are unsupported",
+    );
   }
   if ("nonce" in payload) throw new OidcLogoutInvalidError("Logout token must not carry nonce");
   const events = payload.events;

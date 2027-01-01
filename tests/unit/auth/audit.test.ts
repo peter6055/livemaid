@@ -230,7 +230,7 @@ describe("audit", () => {
     lockRows.length = 0;
     journal.record = null;
     anchorRef.current = null;
-    delete process.env.DEMO_MODE;
+    delete process.env.MODE;
     delete process.env.AUDIT_IP_PEPPER;
     delete process.env.AUDIT_STORE_ID;
     delete process.env.AUDIT_INTEGRITY_KEYRING_FILE;
@@ -243,7 +243,7 @@ describe("audit", () => {
   });
 
   afterEach(() => {
-    delete process.env.DEMO_MODE;
+    delete process.env.MODE;
     delete process.env.AUDIT_IP_PEPPER;
     delete process.env.AUDIT_STORE_ID;
     delete process.env.AUDIT_INTEGRITY_KEYRING_FILE;
@@ -335,7 +335,7 @@ describe("audit", () => {
   });
 
   it("skips writing audit logs in demo mode", async () => {
-    process.env.DEMO_MODE = "true";
+    process.env.MODE = "DEMO";
     await writeAuditLog(receiptFor("op-demo", null));
     expect(auditLogs).toHaveLength(0);
   });

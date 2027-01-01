@@ -848,7 +848,19 @@ export default function Dashboard({
       const newDoc = await res.json();
       if (!isCurrentClientLifetime(lifetime)) return;
       // Open only once the diagram exists, so no blank tab waits on a slow create.
-      window.open(appUrl(`/editor/${newDoc.id}`), "_blank", "noopener,noreferrer");
+      const editorUrl = appUrl(`/editor/${newDoc.id}`);
+      const opened = window.open(editorUrl, "_blank");
+      if (opened) {
+        opened.opener = null;
+      } else {
+        toast.success("Diagram created", {
+          description: "Your browser blocked the editor tab.",
+          action: {
+            label: "Open editor",
+            onClick: () => window.location.assign(editorUrl),
+          },
+        });
+      }
       broadcastDashboardRefresh();
       await waitForRefresh(lifetime.signal);
       if (isCurrentClientLifetime(lifetime)) setIsCreateOpen(false);

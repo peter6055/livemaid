@@ -4,15 +4,13 @@ This document describes LiveMaid's authentication modes, the workspace data mode
 
 ## Runtime modes
 
-Auth state is determined by environment variables: `WORKSPACES_ENABLED`, `MONGODB_URI`, and `AUTH_OIDC_*`. `AUTH_SECRET` and `AUDIT_IP_PEPPER` are generated automatically and persisted under `data/.livemaid/`.
-
-`DEMO_MODE=true` takes precedence over these settings and always bypasses authentication.
+Auth state is determined by `MODE` (`STANDALONE`, `DEMO`, or `WORKSPACE`; defaults to `STANDALONE`), plus `MONGODB_URI` and `AUTH_OIDC_*` for workspace mode. `AUTH_SECRET` and `AUDIT_IP_PEPPER` are generated automatically and persisted under `data/.livemaid/`.
 
 Local development uses a single `.env` file (copy from `.env.example`). Do not use `.env.local`.
 
-### No auth / local mode (workspace mode disabled)
+### Standalone mode (`MODE=STANDALONE`, default)
 
-Active when `WORKSPACES_ENABLED` is unset/false, `MONGODB_URI` is missing, or any OIDC credential is missing.
+Active when `MODE` is unset or `STANDALONE`.
 
 Behavior:
 
@@ -23,11 +21,11 @@ Behavior:
 - New comments are stored with `authorId: "anonymous"` and no `authorName`; the UI labels them
   "Standalone User".
 - URLs are flat: `/`, `/editor/{id}`, `/editor/{id}/duplicate`.
-- Writes are allowed unless `DEMO_MODE=true`.
+- Writes are allowed.
 
-### Auth / workspaces mode (workspace mode enabled)
+### Auth / workspaces mode (`MODE=WORKSPACE`)
 
-Active when `WORKSPACES_ENABLED` is truthy (`true` / `1` / `yes`) and `MONGODB_URI` plus all three `AUTH_OIDC_*` values are set. Restart the process after changing these.
+Active when `MODE=WORKSPACE`. Auth is enabled even when `MONGODB_URI` or the three `AUTH_OIDC_*` values are missing, so a partial configuration fails closed instead of serving on-disk data anonymously. Restart the process after changing these.
 
 Behavior:
 
@@ -48,12 +46,12 @@ Behavior:
 
 Every membership grant/revocation (invite, role change, remove/cancel) is one serialized service operation (`mutateMembership`/`inviteMember` in `src/lib/auth/invites.ts`) under the durable `workspace:<24-hex>` security lock. The service re-reads the enabled actor, the workspace, the scoped target and the surviving usable admins _after_ acquiring the lock, so two concurrent last-admin changes cannot both pass the guard. Admission denials and identical-role no-ops leave the membership and its `updatedAt` unchanged and write no success audit; a real change is one conditional write followed by exactly one audit row. An uncertain lock/write outcome keeps exclusion until operator recovery — see [`security-lock-recovery.md`](./security-lock-recovery.md).
 
-Disabling workspace mode is an env change (`WORKSPACES_ENABLED=false` or clearing OIDC/Mongo). There is no Settings UI to flip the mode.
+Changing modes is an env change (`MODE=STANDALONE`, `MODE=DEMO`, or `MODE=WORKSPACE`). There is no Settings UI to flip the mode.
 
 ## Configuration flow
 
 1. Copy `.env.example` to `.env` (or set the same vars in Compose / the host platform).
-2. Set `MONGODB_URI`, `WORKSPACES_ENABLED=true`, and the three `AUTH_OIDC_*` variables.
+2. Set `MODE=WORKSPACE`, `MONGODB_URI`, and the three `AUTH_OIDC_*` variables.
 3. Restart LiveMaid so Auth.js picks up the OIDC provider config.
 4. Sign in via `/login`. Only the first account (when no workspace exists yet) gets a default workspace and an owner membership. Every later account must be invited first; an uninvited sign-in is denied with `AccessDenied` on the login page.
 
@@ -76,14 +74,13 @@ otherwise replace the active session.
 ```bash
 # Dev settings
 ALLOWED_DEV_ORIGINS=
-DEMO_MODE=
 
 # System settings
-BASE_URL="https://your-domain.com/livemaid"
+MODE=WORKSPACE
+BASE_URL="https://acme.example.com"
 MONGODB_URI="mongodb://localhost:27017/livemaid"
 
 # Workspace settings
-WORKSPACES_ENABLED=true
 AUTH_OIDC_ISSUER="https://idp.example.com"
 AUTH_OIDC_CLIENT_ID="your-client-id"
 AUTH_OIDC_CLIENT_SECRET="your-client-secret"
@@ -95,7 +92,9 @@ Environment overrides take precedence. Generated secrets are published atomicall
 
 ## Reverse proxy / sub-path deployment
 
-Next.js `basePath` is derived from the pathname of `BASE_URL` at build time. The reverse proxy must forward the prefix intact: a request to `https://example.com/livemaid/login` must reach the app as `/livemaid/login`. Changing that path requires a rebuild.
+Next.js `basePath` is derived from the pathname of `BASE_URL` at build time. The reverse proxy must forward the prefix intact: a request to `https://example.com/livemaid/login` must reach the app as `/livemaid/login`. Changing that path requires a rebuild: readiness compares the baked `LIVEMAID_BUILD_BASE_PATH` with runtime `BASE_URL` and returns `503` when they disagree.
+
+The published `ghcr.io/peter6055/livemaid` image is built with `BASE_URL` unset (root `basePath`), so at runtime it supports only root `BASE_URL` values (changing scheme/host/port needs only a container restart via `env_file`). A sub-path deployment must build its own image with `BASE_URL` set as a build arg. The repo's `docker-compose.yml` passes `BASE_URL` from `.env` into `build.args` as well as `env_file`, so source builds must run `docker compose up -d --build` after changing `BASE_URL`.
 
 Auth.js also uses its own `basePath`, derived from the pathname of `AUTH_URL` (for example `/livemaid/api/auth`). The auth route rewrites requests onto that path when needed so OIDC `redirect_uri` values keep the proxy prefix.
 
@@ -113,7 +112,7 @@ LiveMaid derives `AUTH_URL` as `${BASE_URL}/api/auth`, so the callback URL to co
 https://example.com/livemaid/api/auth/callback/oidc
 ```
 
-`trustHost: true` is already set in the Auth.js config, so forwarded headers are trusted when `BASE_URL` is not provided. `BASE_URL` is the safer option for reverse-proxy setups.
+`BASE_URL` is required in every deployment and mode, not only behind a reverse proxy: production `/health` readiness returns `503` when `BASE_URL` is unset or its path disagrees with the build, and custom mutations fail closed with `503` on a missing or malformed `BASE_URL`.
 
 ## Request-origin boundary for custom mutations
 
@@ -169,8 +168,9 @@ Every diagram and folder carries the user id that created it (`createdBy`, stamp
 
 - **Standalone mode:** the single local user can list, read, and write every diagram and folder, regardless of `createdBy` or `workspaceId` — including records created by workspace users.
 - **Every role, workspace mode:** only records where `workspaceId === session workspace` **and** `createdBy === session.user.id`. Another member's workspace diagrams stay private even inside the same workspace.
-- **Admin/owner, additionally:** genuinely creator-less records (`createdBy` absent or `null`) **in that same workspace**, plus workspace-less legacy/standalone records (`workspaceId` absent, `null` or `""`) read and write. Cross-workspace records stay unreachable.
-- **Malformed ownership never widens access inside a workspace:** `""`, whitespace, a number or any other non-null `createdBy` is not "creator-less" for a scoped record; a non-empty malformed `workspaceId` never matches access. Parsing and saving preserve invalid non-null creators (non-strings become the `""` invalid marker) instead of dropping them to missing, so normalization can never manufacture creator-less workspace data.
+- **Workspace-less records (`workspaceId` absent, `null` or `""`):** the exact creator (`createdBy === session.user.id`) reads and writes them in any role (member, admin or owner). Owners and admins additionally reach them only when `createdBy` is genuinely absent or `null`; a workspace-less record created by another real user, or with any malformed non-null `createdBy`, is not accessible to them.
+- **Admin/owner, additionally inside a workspace:** genuinely creator-less records (`createdBy` absent or `null`) **in that same workspace** read and write. Cross-workspace records stay unreachable.
+- **Malformed ownership never widens access inside a workspace:** `""`, whitespace, a number or any other non-null `createdBy` is not "creator-less" for a scoped record; a non-empty malformed `workspaceId` never matches access. Parsing and saving preserve invalid non-null creators (non-strings become the `""` invalid marker) and invalid non-null non-string workspace ids (they become the stable `INVALID_WORKSPACE_ID` sentinel) instead of dropping them to missing, so normalization can never manufacture creator-less or workspace-less workspace data.
 - **Writes:** create pins `workspaceId` and `createdBy` from the server scope; updates preserve the stored `workspaceId`/`createdBy`; edits and mode changes never transfer ownership.
 - **Login:** creates or resolves the user/workspace membership only. It does not scan or mutate diagram/folder files.
 
@@ -178,13 +178,13 @@ Comment endpoints use the same workspace+creator rule.
 
 The pure predicate lives in `src/lib/auth/visibility.ts` (`canAccessResource`, `filterVisibleResources`); `src/lib/auth/routeAuth.ts` builds the scope from the session + current Mongo membership and owns the 404 assertions. List routes filter file-backed records using this predicate, so their scan cost increases with the size of the store.
 
-In the file-system adapter the rule runs in memory over `normalizeDiagramDocument()`/`normalizeFolder()` output; a record with `workspaceId: undefined` is a legacy/standalone record, visible to workspace owners/admins but not members.
+In the file-system adapter the rule runs in memory over `normalizeDiagramDocument()`/`normalizeFolder()` output; a record with `workspaceId: undefined` is a workspace-less legacy/standalone record, visible to its exact creator in any role and otherwise only to workspace owners/admins when `createdBy` is absent.
 
-Promoting a member to admin widens what they see to creator-less data already inside the selected workspace and workspace-less legacy/standalone records; no migration step rewrites records.
+Promoting a member to admin widens what they see to creator-less data already inside the selected workspace and genuinely creator-less workspace-less legacy/standalone records; no migration step rewrites records.
 
 ## Demo mode
 
-`DEMO_MODE=true` always bypasses auth, even when workspace/OIDC settings are present:
+`MODE=DEMO` always bypasses auth, even when workspace/OIDC settings are present:
 
 | Mode       | Auth required | Data source                       | Writes                           |
 | ---------- | ------------- | --------------------------------- | -------------------------------- |
@@ -202,7 +202,7 @@ npm run test -- tests/unit/auth/
 
 ### Manual end-to-end
 
-1. Copy `.env.example` to `.env`, start MongoDB, and set `WORKSPACES_ENABLED`, `MONGODB_URI`, and `AUTH_OIDC_*`.
+1. Copy `.env.example` to `.env`, start MongoDB, and set `MODE=WORKSPACE`, `MONGODB_URI`, and `AUTH_OIDC_*`.
 2. Run `npm run dev` (restart after any env change).
 3. Open `http://localhost:3434/login` and sign in.
 4. Visit `/workspace/{id}/settings/members` to invite another user.
@@ -303,6 +303,7 @@ admission behavior.
 - Every admin and the owner can access genuinely creator-less data inside their own workspace and workspace-less legacy/standalone records; other workspaces stay unreachable, and login/mode changes never transfer ownership.
 - `removeMember` hard-deletes the membership doc because `DbMembership.status` is typed as `"active" | "pending"`. Audit logs retain the history.
 - Last-admin checks are not atomic across concurrent membership/account mutations. Overlapping changes targeting different admins can still remove the final admins; standalone-compatible coordination remains unresolved.
+- Back-channel logout revokes by `sub`; a standards-valid logout token carrying only `sid` is rejected until OIDC session-id linkage is stored.
 
 ## Client identity and draft ownership (#244)
 

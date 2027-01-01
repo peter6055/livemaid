@@ -235,8 +235,7 @@ describe("security event durable local feed", () => {
     securityRoot = fs.mkdtempSync(path.join(os.tmpdir(), "livemaid-sec-state-"));
     process.env.LIVEMAID_DATA_DIR = root;
     process.env.LIVEMAID_SECURITY_DIR = securityRoot;
-    process.env.WORKSPACES_ENABLED = "false";
-    process.env.DEMO_MODE = "false";
+    process.env.MODE = "STANDALONE";
     resetSecurityPipelineStatusForTests();
   });
 

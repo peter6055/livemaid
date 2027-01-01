@@ -21,7 +21,7 @@ const CODE = `flowchart TD
         E -->|link by FILE_FINALISED| E1["Chunk 1 Valid File Whole Ingester Output"]
     end`;
 
-const DATA_DIR = path.join(process.cwd(), process.env.DEMO_MODE === "true" ? "demo" : "data");
+const DATA_DIR = path.join(process.cwd(), process.env.MODE === "DEMO" ? "demo" : "data");
 
 async function seedFlowchart(request: APIRequestContext, code: string) {
   const res = await request.post("/api/diagrams", {

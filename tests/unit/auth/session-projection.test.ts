@@ -18,8 +18,7 @@ const WORKSPACE_ID = "b".repeat(24);
 const SECRET = "unit-test-auth-secret";
 
 beforeEach(() => {
-  vi.stubEnv("WORKSPACES_ENABLED", "true");
-  vi.stubEnv("DEMO_MODE", "false");
+  vi.stubEnv("MODE", "WORKSPACE");
   vi.stubEnv("BASE_URL", "http://localhost:3434");
   vi.stubEnv("AUTH_SECRET", SECRET);
 });

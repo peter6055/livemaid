@@ -32,8 +32,7 @@ vi.mock("@/lib/auth/secrets", () => ({
 const ISSUER = "https://idp.example.test";
 const WORKSPACE: Record<string, string> = {
   NODE_ENV: "production",
-  WORKSPACES_ENABLED: "true",
-  DEMO_MODE: "false",
+  MODE: "WORKSPACE",
   MONGODB_URI: "mongodb://127.0.0.1:27017/livemaid_test",
   AUTH_OIDC_ISSUER: ISSUER,
   AUTH_OIDC_CLIENT_ID: "client",
@@ -243,8 +242,7 @@ describe("public readiness pairing", () => {
   });
 
   it("keeps standalone and demo free of workspace dependencies", async () => {
-    vi.stubEnv("WORKSPACES_ENABLED", "");
-    vi.stubEnv("DEMO_MODE", "false");
+    vi.stubEnv("MODE", "STANDALONE");
     vi.stubEnv("BASE_URL", ISSUER);
     vi.stubEnv("MONGODB_URI", "");
     let readiness = await loadReadiness();
@@ -254,7 +252,7 @@ describe("public readiness pairing", () => {
       body: { status: "ok", authEnabled: false, authConfigured: false },
     });
 
-    stubWorkspace({ DEMO_MODE: "true" });
+    stubWorkspace({ MODE: "DEMO" });
     readiness = await loadReadiness();
     expect(await readiness.getReadiness()).toEqual({
       httpStatus: 200,
@@ -264,8 +262,7 @@ describe("public readiness pairing", () => {
 
   it("reports standalone unavailable when its local security control feed is latched", async () => {
     vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("WORKSPACES_ENABLED", "");
-    vi.stubEnv("DEMO_MODE", "false");
+    vi.stubEnv("MODE", "STANDALONE");
     vi.stubEnv("BASE_URL", ISSUER);
     const readiness = await loadReadiness();
     mocks.isSecurityPipelineBlocked.mockReturnValue(true);
@@ -279,8 +276,7 @@ describe("public readiness pairing", () => {
 
   it("requires a canonical mutation origin for a production standalone deployment", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("WORKSPACES_ENABLED", "");
-    vi.stubEnv("DEMO_MODE", "false");
+    vi.stubEnv("MODE", "STANDALONE");
     vi.stubEnv("BASE_URL", "");
     const readiness = await loadReadiness();
 

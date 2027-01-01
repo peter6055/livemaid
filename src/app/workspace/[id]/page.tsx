@@ -9,7 +9,7 @@ export default async function WorkspaceDashboardPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  // Opt out of build-time prerendering so DEMO_MODE is read from the live runtime environment.
+  // Opt out of build-time prerendering so MODE is read from the live runtime environment.
   await connection();
 
   const { id: workspaceId } = await params;

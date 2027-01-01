@@ -100,8 +100,7 @@ describe("auth config", () => {
     delete process.env.AUTH_URL;
     delete process.env.BASE_URL;
     delete process.env.MONGODB_URI;
-    delete process.env.WORKSPACES_ENABLED;
-    delete process.env.DEMO_MODE;
+    delete process.env.MODE;
     vi.mocked(ensureAuthSecret).mockClear();
   });
 
@@ -130,7 +129,7 @@ describe("auth config", () => {
   });
 
   it("ensures the persisted auth secret in workspace mode", async () => {
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     const config = await createAuthConfig();
     expect(ensureAuthSecret).toHaveBeenCalled();
     expect(config.secret).toBe("test-generated-secret");
@@ -197,7 +196,7 @@ describe("auth config", () => {
 
   it("rejects a production HTTP deployment", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     process.env.BASE_URL = "http://example.com";
     await expect(createAuthConfig()).rejects.toThrow(/https/i);
     vi.unstubAllEnvs();
@@ -320,7 +319,7 @@ describe("auth config", () => {
   describe("sign-in admission gate", () => {
     beforeEach(() => {
       vi.resetAllMocks();
-      delete process.env.DEMO_MODE;
+      delete process.env.MODE;
       process.env.AUTH_OIDC_ISSUER = "https://idp.example.com";
       process.env.AUTH_OIDC_CLIENT_ID = "client-id";
       process.env.AUTH_OIDC_CLIENT_SECRET = "client-secret";
@@ -496,13 +495,13 @@ describe("auth config", () => {
     });
 
     it("keeps demo sign-in independent of profile email", async () => {
-      process.env.DEMO_MODE = "true";
+      process.env.MODE = "DEMO";
       try {
         const config = await createAuthConfig();
         expect(await config.callbacks!.signIn!({ user: { id: "subject" } })).toBe(true);
         expect(resolveVerifiedOidcIdentity).not.toHaveBeenCalled();
       } finally {
-        delete process.env.DEMO_MODE;
+        delete process.env.MODE;
       }
     });
   });

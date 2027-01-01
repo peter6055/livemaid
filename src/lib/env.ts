@@ -1,11 +1,11 @@
 export function getEnvironment(): string {
   const mode = process.env.NODE_ENV === "development" ? "Dev" : "Prod";
-  const demo = process.env.DEMO_MODE === "true" ? " Demo" : "";
+  const demo = isDemoMode() ? " Demo" : "";
   return `${mode}${demo}`;
 }
 
 export function isDemoMode(): boolean {
-  return process.env.DEMO_MODE === "true";
+  return process.env.MODE?.trim().toUpperCase() === "DEMO";
 }
 
 export function getRawVersion(): string {

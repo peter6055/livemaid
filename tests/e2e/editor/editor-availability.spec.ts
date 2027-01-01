@@ -22,6 +22,11 @@ async function expectDraftProtected(page: Page) {
   await expect(dialog).toBeVisible({ timeout: 15000 });
   await expect(dialog.getByText("Your changes could not be saved")).toBeVisible();
   await expect(dialog.getByRole("textbox", { name: "Unsaved Mermaid code" })).toHaveCount(0);
+  const recoveredPreview = dialog.getByTestId("recovered-draft-code");
+  await expect(recoveredPreview).toBeVisible();
+  await expect(recoveredPreview).toContainText("Unsaved");
+  await expect(dialog.getByRole("button", { name: "Copy Code" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Download .mmd" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
   expect(

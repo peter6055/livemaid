@@ -443,7 +443,7 @@ export function DiagramCard({
               {star}
             </div>
             <div
-              className="relative z-20 flex items-center self-center opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+              className="relative z-20 flex items-center self-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 max-sm:opacity-100 flex-shrink-0"
               onClick={(e) => e.stopPropagation()}
             >
               {menuButton}

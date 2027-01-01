@@ -24,7 +24,7 @@ async function main() {
         ...process.env,
         BASE_URL: url,
         AUTH_URL: "",
-        WORKSPACES_ENABLED: "false",
+        MODE: "STANDALONE",
         AUTH_OIDC_ISSUER: "",
         AUTH_OIDC_CLIENT_ID: "",
         AUTH_OIDC_CLIENT_SECRET: "",

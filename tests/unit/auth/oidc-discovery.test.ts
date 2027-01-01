@@ -36,6 +36,7 @@ describe("createDiscoveryFetch eligibility", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
   });
 
@@ -117,7 +118,69 @@ describe("createDiscoveryFetch validation and TTL", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+
+  it("accepts and caches HTTPS endpoints", async () => {
+    const issuer = nextIssuer("https-endpoints");
+    const url = canonicalDiscoveryUrl(issuer);
+    fetchMock.mockImplementation(async () => json(metadata(issuer)));
+    const fetchDiscovery = createDiscoveryFetch(issuer);
+
+    await fetchDiscovery(url);
+    await fetchDiscovery(url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"])(
+    "rejects a plain-HTTP %s in production, even on loopback",
+    async (field) => {
+      vi.stubEnv("NODE_ENV", "production");
+      const issuer = nextIssuer("prod-http-endpoint");
+      const url = canonicalDiscoveryUrl(issuer);
+      fetchMock
+        .mockImplementationOnce(async () =>
+          json({ ...metadata(issuer), [field]: "http://localhost:8080/endpoint" }),
+        )
+        .mockImplementation(async () => json(metadata(issuer)));
+      const fetchDiscovery = createDiscoveryFetch(issuer);
+
+      await fetchDiscovery(url);
+      const recovered = await fetchDiscovery(url);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(await recovered.json()).toEqual(metadata(issuer));
+    },
+  );
+
+  it("accepts and caches plain-HTTP loopback endpoints outside production", async () => {
+    vi.stubEnv("NODE_ENV", "test");
+    counter += 1;
+    const issuer = `http://localhost:${4000 + counter}`;
+    const url = canonicalDiscoveryUrl(issuer);
+    fetchMock.mockImplementation(async () => json(metadata(issuer)));
+    const fetchDiscovery = createDiscoveryFetch(issuer);
+
+    await fetchDiscovery(url);
+    await fetchDiscovery(url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects plain-HTTP non-loopback endpoints outside production", async () => {
+    vi.stubEnv("NODE_ENV", "test");
+    const issuer = nextIssuer("dev-remote-http");
+    const url = canonicalDiscoveryUrl(issuer);
+    fetchMock
+      .mockImplementationOnce(async () =>
+        json({ ...metadata(issuer), token_endpoint: "http://idp.example.test/token" }),
+      )
+      .mockImplementation(async () => json(metadata(issuer)));
+    const fetchDiscovery = createDiscoveryFetch(issuer);
+
+    await fetchDiscovery(url);
+    const recovered = await fetchDiscovery(url);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await recovered.json()).toEqual(metadata(issuer));
   });
 
   it.each([

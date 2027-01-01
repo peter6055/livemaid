@@ -349,13 +349,13 @@ describe("#251 rate-limit policy", () => {
 describe("#251 request admission", () => {
   let root: string;
   const previousData = process.env.LIVEMAID_DATA_DIR;
-  const previousMode = process.env.WORKSPACES_ENABLED;
+  const previousMode = process.env.MODE;
 
   beforeEach(async () => {
     await ensureWindowHeadroom(5000);
     root = await fs.mkdtemp(path.join(os.tmpdir(), "livemaid-rate-unit-"));
     // Explicit standalone selects the real file-system store; no test-only backend switch.
-    process.env.WORKSPACES_ENABLED = "false";
+    process.env.MODE = "STANDALONE";
     process.env.LIVEMAID_DATA_DIR = root;
   });
 
@@ -363,8 +363,8 @@ describe("#251 request admission", () => {
     setTrustedClientIpResolver(null);
     if (previousData === undefined) delete process.env.LIVEMAID_DATA_DIR;
     else process.env.LIVEMAID_DATA_DIR = previousData;
-    if (previousMode === undefined) delete process.env.WORKSPACES_ENABLED;
-    else process.env.WORKSPACES_ENABLED = previousMode;
+    if (previousMode === undefined) delete process.env.MODE;
+    else process.env.MODE = previousMode;
     await fs.rm(root, { recursive: true, force: true });
   });
 
@@ -514,12 +514,12 @@ describe("#251 request admission", () => {
   });
 
   it("maps dependency failure to 503 and keeps standalone usable without Mongo", async () => {
-    const previousMode = process.env.WORKSPACES_ENABLED;
+    const previousMode = process.env.MODE;
     const previousMongo = process.env.MONGODB_URI;
     const previousData = process.env.LIVEMAID_DATA_DIR;
     const previousBase = process.env.BASE_URL;
     try {
-      process.env.WORKSPACES_ENABLED = "false";
+      process.env.MODE = "STANDALONE";
       delete process.env.MONGODB_URI;
       // Explicit standalone through the public entrypoint: file-system decision, no database.
       process.env.LIVEMAID_DATA_DIR = root;
@@ -531,7 +531,7 @@ describe("#251 request admission", () => {
 
       // Requested workspace with an unusable deployment identity stays a plain
       // rate-limit 503, never a local fallback or a database error.
-      process.env.WORKSPACES_ENABLED = "true";
+      process.env.MODE = "WORKSPACE";
       delete process.env.BASE_URL;
       const identityFailure = await consumeRateLimit(pre("list", null)).catch(
         (error: unknown) => error,
@@ -548,8 +548,8 @@ describe("#251 request admission", () => {
       expect((failure as DatabaseUnavailableError).code).toBe("database_unavailable");
       expect(rateLimitResponseFor(failure)?.status).toBe(503);
     } finally {
-      if (previousMode === undefined) delete process.env.WORKSPACES_ENABLED;
-      else process.env.WORKSPACES_ENABLED = previousMode;
+      if (previousMode === undefined) delete process.env.MODE;
+      else process.env.MODE = previousMode;
       if (previousMongo === undefined) delete process.env.MONGODB_URI;
       else process.env.MONGODB_URI = previousMongo;
       if (previousData === undefined) delete process.env.LIVEMAID_DATA_DIR;
@@ -606,21 +606,21 @@ describe("workspace consumption without a steady-state pre-read", () => {
   }
 
   beforeEach(() => {
-    savedMode = process.env.WORKSPACES_ENABLED;
+    savedMode = process.env.MODE;
     savedBase = process.env.BASE_URL;
     mongoMock.enabled = true;
     mongoMock.fake.findOne.mockReset();
     mongoMock.fake.findOneAndUpdate.mockReset();
     mongoMock.fake.insertOne.mockReset();
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     process.env.BASE_URL = "https://steady-state.example.test";
     process.env.MONGODB_URI = "mongodb://localhost:27017/livemaid";
   });
 
   afterEach(() => {
     mongoMock.enabled = false;
-    if (savedMode === undefined) delete process.env.WORKSPACES_ENABLED;
-    else process.env.WORKSPACES_ENABLED = savedMode;
+    if (savedMode === undefined) delete process.env.MODE;
+    else process.env.MODE = savedMode;
     if (savedBase === undefined) delete process.env.BASE_URL;
     else process.env.BASE_URL = savedBase;
   });
@@ -670,8 +670,8 @@ mongoDescribe("#251 MongoDB atomic decision store", () => {
 
   beforeAll(() => {
     previousBase = process.env.BASE_URL;
-    previousMode = process.env.WORKSPACES_ENABLED;
-    process.env.WORKSPACES_ENABLED = "true";
+    previousMode = process.env.MODE;
+    process.env.MODE = "WORKSPACE";
     process.env.BASE_URL = `https://rl-${randomUUID()}.example.test`;
     deploymentId = getDeploymentId();
   });
@@ -679,8 +679,8 @@ mongoDescribe("#251 MongoDB atomic decision store", () => {
   afterAll(async () => {
     if (previousBase === undefined) delete process.env.BASE_URL;
     else process.env.BASE_URL = previousBase;
-    if (previousMode === undefined) delete process.env.WORKSPACES_ENABLED;
-    else process.env.WORKSPACES_ENABLED = previousMode;
+    if (previousMode === undefined) delete process.env.MODE;
+    else process.env.MODE = previousMode;
     const client = new MongoClient(MONGO_URI!, { serverSelectionTimeoutMS: 3000 });
     try {
       await client.connect();

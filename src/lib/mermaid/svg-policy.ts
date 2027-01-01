@@ -278,6 +278,24 @@ const CSS = ((cssTreeModule as unknown as { default?: CssTree }).default ??
 
 const FORBIDDEN_CSS_PROPERTIES = new Set(["behavior", "-moz-binding", "src"]);
 const FORBIDDEN_AT_RULES = new Set(["import", "font-face", "namespace", "charset", "page"]);
+const PRESENTATION_URL_ATTRIBUTES = new Set([
+  "fill",
+  "stroke",
+  "filter",
+  "clip-path",
+  "mask",
+  "mask-image",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+  "cursor",
+  "color-profile",
+  "background",
+  "background-image",
+  "list-style-image",
+  "border-image",
+  "border-image-source",
+]);
 
 function cssUrlIsSafe(url: string): boolean {
   return /^#[A-Za-z_][\w:.-]*$/.test(url.trim());
@@ -285,6 +303,31 @@ function cssUrlIsSafe(url: string): boolean {
 
 function sameDocumentFragment(value: string): boolean {
   return cssUrlIsSafe(value);
+}
+
+function isImageSetFunction(name: unknown): boolean {
+  return /^(?:-webkit-)?image-set$/i.test(String(name ?? ""));
+}
+
+function cssReferencesAreSameDocument(value: string): boolean {
+  if (/image-set\s*\(/i.test(value)) return false;
+  let invalid = false;
+  const withoutUrls = value.replace(
+    /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
+    (
+      _match,
+      doubleQuoted: string | undefined,
+      singleQuoted: string | undefined,
+      bare: string | undefined,
+    ) => {
+      const url = doubleQuoted ?? singleQuoted ?? bare ?? "";
+      if (!sameDocumentFragment(url)) invalid = true;
+      return "";
+    },
+  );
+  if (invalid) return false;
+  // A leftover `url(` means the reference was malformed; reject rather than pass it through.
+  return !/url\s*\(/i.test(withoutUrls);
 }
 
 function declarationIsSafe(node: CssNode): boolean {
@@ -297,9 +340,15 @@ function declarationIsSafe(node: CssNode): boolean {
       if (!cssUrlIsSafe(url)) safe = false;
       return;
     }
+    if (child.type === "Function" && isImageSetFunction(child.name)) {
+      safe = false;
+      return;
+    }
     // var(--x, url(...)) fallbacks survive parsing as a Raw node, so a Url-only
     // walk would miss the external fetch hidden inside the fallback.
-    if (child.type === "Raw" && /url\s*\(/i.test(String(child.value ?? ""))) safe = false;
+    if (child.type === "Raw" && /url\s*\(|image-set\s*\(/i.test(String(child.value ?? ""))) {
+      safe = false;
+    }
   });
   return safe;
 }
@@ -486,10 +535,20 @@ function sanitizeElementAttributes(element: Element) {
       else element.removeAttributeNode(attr);
       continue;
     }
+    const localName = attr.localName.toLowerCase();
     // Paint-server/textPath/gradient hrefs may only point at elements in this
     // same document; an external URL would be an authored fetch.
-    if (attr.localName === "href" && tag !== "a" && tag !== "image") {
+    if (localName === "href" && tag !== "a" && tag !== "image") {
       if (!sameDocumentFragment(attr.value)) element.removeAttributeNode(attr);
+      continue;
+    }
+    // Presentation attributes (fill, filter, cursor, ...) can carry url(...)
+    // references too, bypassing the style/stylesheet CSS sanitizer.
+    if (
+      PRESENTATION_URL_ATTRIBUTES.has(localName) ||
+      /url\s*\(|(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(/i.test(attr.value)
+    ) {
+      if (!cssReferencesAreSameDocument(attr.value)) element.removeAttributeNode(attr);
     }
   }
 }

@@ -1,11 +1,15 @@
-// TEMPORARY Railway deploy-time diagram/folder snapshot + restore.
+// TEMPORARY Railway PR-environment diagram/folder snapshot + restore.
 //
 // Railway's Free plan allows one volume per project, which the MongoDB service already uses.
 // LiveMaid stores diagrams and folders on the container filesystem, so every `railway up`
 // replaces that filesystem and loses them. Until diagram/folder storage moves to MongoDB
-// (tracked in peter6055/livemaid-project#260), CI archives /app/data from the outgoing
-// deployment over SSH to the Railway relay, uploads it as a GitHub artifact, and extracts it
-// into the replacement container after the new deployment is healthy.
+// (tracked in peter6055/livemaid-project#260), a GitHub Actions pull_request job archives
+// /app/data from the outgoing PR deployment over SSH to the Railway relay into a job-local
+// snapshot file, then extracts it into the replacement container after the new deployment
+// is healthy.
+//
+// This script is PR-environment only. It is not a production backup, does not upload a
+// GitHub artifact, and restore is not deployment-id-bound or quiesced.
 //
 // This is filesystem-level only and does not call any LiveMaid data API. It works in
 // standalone, workspace and demo deployments alike.
@@ -17,6 +21,7 @@
 // - Railway SSH requires a running deployment; a sleeping service is woken with a public
 //   `/health` request before the export.
 // - CI registers an ephemeral SSH key for each workflow run and removes it afterwards.
+// - The SSH host key is learned via ssh-keyscan on first use (trust-on-first-use), not pinned.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -42,6 +47,23 @@ const SNAPSHOT_MAX_BUFFER = 512 * 1024 * 1024;
 const RESTORE_MAX_BUFFER = 64 * 1024 * 1024;
 
 const defaultDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Fail closed unless this process is a GitHub Actions pull_request job for a PR env. */
+export function assertPrSnapshotCliContext(env = process.env) {
+  if (env.GITHUB_ACTIONS !== "true") {
+    throw new Error("Railway snapshot CLI requires GITHUB_ACTIONS=true");
+  }
+  if (env.GITHUB_EVENT_NAME !== "pull_request") {
+    throw new Error("Railway snapshot CLI requires GITHUB_EVENT_NAME=pull_request");
+  }
+  const prNumber = env.PR_NUMBER;
+  if (typeof prNumber !== "string" || !prNumber || !/^\d+$/.test(prNumber)) {
+    throw new Error("Railway snapshot CLI requires PR_NUMBER as a non-empty digit string");
+  }
+  if (env.RAILWAY_ENVIRONMENT) {
+    throw new Error("Railway snapshot CLI refuses RAILWAY_ENVIRONMENT; use a PR environment");
+  }
+}
 
 function sshPaths(homeDir = os.homedir()) {
   const dir = path.join(homeDir, ".ssh");
@@ -291,11 +313,24 @@ export async function resolveSnapshotTarget({
   listFn = listEnvironments,
   domainFn = fetchServiceDomain,
 }) {
+  if (environmentName) {
+    throw new Error(
+      "resolveSnapshotTarget refuses environmentName; snapshot targeting is PR-environment only",
+    );
+  }
+  if (typeof prNumber !== "string" || !prNumber || !/^\d+$/.test(prNumber)) {
+    throw new Error("resolveSnapshotTarget requires prNumber as a non-empty digit string");
+  }
+
+  const candidates = prEnvironmentCandidates(prNumber);
   const environments = await listFn(tokenInfo, projectId);
-  const target = environmentName
-    ? environments.find((entry) => entry.name === environmentName)
-    : pickEnvironment(environments, prEnvironmentCandidates(prNumber));
+  const target = pickEnvironment(environments, candidates);
   if (!target) return null;
+  if (!candidates.includes(target.name)) {
+    throw new Error(
+      `resolveSnapshotTarget refused environment ${target.name}; expected ${candidates.join(" or ")}`,
+    );
+  }
 
   let baseUrl;
   if (baseUrlOverride && baseUrlOverride.trim()) {
@@ -417,6 +452,7 @@ export async function runSnapshot({
   captureFn = captureSnapshot,
   wakeFn = wakeDeployment,
 }) {
+  assertPrSnapshotCliContext(env);
   const tokenInfo = pickToken();
   const projectId = requireEnv("RAILWAY_PROJECT_ID");
   const serviceName = requireEnv("RAILWAY_SERVICE_NAME");
@@ -426,7 +462,6 @@ export async function runSnapshot({
     projectId,
     serviceName,
     prNumber: env.PR_NUMBER,
-    environmentName: env.RAILWAY_ENVIRONMENT,
     env,
     baseUrlOverride: env.SNAPSHOT_BASE_URL,
     listFn: listEnvironmentsFn,
@@ -499,6 +534,7 @@ export async function runRestore({
   resolveServiceInstanceIdFn = resolveServiceInstanceId,
   restoreFn = restoreSnapshot,
 }) {
+  assertPrSnapshotCliContext(env);
   if (!fs.existsSync(file)) {
     console.log(`No snapshot file at ${file}; skipping restore`);
     return;
@@ -521,7 +557,6 @@ export async function runRestore({
     projectId,
     serviceName,
     prNumber: env.PR_NUMBER,
-    environmentName: env.RAILWAY_ENVIRONMENT,
     env,
     baseUrlOverride: env.SNAPSHOT_BASE_URL,
     listFn: listEnvironmentsFn,
@@ -566,6 +601,7 @@ export async function runRestore({
 }
 
 async function main() {
+  assertPrSnapshotCliContext();
   const command = process.argv[2];
   const file = process.env.SNAPSHOT_FILE || "/tmp/livemaid-snapshot.json";
   if (command === "setup-ssh") {

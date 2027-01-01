@@ -5,7 +5,12 @@ import {
   MermaidPolicyError,
   prepareMermaidSource,
 } from "@/lib/mermaid/source-policy";
-import { isSafeRasterDataUrl, safeDiagramHref, sanitizeMermaidSvg } from "@/lib/mermaid/svg-policy";
+import {
+  isSafeRasterDataUrl,
+  safeDiagramHref,
+  sanitizeCss,
+  sanitizeMermaidSvg,
+} from "@/lib/mermaid/svg-policy";
 import { currentAppBaseUrl } from "@/lib/mermaid-client";
 import { FONT_OPTIONS } from "@/lib/diagrams/constants";
 
@@ -100,10 +105,21 @@ describe("Configuration cannot override renderer security", () => {
     ).toThrow(MermaidPolicyError);
   });
 
+  it("keeps alias-heavy frontmatter bounded without exponential expansion", () => {
+    const yamlBody = `s: &s "${"A".repeat(10_000)}"\n? [${Array(2_000).fill("*s").join(", ")}]\n: 1\n`;
+    const started = performance.now();
+    const prepared = prepareMermaidSource(`---\n${yamlBody}---\nflowchart TD\nA-->B`);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(JSON.stringify(prepared).length).toBeLessThan(16_384);
+  });
+
   it("rejects automatic-request constructs in source before measurement", () => {
     for (const source of [
       "flowchart TD\nA[img] --> B\nclassDef A fill:url(http://evil.test/a)",
       "flowchart TD\nA[img] --> B\n%%{init: {}}%%\nstyle A fill:url(//evil.test/a)",
+      "flowchart TD\nA[img] --> B\nclassDef A fill:image-set('https://evil.test/a.png' 1x)",
+      "flowchart TD\nA[img] --> B\nstyle A fill:-webkit-image-set('https://evil.test/a.png' 1x)",
+      'flowchart TD\nA[img] --> B\nstyle A fill:image("https://evil.test/a.png")',
     ]) {
       expect(() => prepareMermaidSource(source)).toThrow(MermaidPolicyError);
     }
@@ -206,6 +222,46 @@ describe("SVG HTML CSS and URL policies preserve safe values and reject active v
     expect(clean).toContain('href="#base"');
     expect(clean).toContain("inside");
     expect(clean).toContain("label");
+  });
+
+  it("rejects CSS image-set and external SVG presentation-attribute URLs", () => {
+    const dirty = svg(`
+      <style>
+        #mermaid-svg-1 .node { fill: image-set("https://evil.test/a.png" 1x); }
+        #mermaid-svg-1 .node { stroke: -webkit-image-set("https://evil.test/b.png" 1x); }
+        #mermaid-svg-1 .safe { fill: url(#grad); stroke: #123; }
+      </style>
+      <defs><linearGradient id="grad"><stop offset="0" stop-color="#fff"/></linearGradient></defs>
+      <rect id="bad"
+        fill="url(https://evil.test/x.svg)"
+        stroke="url('https://evil.test/y.svg')"
+        filter="url(https://evil.test/f.svg#f)"
+        clip-path="url(https://evil.test/c.svg#c)"
+        mask="url(http://evil.test/m.svg#m)"
+        marker-start="url(https://evil.test/ms.svg#m)"
+        marker-mid="url(https://evil.test/mm.svg#m)"
+        marker-end="url(https://evil.test/me.svg#m)"
+        cursor="url(https://evil.test/c.cur), auto"
+        color-profile="url(https://evil.test/p.icc)"/>
+      <rect id="safe" fill="url(#grad)" stroke="url('#grad')" filter="#none"/>
+    `);
+    const clean = sanitizeMermaidSvg(dirty, { id: "mermaid-svg-1", appBaseUrl: APP });
+    expect(clean).not.toContain("evil.test");
+    expect(clean).not.toContain("image-set");
+    expect(clean).toContain('id="bad"');
+    expect(clean).toContain('id="safe"');
+    expect(clean).toContain('fill="url(#grad)"');
+    expect(clean).toContain("stroke=\"url('#grad')\"");
+    expect(
+      sanitizeCss(".a{fill:image-set('https://evil.test/x.png' 1x)}", "stylesheet"),
+    ).not.toContain("image-set");
+    expect(
+      sanitizeCss(".a{fill:-webkit-image-set('https://evil.test/x.png' 1x)}", "stylesheet"),
+    ).not.toContain("image-set");
+    expect(sanitizeCss(".a{fill:url(https://evil.test/x.png)}", "stylesheet")).not.toContain(
+      "evil.test",
+    );
+    expect(sanitizeCss(".a{fill:url(#grad);stroke:#123}", "stylesheet")).toContain("url(#grad)");
   });
 
   it("rejects DTDs and non-SVG documents", () => {

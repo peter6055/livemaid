@@ -25,6 +25,7 @@ Requires Node.js >= 20.18.1.
 
 ```bash
 npm install
+cp .env.example .env   # set BASE_URL=http://localhost:3434
 npm run dev
 ```
 
@@ -32,7 +33,7 @@ Open [http://localhost:3434](http://localhost:3434) to see the dashboard.
 
 ## Configuration
 
-LiveMaid runs standalone with file-based diagram storage and no configuration. To persist per-user preferences, copy `.env.example` to `.env` and set `MONGODB_URI` (preferences require MongoDB in every mode). Workspace mode additionally needs `WORKSPACES_ENABLED=true` and the `AUTH_OIDC_*` variables. See the [environment variables](https://peter6055.github.io/livemaid/deployment/environment-variables) docs.
+Copy `.env.example` to `.env` and set `BASE_URL` to the exact address you open in the browser (for example `http://localhost:3434`); it is required in every mode because saves are rejected without it. Diagrams are stored as files on disk. To persist per-user preferences, set `MONGODB_URI` in `.env` (preferences require MongoDB in every mode). Workspace mode additionally needs `MODE=WORKSPACE` and the `AUTH_OIDC_*` variables. See the [environment variables](https://peter6055.github.io/livemaid/deployment/environment-variables) docs.
 
 ## Contributing
 

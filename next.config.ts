@@ -88,7 +88,9 @@ async function buildConfig(): Promise<NextConfig> {
   // headers. The catch-all below excludes only this exact lowercase path.
   const rendererHeaders = [
     { key: "Content-Security-Policy", value: renderer.csp },
-    { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+    // Fixed URL reused across upgrades: revalidate (ETag keeps unchanged loads cheap) so a
+    // warm cache never keeps running a year-old renderer after an upgrade.
+    { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
     ...appHeaders.filter(
       (header) => header.key !== "Content-Security-Policy" && header.key !== "X-Frame-Options",
     ),

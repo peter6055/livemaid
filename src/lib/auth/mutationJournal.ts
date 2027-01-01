@@ -1118,13 +1118,13 @@ export async function reconcilePendingMutations(limit = 25): Promise<{
   };
   try {
     const journal = (await getMutationJournalCollection()) as unknown as JournalStore;
-    // One bounded query for every non-terminal state instead of three round trips.
-    const pendingRows = await journal
-      .find({ state: { $in: ["applied", "audited", "applying"] } })
-      .limit(limit * 3)
+    // Separate bounded scans so older `applying` rows cannot fill the window and starve
+    // applied/audited rows (especially FS snapshots) from reconciliation.
+    const rows = await journal
+      .find({ state: { $in: ["applied", "audited"] } })
+      .limit(limit * 2)
       .toArray();
-    const rows = pendingRows.filter((row) => row.state === "applied" || row.state === "audited");
-    const applyingRows = pendingRows.filter((row) => row.state === "applying");
+    const applyingRows = await journal.find({ state: "applying" }).limit(limit).toArray();
     for (const row of rows) {
       try {
         await completeAuditedMutation(row._id);

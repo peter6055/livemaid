@@ -242,7 +242,7 @@ async function signIn(
 describe("OIDC identity admission", () => {
   beforeEach(() => {
     records.clear();
-    vi.stubEnv("DEMO_MODE", "false");
+    vi.stubEnv("MODE", "STANDALONE");
     vi.stubEnv("AUTH_OIDC_ISSUER", ISSUER);
     vi.stubEnv("AUTH_OIDC_CLIENT_ID", "test-client");
     vi.stubEnv("AUTH_OIDC_CLIENT_SECRET", "test-secret");

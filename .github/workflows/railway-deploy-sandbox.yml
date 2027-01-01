@@ -1,12 +1,3 @@
-# TEMPORARY WORKAROUND (until diagrams/folders move to MongoDB):
-# Railway's Free plan allows one volume per project and MongoDB already uses it, so
-# LiveMaid's filesystem diagrams/folders are lost on every deploy. Until the MongoDB
-# diagram/folder storage migration lands (peter6055/livemaid-project#260), archive
-# /app/data from the outgoing deployment over the Railway SSH relay (no LiveMaid data API),
-# upload the archive as a GitHub artifact, and extract it after the new deployment is
-# healthy. This works in standalone, workspace and demo deployments.
-# Limits: writes between snapshot and restore are lost; /app/data/.livemaid (locks,
-# rate-limit counters, mutation journal and local secrets) is excluded.
 name: cd/railway-sandbox
 
 on:
@@ -22,6 +13,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    environment: railway-sandbox
     permissions:
       contents: read
 
@@ -39,32 +31,6 @@ jobs:
 
       - name: Install Railway CLI
         run: npm install -g @railway/cli
-
-      # TEMPORARY (peter6055/livemaid-project#260): register an ephemeral SSH key for the
-      # SSH snapshot/restore steps; removed in the final always() step.
-      - name: Setup ephemeral Railway SSH key
-        run: node scripts/railway-data-snapshot.mjs setup-ssh
-        env:
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
-
-      # TEMPORARY (peter6055/livemaid-project#260): preserve diagrams/folders across deploy.
-      - name: Snapshot diagrams and folders before deploy
-        run: node scripts/railway-data-snapshot.mjs snapshot
-        env:
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
-          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
-          RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
-          RAILWAY_ENVIRONMENT: sandbox
-          SNAPSHOT_FILE: /tmp/livemaid-sandbox.json
-
-      - name: Upload diagram snapshot artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: railway-data-snapshot-sandbox
-          path: /tmp/livemaid-sandbox.json
-          if-no-files-found: ignore
-          retention-days: 1
 
       - name: Repoint sandbox to off-peak region
         run: node scripts/railway-repoint-region.mjs
@@ -93,20 +59,3 @@ jobs:
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
           RAILWAY_ENVIRONMENT: sandbox
           RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
-
-      # TEMPORARY (peter6055/livemaid-project#260): restore the pre-deploy snapshot.
-      - name: Restore diagrams and folders after deploy
-        run: node scripts/railway-data-snapshot.mjs restore
-        env:
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
-          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
-          RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
-          RAILWAY_ENVIRONMENT: sandbox
-          SNAPSHOT_FILE: /tmp/livemaid-sandbox.json
-          SNAPSHOT_WAIT_TIMEOUT_MS: 600000
-
-      - name: Remove ephemeral Railway SSH key
-        if: always()
-        run: node scripts/railway-data-snapshot.mjs cleanup-ssh
-        env:
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}

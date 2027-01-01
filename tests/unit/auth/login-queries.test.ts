@@ -238,7 +238,7 @@ describe("login query cost", () => {
     process.env.AUTH_OIDC_CLIENT_SECRET = "client-secret";
     // Session minting/validation needs the canonical deployment URL.
     process.env.BASE_URL = "http://localhost:3434";
-    delete process.env.DEMO_MODE;
+    delete process.env.MODE;
     records.clear();
     collectionMemo.clear();
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {

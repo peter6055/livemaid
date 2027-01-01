@@ -252,25 +252,11 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
 
     const owner = await requireMutationOwner(request);
     const authOn = !isDemoMode() && (await isAuthEnabled());
-    const session = authOn ? await getRequiredSession() : undefined;
-    // Start the independent write checks together; await rate limit first, then body validation,
-    // then the membership scope, preserving the original failure precedence.
-    const ratePromise = settle(
-      owner
-        ? assertActorRateLimit("write", {
-            userId: owner.userId,
-            workspaceId: owner.workspaceId,
-          })
-        : Promise.resolve(),
-    );
-    const scopePromise = settle(
-      authOn && session
-        ? getVisibilityScope(session, getUserWorkspaceId(session) ?? "")
-        : Promise.resolve(undefined),
-    );
-    const rateResult = await ratePromise;
-    if (!rateResult.ok) throw rateResult.error;
-
+    // Rate limit before body parsing; membership/role is revalidated inside the store mutation
+    // so a revoked user cannot commit after waiting for the body or store lock.
+    if (owner) {
+      await assertActorRateLimit("write", { userId: owner.userId, workspaceId: owner.workspaceId });
+    }
     const body = await readJsonObject(request);
     const content = typeof body.content === "string" ? body.content.trim() : "";
     if (!content) {
@@ -282,11 +268,13 @@ async function handlePost(request: Request, { params }: { params: Promise<{ id: 
         { status: 400 },
       );
     }
-    const scopeResult = await scopePromise;
-    if (!scopeResult.ok) throw scopeResult.error;
-    const scope = scopeResult.value;
 
     return await withStoreMutation(async (store) => {
+      const session = authOn ? await getRequiredSession() : undefined;
+      const scope =
+        authOn && session
+          ? await getVisibilityScope(session, getUserWorkspaceId(session) ?? "")
+          : undefined;
       const authorId = scope?.userId ?? "anonymous";
       const authorName = scope
         ? (session?.user.name ?? session?.user.email ?? undefined)
@@ -339,22 +327,11 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
 
     const owner = await requireMutationOwner(request);
     const authOn = !isDemoMode() && (await isAuthEnabled());
-    const session = authOn ? await getRequiredSession() : undefined;
-    const ratePromise = settle(
-      owner
-        ? assertActorRateLimit("write", {
-            userId: owner.userId,
-            workspaceId: owner.workspaceId,
-          })
-        : Promise.resolve(),
-    );
-    const scopePromise = settle(
-      authOn && session
-        ? getVisibilityScope(session, getUserWorkspaceId(session) ?? "")
-        : Promise.resolve(undefined),
-    );
-    const rateResult = await ratePromise;
-    if (!rateResult.ok) throw rateResult.error;
+    // Rate limit before body parsing; membership/role is revalidated inside the store mutation
+    // so a revoked user cannot commit after waiting for the body or store lock.
+    if (owner) {
+      await assertActorRateLimit("write", { userId: owner.userId, workspaceId: owner.workspaceId });
+    }
 
     const body = await readJsonObject(request);
     const commentId = typeof body.commentId === "string" ? body.commentId : "";
@@ -367,12 +344,14 @@ async function handlePatch(request: Request, { params }: { params: Promise<{ id:
         { status: 400 },
       );
     }
-    const scopeResult = await scopePromise;
-    if (!scopeResult.ok) throw scopeResult.error;
-    const scope = scopeResult.value;
 
     const now = new Date().toISOString();
     return await withStoreMutation(async (store) => {
+      const session = authOn ? await getRequiredSession() : undefined;
+      const scope =
+        authOn && session
+          ? await getVisibilityScope(session, getUserWorkspaceId(session) ?? "")
+          : undefined;
       const authorId = scope?.userId ?? "anonymous";
       const authorName = scope
         ? (session?.user.name ?? session?.user.email ?? undefined)

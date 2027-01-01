@@ -7,7 +7,7 @@ import { redirect } from "next/navigation";
 import { getHomeRedirect } from "@/lib/auth/redirects";
 
 export default async function Home() {
-  // Opt out of build-time prerendering so DEMO_MODE is read from the live
+  // Opt out of build-time prerendering so MODE is read from the live
   // runtime environment (e.g. Railway service variables) instead of being baked
   // into the static bundle at build time.
   await connection();

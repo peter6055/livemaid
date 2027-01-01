@@ -160,6 +160,7 @@ import {
   digestValue,
   computePlanDigest,
   prepareAuditedMutation,
+  reconcileOrThrow,
   reconcilePendingMutations,
   recoverAppliedMutation,
   runAuditedMutation,
@@ -242,7 +243,7 @@ beforeEach(() => {
   state.collections.clear();
   state.failAuditInsert = false;
   resetOpCounts();
-  delete process.env.DEMO_MODE;
+  delete process.env.MODE;
   delete process.env.MONGODB_URI;
 });
 
@@ -310,6 +311,27 @@ describe("durable mutation journal", () => {
     expect(reconciled).toMatchObject({ completed: 1, pending: 0 });
     expect(state.journals.get("op-audit-fault")?.state).toBe("complete");
     expect(collectionFor("auditLogs")).toHaveLength(1);
+  });
+
+  it("does not let older applying rows starve applied file mutations during reconciliation", async () => {
+    for (let index = 0; index < 5; index += 1) {
+      state.journals.set(`op-applying-${index}`, {
+        _id: `op-applying-${index}`,
+        state: "applying",
+        planDigest: "plan-applying",
+        recovery: { backend: "mongo" },
+      });
+    }
+    state.journals.set("op-fs-applied", {
+      _id: "op-fs-applied",
+      state: "applied",
+      planDigest: "plan-fs",
+      recovery: { backend: "fs" },
+    });
+
+    const result = await reconcilePendingMutations(1);
+    expect(result.completed + result.pendingFs).toBeGreaterThan(0);
+    await expect(reconcileOrThrow()).rejects.toBeInstanceOf(MutationPendingError);
   });
 
   it("refuses to audit a target that contradicts the sealed image", async () => {

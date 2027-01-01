@@ -197,9 +197,8 @@ export async function assertRequiredIndexes(db: Db, options: ReadinessCheckOptio
     if (options.signal.aborted) throw new Error("Index readiness aborted");
     let indexes: ListedIndex[];
     try {
-      // The installed driver does not accept AbortSignal on listIndexes; CSOT bounds the
-      // command and the cursor is always closed.
-      const cursor = db.collection(collection).listIndexes({ timeoutMS: remaining(options) });
+      // Server-side maxTimeMS bounds the command without CSOT; the cursor is always closed.
+      const cursor = db.collection(collection).listIndexes({ maxTimeMS: remaining(options) });
       try {
         indexes = (await cursor.toArray()) as ListedIndex[];
       } finally {

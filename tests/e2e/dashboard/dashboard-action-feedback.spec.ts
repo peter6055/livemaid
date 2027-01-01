@@ -356,6 +356,29 @@ test("create stays busy through refresh and opens the new editor", async ({ page
   await popup!.close();
 });
 
+test("blocked create popup offers an action to open the new editor", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+  const diagrams = await setupActions(page);
+  await page.route(/\/api\/diagrams$/, async (route) => {
+    if (route.request().method() === "GET") return route.fallback();
+    diagrams.push({ ...diagrams[0], id: "created", name: "Blocked popup" });
+    await route.fulfill({ json: diagrams.at(-1) });
+  });
+  await page.getByRole("button", { name: "New Diagram" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Create diagram" });
+  await dialog.getByLabel("Diagram name").fill("Blocked popup");
+  await dialog.getByRole("button", { name: "Create diagram", exact: true }).click();
+
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("[data-diagram-id='created']")).toBeVisible();
+  await expect(page.getByText("Diagram created", { exact: true })).toBeVisible();
+  const openEditor = page.getByRole("button", { name: "Open editor" });
+  await expect(openEditor).toBeVisible();
+  await Promise.all([page.waitForURL(/\/editor\/created$/), openEditor.click()]);
+});
+
 test("failed create shows an error and allows retry", async ({ page }) => {
   const diagrams = await setupActions(page);
   let fail = true;

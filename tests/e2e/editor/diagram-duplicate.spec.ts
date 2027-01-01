@@ -122,6 +122,71 @@ test.describe("diagram duplicate", () => {
     }
   });
 
+  test("aborts instead of duplicating stale server code when snapshot storage fails", async ({
+    page,
+    request,
+  }) => {
+    const headers = {
+      Origin: new URL(process.env.PLAYWRIGHT_BASE_URL!).origin,
+      ...standaloneOwnerHeader(),
+    };
+    const created = await request.post("/api/diagrams", {
+      headers,
+      data: {
+        name: `Duplicate Storage Failure ${Date.now()}`,
+        type: "flowchart",
+        code: SEED_CODE,
+      },
+    });
+    expect(created.ok()).toBeTruthy();
+    const source = (await created.json()) as { id: string; name: string };
+
+    try {
+      await page.goto(`/editor/${source.id}`);
+      await page.route(`**/api/diagrams/${source.id}`, (route) =>
+        route.request().method() === "PUT" ? route.abort() : route.continue(),
+      );
+      const monaco = page.locator(".monaco-editor").first();
+      await expect(monaco).toBeVisible({ timeout: 45_000 });
+      await monaco.click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText(UNSAVED_CODE);
+      await page.waitForTimeout(300);
+
+      // Simulate a full/blocked localStorage only for the duplicate snapshot key.
+      await page.evaluate(() => {
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+          if (key.startsWith("livemaid:duplicate:v2:")) {
+            throw new DOMException("QuotaExceededError", "QuotaExceededError");
+          }
+          return original.call(this, key, value);
+        };
+      });
+
+      await page.locator("header").getByRole("button").first().click();
+      await page.getByRole("menuitem", { name: "Duplicate" }).click();
+
+      // The editor must abort with a visible error rather than opening the duplicate page
+      // without a snapshot (which would copy the last saved server version).
+      await expect(page.getByText(/Could not prepare the duplicate/i).first()).toBeVisible({
+        timeout: 15_000,
+      });
+      expect(page.url()).toMatch(new RegExp(`/editor/${source.id}$`));
+      const list = await request.get("/api/diagrams");
+      expect(list.ok()).toBeTruthy();
+      const { items: diagrams } = (await list.json()) as {
+        items: Array<{ id: string; name: string }>;
+      };
+      expect(
+        diagrams.filter((diagram) => diagram.name === `${source.name} (Copy)`),
+        "snapshot failure silently created a duplicate",
+      ).toHaveLength(0);
+    } finally {
+      await request.delete(`/api/diagrams/${source.id}`, { headers });
+    }
+  });
+
   test("shows the denied-copy error when the source is gone", async ({ page }) => {
     await page.goto("/editor/this-source-does-not-exist/duplicate");
     await expect(page.getByText("Duplicate failed")).toBeVisible({ timeout: 30_000 });

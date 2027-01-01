@@ -19,7 +19,7 @@ import type {
 import type { DbMutationJournal } from "@/lib/db/collections";
 import { ensureAuditIpPepper } from "@/lib/auth/secrets";
 import { getTrustedClientIp } from "@/lib/security/trustedClientIp";
-import type { StorageAuditIntent } from "./storageTypes";
+import { IS_DEMO_MODE, type StorageAuditIntent } from "./storageTypes";
 
 export class FsJournalError extends Error {
   constructor(
@@ -46,7 +46,7 @@ function injectedFault(name: "failReplace" | "failCreate"): boolean {
 }
 
 export function fsDataDir(): string {
-  if (process.env.DEMO_MODE === "true") return path.join(process.cwd(), "demo");
+  if (IS_DEMO_MODE) return path.join(process.cwd(), "demo");
   return process.env.LIVEMAID_DATA_DIR || path.join(process.cwd(), "data");
 }
 

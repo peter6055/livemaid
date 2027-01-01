@@ -313,3 +313,131 @@ test("clearly locks member management for non-admin viewers", async ({ page }) =
   await expect(page.getByRole("button", { name: /^(Remove |Cancel invite for )/ })).toHaveCount(0);
   expect(mutations).toEqual([]);
 });
+
+test("retries member loading after a session failure", async ({ page }) => {
+  let failSession = true;
+  await page.route("**/api/auth/session", async (route) => {
+    if (failSession) {
+      await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ user: { id: adminId } }),
+    });
+  });
+  await page.route(`**/api/workspace/${workspaceId}/members`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          _id: "member-owner",
+          userId: adminId,
+          invitedEmail: null,
+          role: "owner",
+          status: "active",
+          email: "owner@example.com",
+          active: true,
+        },
+      ]),
+    });
+  });
+  await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
+
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Could not verify your session" }),
+  ).toBeVisible();
+  await expect(page.getByText("Only workspace admins can manage members.")).toHaveCount(0);
+  await expect(page.getByText("No members yet.")).toHaveCount(0);
+
+  failSession = false;
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByTestId("member-row")).toHaveCount(1);
+  await expect(page.getByLabel("Email address")).toBeVisible();
+});
+
+test("retries member loading after a roster failure", async ({ page }) => {
+  let failRoster = true;
+  await page.route("**/api/auth/session", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ user: { id: adminId } }),
+    });
+  });
+  await page.route(`**/api/workspace/${workspaceId}/members`, async (route) => {
+    if (failRoster) {
+      await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          _id: "member-owner",
+          userId: adminId,
+          invitedEmail: null,
+          role: "owner",
+          status: "active",
+          email: "owner@example.com",
+          active: true,
+        },
+      ]),
+    });
+  });
+  await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
+
+  await expect(page.getByRole("alert").filter({ hasText: "Could not load members" })).toBeVisible();
+  await expect(page.getByText("Only workspace admins can manage members.")).toHaveCount(0);
+  await expect(page.getByText("No members yet.")).toHaveCount(0);
+
+  failRoster = false;
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByTestId("member-row")).toHaveCount(1);
+  await expect(page.getByLabel("Email address")).toBeVisible();
+});
+
+test("does not count disabled admins toward the last-admin guard", async ({ page }) => {
+  await page.route("**/api/auth/session", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ user: { id: adminId } }),
+    });
+  });
+  await page.route(`**/api/workspace/${workspaceId}/members`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          _id: "member-admin",
+          userId: adminId,
+          invitedEmail: null,
+          role: "admin",
+          status: "active",
+          email: "admin@example.com",
+          active: true,
+        },
+        {
+          _id: "member-disabled",
+          userId: "user-disabled",
+          invitedEmail: null,
+          role: "admin",
+          status: "active",
+          email: "disabled@example.com",
+          active: false,
+        },
+      ]),
+    });
+  });
+  await page.goto(appPath(`/workspace/${workspaceId}/settings/members`));
+
+  const disabledRow = page.getByTestId("member-row").filter({ hasText: "disabled@example.com" });
+  await expect(disabledRow).toBeVisible();
+  await expect(disabledRow.getByRole("combobox")).toHaveCount(0);
+  await expect(disabledRow.getByRole("button", { name: /^Remove / })).toHaveCount(0);
+});

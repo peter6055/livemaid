@@ -802,6 +802,68 @@ describe("API route protection and workspace scoping", () => {
 
       expect(res.status).toBe(404);
     });
+
+    it("re-checks membership at store-lock entry before creating a comment", async () => {
+      mockedAuth.auth.mockResolvedValue(makeSession(WS1, "user-session"));
+      mockedStorage.getDiagram.mockResolvedValue(makeDiagram(WS1, { createdBy: "user-session" }));
+      const original = vi.mocked(storage.withStoreMutation).getMockImplementation()!;
+      vi.mocked(storage.withStoreMutation).mockImplementationOnce(async (op) => {
+        mockedAuth.requireMemberRole.mockRejectedValueOnce(new auth.AuthorizationError());
+        return original(op);
+      });
+
+      const res = await postComment(
+        jsonRequest("http://localhost/api/diagrams/diagram-1/comments", "POST", {
+          content: "after revocation",
+        }),
+        { params: Promise.resolve({ id: "diagram-1" }) },
+      );
+
+      expect(res.status).toBe(403);
+      expect(mockedStorage.saveDiagram).not.toHaveBeenCalled();
+      expect(auditSpy).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: "comment.create" as const }),
+      );
+    });
+
+    it("re-checks membership at store-lock entry before updating a comment", async () => {
+      mockedAuth.auth.mockResolvedValue(makeSession(WS1, "user-session"));
+      mockedStorage.getDiagram.mockResolvedValue(
+        makeDiagram(WS1, {
+          createdBy: "user-session",
+          comments: [
+            {
+              id: "comment-1",
+              anchor: { type: "canvas", position: { x: 0.5, y: 0.5 } },
+              messages: [],
+              resolved: false,
+              starred: false,
+              createdAt: FIXTURE_TIME,
+              updatedAt: FIXTURE_TIME,
+            },
+          ],
+        }),
+      );
+      const original = vi.mocked(storage.withStoreMutation).getMockImplementation()!;
+      vi.mocked(storage.withStoreMutation).mockImplementationOnce(async (op) => {
+        mockedAuth.requireMemberRole.mockRejectedValueOnce(new auth.AuthorizationError());
+        return original(op);
+      });
+
+      const res = await patchComment(
+        jsonRequest("http://localhost/api/diagrams/diagram-1/comments", "PATCH", {
+          commentId: "comment-1",
+          content: "after revocation",
+        }),
+        { params: Promise.resolve({ id: "diagram-1" }) },
+      );
+
+      expect(res.status).toBe(403);
+      expect(mockedStorage.saveDiagram).not.toHaveBeenCalled();
+      expect(auditSpy).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: "comment.update" as const }),
+      );
+    });
   });
 
   describe("folder CRUD", () => {

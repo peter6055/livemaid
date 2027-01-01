@@ -108,13 +108,39 @@ function writeCache(key: string, ownerKey: string, prefs: UserPreferences): void
   }
 }
 
-function writePending(key: string, ownerKey: string, patch: Partial<UserPreferences>): void {
+function commitPending(key: string, ownerKey: string, patch: Partial<UserPreferences>): void {
   try {
     if (Object.keys(patch).length === 0) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify({ ownerKey, patch }));
   } catch {
     // The in-memory outbox still replays while this provider stays mounted.
   }
+}
+
+/** Merge this tab's patch into any outbox entries other same-user tabs already wrote. */
+function writePending(
+  key: string,
+  ownerKey: string,
+  patch: Partial<UserPreferences>,
+): Partial<UserPreferences> {
+  const merged = { ...readPending(key, ownerKey), ...patch };
+  commitPending(key, ownerKey, merged);
+  return merged;
+}
+
+/** Remove only acknowledged fields, keeping newer local or other-tab pending fields. */
+function acknowledgePendingStorage(
+  key: string,
+  ownerKey: string,
+  sent: Partial<UserPreferences>,
+  localRemaining: Partial<UserPreferences>,
+): Partial<UserPreferences> {
+  const merged = { ...readPending(key, ownerKey), ...localRemaining };
+  for (const field of Object.keys(sent) as (keyof UserPreferences)[]) {
+    if (merged[field] === sent[field]) delete merged[field];
+  }
+  commitPending(key, ownerKey, merged);
+  return merged;
 }
 
 /** Delete obsolete unscoped/ownerId-only keys without ever reading them as this user's data. */
@@ -301,7 +327,9 @@ export function PreferencesProvider({
         if (pending[field] === sent[field]) delete pending[field];
       }
       pendingRef.current = pending;
-      if (pendingKey !== null && ownerKey !== null) writePending(pendingKey, ownerKey, pending);
+      if (pendingKey !== null && ownerKey !== null) {
+        pendingRef.current = acknowledgePendingStorage(pendingKey, ownerKey, sent, pending);
+      }
     },
     [pendingKey, ownerKey],
   );
@@ -447,8 +475,7 @@ export function PreferencesProvider({
                 debugReporting: pending.debugReporting,
               }),
             };
-        pendingRef.current = seed;
-        writePending(pendingKey, ownerKey, seed);
+        pendingRef.current = writePending(pendingKey, ownerKey, seed);
 
         // Only a stored account preference may override this device's theme.
         serverLoadedRef.current = data.stored;
@@ -495,8 +522,10 @@ export function PreferencesProvider({
       if (key === "theme") markChosenTheme();
       setPrefs((previous) => ({ ...previous, [key]: value }));
       if (pendingKey === null || ownerKey === null) return;
-      pendingRef.current = { ...pendingRef.current, [key]: value };
-      writePending(pendingKey, ownerKey, pendingRef.current);
+      pendingRef.current = writePending(pendingKey, ownerKey, {
+        ...pendingRef.current,
+        [key]: value,
+      });
       if (timerRef.current === null) {
         timerRef.current = {
           id: setTimeout(() => void scheduleFlush(lifetime), FLUSH_DELAY_MS),
@@ -515,8 +544,7 @@ export function PreferencesProvider({
     }
     setPrefs(PREFERENCE_DEFAULTS);
     if (pendingKey === null || ownerKey === null) return;
-    pendingRef.current = PREFERENCE_DEFAULTS;
-    writePending(pendingKey, ownerKey, pendingRef.current);
+    pendingRef.current = writePending(pendingKey, ownerKey, PREFERENCE_DEFAULTS);
     if (timerRef.current === null) {
       timerRef.current = {
         id: setTimeout(() => void scheduleFlush(lifetime), FLUSH_DELAY_MS),

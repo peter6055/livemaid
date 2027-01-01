@@ -39,7 +39,7 @@ export interface OfflineConflict {
 export type SaveOutcome = "saved" | "conflict" | "failed" | "offline" | "cancelled";
 
 // `isDemo` is passed in from the (runtime-rendered) editor page rather than read
-// from `process.env.NEXT_PUBLIC_DEMO_MODE`, which would be baked into the client
+// from a `NEXT_PUBLIC_*` env var, which would be baked into the client
 // bundle at build time and could not be toggled by a runtime env var.
 export function useEditorState(documentId: string, isDemo: boolean = false) {
   const identity = useClientIdentity();
@@ -140,18 +140,29 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   const [parseError, setParseError] = useState<string | null>(null);
 
   const renderIdRef = useRef<string | null>(null);
+  const renderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Owner switch / unmount aborts the private frame generation so a late reply
   // for the previous diagram cannot reach the next owner.
   useEffect(() => {
-    return () => resetMermaidRenderer();
+    return () => {
+      if (renderTimerRef.current) {
+        clearTimeout(renderTimerRef.current);
+        renderTimerRef.current = null;
+      }
+      resetMermaidRenderer();
+    };
   }, [documentId, generation]);
 
   const renderMermaid = useCallback(
-    async (mermaidCode: string, lifetime: ClientLifetime | null, onResetSelection?: () => void) => {
+    (mermaidCode: string, lifetime: ClientLifetime | null, onResetSelection?: () => void) => {
       const sequence = ++renderSequenceRef.current;
       const live = () =>
         sequence === renderSequenceRef.current && (!lifetime || isCurrentClientLifetime(lifetime));
+      if (renderTimerRef.current) {
+        clearTimeout(renderTimerRef.current);
+        renderTimerRef.current = null;
+      }
       if (mermaidCode.trim().length === 0) {
         setParseError(null);
         setSvgContent("");
@@ -160,61 +171,73 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
         return;
       }
 
-      try {
-        setParseError(null);
-        const id = nextMermaidRenderId();
-        const { svg } = await renderSafeMermaid(id, mermaidCode);
+      // Coalesce bursts of editor changes into one render so the serial render queue
+      // cannot fill up and reject the latest source.
+      renderTimerRef.current = setTimeout(() => {
+        renderTimerRef.current = null;
         if (!live()) return;
-        renderIdRef.current = id;
-        const interactiveSvg = addInteractionHelpersToSvg(svg);
-        setSvgContent(interactiveSvg);
+        void (async () => {
+          try {
+            setParseError(null);
+            const id = nextMermaidRenderId();
+            const { svg } = await renderSafeMermaid(id, mermaidCode);
+            if (!live()) return;
+            renderIdRef.current = id;
+            const interactiveSvg = addInteractionHelpersToSvg(svg);
+            setSvgContent(interactiveSvg);
 
-        // Try to extract theme
-        const match = mermaidCode.match(/theme:\s*(?:'|")?([^'"\s\n]+)/);
-        if (match) {
-          const parsedTheme = match[1].trim();
-          setCurrentTheme(VALID_MERMAID_THEMES.has(parsedTheme) ? parsedTheme : "default");
-        } else {
-          setCurrentTheme("default");
-        }
+            // Try to extract theme
+            const match = mermaidCode.match(/theme:\s*(?:'|")?([^'"\s\n]+)/);
+            if (match) {
+              const parsedTheme = match[1].trim();
+              setCurrentTheme(VALID_MERMAID_THEMES.has(parsedTheme) ? parsedTheme : "default");
+            } else {
+              setCurrentTheme("default");
+            }
 
-        // Try to extract font. We parse the full value to support nested quotes like
-        // fontFamily: '"Inter Variable", sans-serif'.
-        const fontLineMatch = mermaidCode.match(/fontFamily:\s*([^\n\r]+)/);
-        if (fontLineMatch) {
-          let fontVal = fontLineMatch[1].trim();
-          if (
-            (fontVal.startsWith("'") && fontVal.endsWith("'")) ||
-            (fontVal.startsWith('"') && fontVal.endsWith('"'))
-          ) {
-            fontVal = fontVal.slice(1, -1);
+            // Try to extract font. We parse the full value to support nested quotes like
+            // fontFamily: '"Inter Variable", sans-serif'.
+            const fontLineMatch = mermaidCode.match(/fontFamily:\s*([^\n\r]+)/);
+            if (fontLineMatch) {
+              let fontVal = fontLineMatch[1].trim();
+              if (
+                (fontVal.startsWith("'") && fontVal.endsWith("'")) ||
+                (fontVal.startsWith('"') && fontVal.endsWith('"'))
+              ) {
+                fontVal = fontVal.slice(1, -1);
+              }
+
+              const normalizedFont = fontVal.replace(/["']/g, "").toLowerCase();
+              const found = FONT_OPTIONS.find((f) => {
+                const optionPrimary = f.value
+                  .split(",")[0]
+                  .replace(/["']/g, "")
+                  .trim()
+                  .toLowerCase();
+                return normalizedFont.includes(optionPrimary);
+              });
+
+              setCurrentFont(found?.label || "Default");
+            } else {
+              setCurrentFont("Default");
+            }
+
+            if (onResetSelection) {
+              onResetSelection();
+            }
+          } catch (e) {
+            if (!live()) return;
+            const errorMessage = e instanceof Error ? e.message : "Syntax Error";
+            setParseError(errorMessage);
+            getTelemetry()?.addBreadcrumb({
+              category: "render",
+              message: "Mermaid render failed",
+              level: "error",
+              data: { documentId },
+            });
           }
-
-          const normalizedFont = fontVal.replace(/["']/g, "").toLowerCase();
-          const found = FONT_OPTIONS.find((f) => {
-            const optionPrimary = f.value.split(",")[0].replace(/["']/g, "").trim().toLowerCase();
-            return normalizedFont.includes(optionPrimary);
-          });
-
-          setCurrentFont(found?.label || "Default");
-        } else {
-          setCurrentFont("Default");
-        }
-
-        if (onResetSelection) {
-          onResetSelection();
-        }
-      } catch (e) {
-        if (!live()) return;
-        const errorMessage = e instanceof Error ? e.message : "Syntax Error";
-        setParseError(errorMessage);
-        getTelemetry()?.addBreadcrumb({
-          category: "render",
-          message: "Mermaid render failed",
-          level: "error",
-          data: { documentId },
-        });
-      }
+        })();
+      }, 120);
     },
     [documentId],
   );
@@ -232,6 +255,11 @@ export function useEditorState(documentId: string, isDemo: boolean = false) {
   // Blank all private state synchronously when the owner/generation changes, then load the new key.
   useEffect(() => {
     documentEpochRef.current += 1;
+    renderSequenceRef.current += 1;
+    if (renderTimerRef.current) {
+      clearTimeout(renderTimerRef.current);
+      renderTimerRef.current = null;
+    }
     loadedRef.current = false;
     statusCheckingRef.current = false;
     statusCheckRef.current = false;

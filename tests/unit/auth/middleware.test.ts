@@ -84,18 +84,17 @@ function enableAuth(): void {
   process.env.AUTH_OIDC_CLIENT_SECRET = "test-client-secret";
   // The proxy reads the real appConfig for completeness, so workspace mode must
   // look fully configured or every request would fail closed with a 503.
-  process.env.WORKSPACES_ENABLED = "true";
+  process.env.MODE = "WORKSPACE";
   process.env.MONGODB_URI = "mongodb://localhost/livemaid";
 }
 
 function clearAuthEnv(): void {
   delete process.env.BASE_URL;
-  delete process.env.DEMO_MODE;
+  delete process.env.MODE;
   delete process.env.AUTH_SECRET;
   delete process.env.AUTH_OIDC_ISSUER;
   delete process.env.AUTH_OIDC_CLIENT_ID;
   delete process.env.AUTH_OIDC_CLIENT_SECRET;
-  delete process.env.WORKSPACES_ENABLED;
   delete process.env.MONGODB_URI;
 }
 
@@ -240,8 +239,8 @@ describe("middleware", () => {
     logged.mockRestore();
   });
 
-  it("bypasses auth when DEMO_MODE is true", async () => {
-    process.env.DEMO_MODE = "true";
+  it("bypasses auth when MODE is DEMO", async () => {
+    process.env.MODE = "DEMO";
     const response = (await middleware(makeRequest("/editor/abc"))) as Response;
     expect(response.status).toBe(200);
     expect(response.headers.get("location")).toBeNull();
@@ -254,7 +253,7 @@ describe("middleware", () => {
   });
 
   it("fails closed when workspaces are enabled but the configuration is incomplete", async () => {
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     process.env.MONGODB_URI = "mongodb://localhost/livemaid";
     vi.mocked(isAuthEnabled).mockResolvedValue(true);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});

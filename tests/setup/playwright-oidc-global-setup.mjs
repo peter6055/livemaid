@@ -151,7 +151,7 @@ export default async function globalSetup() {
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
-        WORKSPACES_ENABLED: "true",
+        MODE: "WORKSPACE",
         MONGODB_URI: mongoUri,
         AUTH_OIDC_ISSUER: fakeOidc.issuer,
         AUTH_OIDC_CLIENT_ID: OIDC_CLIENT_ID,
@@ -160,7 +160,6 @@ export default async function globalSetup() {
         AUDIT_IP_PEPPER: TEST_PEPPER,
         BASE_URL: baseURL,
         AUTH_URL: "",
-        DEMO_MODE: "false",
         NODE_ENV: "development",
         NEXT_TEST_DIST_DIR: distDir,
         LIVEMAID_DATA_DIR: dataDir,

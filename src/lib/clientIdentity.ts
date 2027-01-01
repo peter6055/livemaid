@@ -150,7 +150,8 @@ export function setClientIdentityBroadcaster(
 
 /** Capture the current owner + generation for one operation. Null without a validated owner. */
 export function captureClientLifetime(): ClientLifetime | null {
-  if (!state.owner) return null;
+  // A resumed owner is unverified while "checking": never let offline/draft rehydration use it.
+  if (!state.owner || state.status === "checking") return null;
   return {
     owner: state.owner,
     ownerKey: ownerKey(state.owner),
@@ -215,10 +216,19 @@ export function registerClientCleanup(cleanup: ClientCleanup): () => void {
   return () => cleanups.delete(cleanup);
 }
 
-async function applyServerOwner(next: ClientOwner): Promise<void> {
+async function applyServerOwner(
+  next: ClientOwner,
+  options?: { broadcast?: boolean },
+): Promise<void> {
   const previousOwner = state.owner;
   if (previousOwner && ownerKey(previousOwner) === ownerKey(next)) {
-    if (state.status !== "ready") {
+    if (state.status === "checking") {
+      // Resume kept the owner unverified and remounted children without a lifetime; re-issue a
+      // verified lifetime so the editor/preferences load once identity is confirmed.
+      nextController();
+      state = { owner: next, generation: state.generation + 1, status: "ready" };
+      emit();
+    } else if (state.status !== "ready") {
       state = { ...state, status: "ready" };
       emit();
     }
@@ -229,7 +239,7 @@ async function applyServerOwner(next: ClientOwner): Promise<void> {
   state = { owner: next, generation: state.generation + 1, status: "ready" };
   runCleanups("identity", previousOwner);
   emit();
-  broadcastHint?.("identity");
+  if (options?.broadcast !== false) broadcastHint?.("identity");
 }
 
 function setStatus(status: ClientIdentityStatus): void {
@@ -242,7 +252,9 @@ function setStatus(status: ClientIdentityStatus): void {
  * Re-check the server owner. Same owner keeps its generation (offline work survives); a changed
  * owner invalidates and swaps synchronously; transient failures retain the owner (offline).
  */
-export async function revalidateClientIdentity(): Promise<void> {
+export async function revalidateClientIdentity(options?: {
+  broadcastOnIdentity?: boolean;
+}): Promise<void> {
   const startGeneration = state.generation;
   try {
     const response = await fetch(appUrl("/api/client-owner"), {
@@ -270,7 +282,7 @@ export async function revalidateClientIdentity(): Promise<void> {
       else setStatus("anonymous");
       return;
     }
-    await applyServerOwner(next);
+    await applyServerOwner(next, { broadcast: options?.broadcastOnIdentity });
   } catch {
     if (startGeneration === state.generation) setStatus("offline");
   }
@@ -290,7 +302,7 @@ export function handleClientIdentityHint(): void {
   hintInFlight = true;
   try {
     invalidate("identity", false);
-    void revalidateClientIdentity().finally(() => {
+    void revalidateClientIdentity({ broadcastOnIdentity: false }).finally(() => {
       hintInFlight = false;
     });
   } catch {

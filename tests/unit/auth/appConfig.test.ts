@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { isDemoMode } from "@/lib/env";
 import {
   mongoUriConfigured,
   areOidcCredentialsConfigured,
@@ -10,8 +11,7 @@ import {
 describe("appConfig", () => {
   beforeEach(() => {
     delete process.env.MONGODB_URI;
-    delete process.env.DEMO_MODE;
-    delete process.env.WORKSPACES_ENABLED;
+    delete process.env.MODE;
     delete process.env.AUTH_OIDC_ISSUER;
     delete process.env.AUTH_OIDC_CLIENT_ID;
     delete process.env.AUTH_OIDC_CLIENT_SECRET;
@@ -34,15 +34,32 @@ describe("appConfig", () => {
     expect(areOidcCredentialsConfigured()).toBe(true);
   });
 
-  it("requests workspaces only when WORKSPACES_ENABLED is truthy", () => {
+  it("requests workspaces only for MODE=WORKSPACE", () => {
     expect(workspacesRequested()).toBe(false);
 
-    for (const value of ["1", "true", "yes", "TRUE", " Yes "]) {
-      process.env.WORKSPACES_ENABLED = value;
-      expect(workspacesRequested()).toBe(true);
+    for (const value of ["STANDALONE", "DEMO", "false", "true", "1", ""]) {
+      process.env.MODE = value;
+      expect(workspacesRequested(), value).toBe(false);
     }
 
-    process.env.WORKSPACES_ENABLED = "false";
+    process.env.MODE = "WORKSPACE";
+    expect(workspacesRequested()).toBe(true);
+  });
+
+  it("defaults to STANDALONE when MODE is unset", () => {
+    delete process.env.MODE;
+    expect(isDemoMode()).toBe(false);
+    expect(workspacesRequested()).toBe(false);
+    expect(isAuthEnabled()).toBe(false);
+  });
+
+  it("tolerates case and surrounding whitespace in MODE", () => {
+    process.env.MODE = " workspace ";
+    expect(workspacesRequested()).toBe(true);
+    expect(isDemoMode()).toBe(false);
+
+    process.env.MODE = "Demo";
+    expect(isDemoMode()).toBe(true);
     expect(workspacesRequested()).toBe(false);
   });
 
@@ -60,12 +77,12 @@ describe("appConfig", () => {
 
   it("enables auth whenever workspaces are requested", () => {
     expect(isAuthEnabled()).toBe(false);
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     expect(isAuthEnabled()).toBe(true);
   });
 
   it("incomplete workspace configuration enables auth mode (fail closed)", () => {
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     expect(isAuthConfigurationComplete()).toBe(false);
     expect(isAuthEnabled()).toBe(true);
 
@@ -75,13 +92,13 @@ describe("appConfig", () => {
   });
 
   it("reports auth as disabled in demo mode even when workspace env is set", () => {
-    process.env.DEMO_MODE = "true";
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "DEMO";
     process.env.MONGODB_URI = "mongodb://localhost/livemaid";
     process.env.AUTH_OIDC_ISSUER = "https://idp.example.com";
     process.env.AUTH_OIDC_CLIENT_ID = "client-id";
     process.env.AUTH_OIDC_CLIENT_SECRET = "client-secret";
 
+    expect(isDemoMode()).toBe(true);
     expect(workspacesRequested()).toBe(false);
     expect(isAuthEnabled()).toBe(false);
   });

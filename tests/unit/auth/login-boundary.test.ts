@@ -138,6 +138,19 @@ function callbackRequest(options: { method?: "GET" | "POST"; cookies?: string } 
   });
 }
 
+function streamingRequest(
+  path: string,
+  stream: ReadableStream<Uint8Array>,
+  extraHeaders: Record<string, string> = {},
+): NextRequest {
+  return new NextRequest(`${APP}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", ...extraHeaders },
+    body: stream,
+    duplex: "half",
+  } as unknown as ConstructorParameters<typeof NextRequest>[1]);
+}
+
 function requireBoundary(value: IdentityWriteBoundary | null): IdentityWriteBoundary {
   if (!value) throw new Error("identity-write boundary was not installed");
   return value;
@@ -455,6 +468,87 @@ describe("login boundary callback", () => {
     expect(mocks.auth).toHaveBeenCalledTimes(1);
     expect(forwardedCookie ?? "").not.toContain(`${SESSION_NAME}=`);
     expect(forwardedCookie ?? "").toContain("authjs.state=state-cookie");
+  });
+});
+
+describe("login boundary body bounds", () => {
+  const MAX_AUTH_BODY_BYTES = 64 * 1024;
+
+  it.each([
+    ["sign-in", "/api/auth/signin/oidc", { origin: APP, "x-auth-return-redirect": "1" }],
+    ["callback", "/api/auth/callback/oidc", {}],
+  ])(
+    "rejects an oversized streamed %s body and cancels without consuming all chunks",
+    async (_label, path, headers) => {
+      const state = { produced: 0, cancelled: false };
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          state.produced += 1;
+          controller.enqueue(new Uint8Array(16 * 1024));
+        },
+        cancel() {
+          state.cancelled = true;
+        },
+      });
+
+      const response = await handleLoginRequest(streamingRequest(path, stream, headers));
+
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ error: "Request body too large" });
+      expect(mocks.auth).not.toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(state.cancelled).toBe(true);
+      expect(state.produced).toBeLessThanOrEqual(6);
+    },
+  );
+
+  it("counts multibyte body content in bytes at the exact cap", async () => {
+    const body = `x=${"é".repeat((MAX_AUTH_BODY_BYTES - 2) / 2)}`;
+    expect(Buffer.byteLength(body, "utf8")).toBe(MAX_AUTH_BODY_BYTES);
+    expect(body.length).toBeLessThan(MAX_AUTH_BODY_BYTES);
+    let forwardedBody = "";
+    mocks.auth.mockImplementation(async (request: Request) => {
+      forwardedBody = await request.text();
+      return { redirect: "https://idp.test/authorize", cookies: protocolCookies() };
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(body));
+        controller.close();
+      },
+    });
+
+    const response = await handleLoginRequest(
+      streamingRequest("/api/auth/signin/oidc", stream, {
+        origin: APP,
+        "x-auth-return-redirect": "1",
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(forwardedBody).toBe(body);
+  });
+
+  it("rejects a multibyte body one byte over the cap even when UTF-16 length is under it", async () => {
+    const body = `x=${"é".repeat((MAX_AUTH_BODY_BYTES - 2) / 2)}a`;
+    expect(Buffer.byteLength(body, "utf8")).toBe(MAX_AUTH_BODY_BYTES + 1);
+    expect(body.length).toBeLessThan(MAX_AUTH_BODY_BYTES);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(body));
+        controller.close();
+      },
+    });
+
+    const response = await handleLoginRequest(
+      streamingRequest("/api/auth/signin/oidc", stream, {
+        origin: APP,
+        "x-auth-return-redirect": "1",
+      }),
+    );
+
+    expect(response.status).toBe(413);
+    expect(mocks.auth).not.toHaveBeenCalled();
   });
 });
 

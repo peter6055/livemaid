@@ -13,6 +13,9 @@ import {
   isCurrentClientLifetime,
   isCurrentLogoutTransition,
   ownerKey,
+  resumeClientIdentity,
+  revalidateClientIdentity,
+  setClientIdentityBroadcaster,
   type ClientOwner,
 } from "@/lib/clientIdentity";
 import { ClientIdentityProvider, useClientIdentity } from "@/lib/clientIdentityProvider";
@@ -28,6 +31,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setClientIdentityBroadcaster(null);
   vi.unstubAllGlobals();
 });
 
@@ -108,6 +112,54 @@ describe("client identity runtime", () => {
     finishClientLogout(second, "complete");
     expect(captureClientLifetime()).toBeNull();
     expect(isCurrentLogoutTransition(second)).toBe(false);
+  });
+
+  it("does not capture a retained owner during BFCache resume until the server confirms it", async () => {
+    const before = captureClientLifetime()!;
+    let resolveFetch!: (response: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFetch = resolve;
+          }),
+      ),
+    );
+
+    resumeClientIdentity();
+    expect(before.signal.aborted).toBe(true);
+    expect(captureClientLifetime()).toBeNull();
+
+    resolveFetch(
+      new Response(JSON.stringify({ owner: A }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await vi.waitFor(() => expect(captureClientLifetime()?.owner.userId).toBe("user-a"));
+  });
+
+  it("does not rebroadcast identity hints back to other tabs after external revalidation", async () => {
+    const broadcast = vi.fn();
+    setClientIdentityBroadcaster(broadcast);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ owner: A }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+
+    handleClientIdentityHint();
+    await vi.waitFor(() => expect(captureClientLifetime()?.owner.userId).toBe("user-a"));
+    expect(broadcast).not.toHaveBeenCalled();
+
+    await revalidateClientIdentity();
+    expect(captureClientLifetime()?.owner.userId).toBe("user-a");
   });
 });
 

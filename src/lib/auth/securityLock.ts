@@ -84,11 +84,11 @@ async function acquireLock(key: string, ownerToken: string, operationId: string)
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new SecurityLockUnavailableError();
     try {
-      // The installed driver bounds the insert itself, so a stalled acquisition cannot outlive
-      // the caller's window and no abandoned insert is left racing a replacement owner.
+      // Bound the insert on the server; never pass CSOT timeoutMS (deprecated/ineffective in
+      // mongodb 6.22+ and unsafe for pooled connections in earlier versions).
       await locks.insertOne(
         { _id: key, ownerToken, operationId, phase: "admitting", acquiredAt: new Date() },
-        { ...WRITE_OPTIONS, timeoutMS: remaining },
+        { ...WRITE_OPTIONS, maxTimeMS: remaining },
       );
       return;
     } catch (error) {

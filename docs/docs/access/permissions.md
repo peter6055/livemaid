@@ -39,7 +39,7 @@ return privileged && resource.createdBy == null; // owner/admin: creator-less in
 This rule has two effects:
 
 - Joining a workspace does not share diagrams. Membership gives access to the workspace only, such as the members list and settings. Each creator owns their own data.
-- Owners and admins can read and write creator-less records in the same workspace and all workspace-less standalone/legacy records. An admin cannot see another member's workspace diagrams. Standalone records have no `workspaceId`; they are visible to owners/admins without migration. You can still stamp them explicitly with `scripts/adopt-legacy-documents.mjs` if you want to assign them to one user. See [Modes](./modes).
+- Owners and admins can read and write creator-less records in the same workspace and all workspace-less standalone/legacy records. An admin cannot see another member's workspace diagrams. Standalone records have no `workspaceId`; they are visible to owners/admins without migration. See [Modes](./modes).
 
 ## Modes and the API
 
@@ -49,7 +49,7 @@ This rule has two effects:
 | **Workspace**  | required | the ownership rule above                                               | allowed for accessible records  |
 | **Demo**       | none     | everything in `./demo`                                                 | `403` or no-op; never persisted |
 
-Standalone mode does not filter records and does not set `createdBy` or `workspaceId`. After you switch to workspace mode, owners and admins can still read and write standalone-era records; members cannot. The adopt script can stamp workspace and creator metadata if you want to assign those records to a specific user. See [Modes](./modes).
+Standalone mode does not filter records and does not set `createdBy` or `workspaceId`. After you switch to workspace mode, owners and admins can still read and write standalone-era records; members cannot. See [Modes](./modes).
 
 ## Status codes
 

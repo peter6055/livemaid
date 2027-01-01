@@ -55,6 +55,7 @@ next-env.d.ts
 
 # local data
 data/
+/mongo-data/
 
 # generated build-time version file (used by Railway CI handoff)
 .build-version

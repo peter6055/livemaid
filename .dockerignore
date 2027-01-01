@@ -6,9 +6,15 @@ tmp
 .next
 
 data
+mongo-data
 output
 playwright-report
+playwright-report-*
 test-results
+
+docs/node_modules
+docs/build
+docs/.docusaurus
 
 .config
 .openchamber

@@ -118,19 +118,51 @@ function fakeDb(rows: unknown[], head: unknown): Db {
       return head as never;
     },
   };
+  const compare = (left: unknown, right: unknown): number => {
+    const ordered = left as
+      | { lessThan?: (other: unknown) => boolean; greaterThan?: (other: unknown) => boolean }
+      | null
+      | undefined;
+    if (ordered && typeof ordered.lessThan === "function") {
+      if (ordered.lessThan(right)) return -1;
+      if (ordered.greaterThan?.(right)) return 1;
+      return 0;
+    }
+    if (left === right) return 0;
+    return (left as number) < (right as number) ? -1 : 1;
+  };
   const logs = {
-    find() {
-      return {
-        sort() {
-          return this;
+    find(filter: Record<string, unknown> = {}) {
+      let selected = (rows as Array<Record<string, unknown>>).filter((row) => {
+        if (filter.storeId !== undefined && row.storeId !== filter.storeId) return false;
+        if ("workspaceId" in filter) {
+          const expected = filter.workspaceId;
+          if (expected === null) return row.workspaceId === null || row.workspaceId === undefined;
+          return row.workspaceId === expected;
+        }
+        return true;
+      });
+      let max = Infinity;
+      const cursor = {
+        sort(spec: Record<string, number>) {
+          selected = [...selected].sort((left, right) => {
+            for (const [key, direction] of Object.entries(spec)) {
+              const order = compare(left[key], right[key]);
+              if (order !== 0) return direction < 0 ? -order : order;
+            }
+            return 0;
+          });
+          return cursor;
         },
-        limit() {
-          return this;
+        limit(count: number) {
+          max = count;
+          return cursor;
         },
         async toArray() {
-          return rows as never[];
+          return selected.slice(0, max) as never[];
         },
       };
+      return cursor;
     },
   };
   return {
@@ -234,6 +266,26 @@ describe("audit integrity", () => {
     expect(result.status, JSON.stringify(result)).toBe("verified");
     expect(result.retiredThrough).toBe("2");
     expect(result.checkedThrough).toBe("6");
+  });
+
+  it("limits the local row window to the requested partition across shared storage", async () => {
+    const { rows, head } = await seedChain(4, () => new Date(Date.now() - 1000));
+    // Other partition rows sort before the target rows globally, so a store-wide limit fills first.
+    const otherPartitionRows = Array.from({ length: 12 }, (_, index) => ({
+      ...rows[0],
+      _id: new ObjectId(),
+      workspaceId: "workspace-2",
+      sequence: Long.fromNumber(index + 1),
+    }));
+    const outcome = await verifyAuditPartitionWith(PARTITION, {
+      db: fakeDb([...otherPartitionRows, ...rows], head),
+      anchor: ledger,
+      keyring,
+      storeId: STORE,
+      limits: { maxRows: 4 },
+    });
+    expect(outcome.status, JSON.stringify(outcome)).toBe("verified");
+    expect(outcome.checkedThrough).toBe("4");
   });
 
   it("detects an edited actor or metadata row as tampered", async () => {

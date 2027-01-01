@@ -141,19 +141,19 @@ Before you push, run `npm run prepush` locally. It runs all five checks (typeche
 ### 3) PR preview environment (Railway)
 
 - Workflow: `cd/railway-pr` (`.github/workflows/railway-deploy-pr.yml`)
-- Trigger: a non-draft PR targets `main` and is opened, updated, reopened, or marked ready for review.
-- Action: the workflow finds the Railway environment named `livemaid-pr-<number>` (or `pr-<number>`). If it does not exist yet, the workflow creates it by duplicating the `pr-env-template` environment, so each PR environment is fully self-contained (app, MongoDB, variables). It points the app at an off-peak region, sets `BASE_URL`, and deploys the PR branch with `railway up`. The workflow log shows the environment it deployed to.
+- Trigger: a non-draft PR from this repository targets `main` and is opened, updated, reopened, or marked ready for review.
+- Action: the workflow uses the protected GitHub Environment `railway-pr` and finds the Railway environment named `livemaid-pr-<number>` (or `pr-<number>`). If it does not exist yet, the workflow creates it by duplicating the `pr-env-template` environment, so each PR environment is fully self-contained (app, MongoDB, variables). It points the app at an off-peak region, sets `BASE_URL`, and deploys the PR branch with `railway up`. The workflow log shows the environment it deployed to.
 - Teardown: `cd/railway-pr-teardown` (`.github/workflows/railway-teardown-pr.yml`) runs when the PR is closed or merged. It deletes that PR environment with everything in it, including its MongoDB volume.
 
 :::info
 
-The repository needs the `RAILWAY_API_TOKEN` secret and the `RAILWAY_PROJECT_ID` and `RAILWAY_TEMPLATE_ENV_ID` variables. Redeploying a PR (pushing commits) never resets its database: the MongoDB volume persists across deployments and is only removed when the PR environment is torn down.
+The protected GitHub Environment `railway-pr` needs the `RAILWAY_API_TOKEN` secret, and the repository needs the `RAILWAY_PROJECT_ID` and `RAILWAY_TEMPLATE_ENV_ID` variables. Each job waits for environment reviewer approval before it can read the token. Redeploying a PR (pushing commits) never resets its database: the MongoDB volume persists across deployments and is only removed when the PR environment is torn down.
 
 :::
 
 :::warning Temporary diagram/folder persistence
 
-Diagrams and folders are stored on disk, not in MongoDB. Because Railway's Free plan allows one volume per project and the MongoDB service already uses it, Railway deployments replace the container filesystem and lose diagrams/folders on every deploy. Until diagram/folder storage moves to MongoDB (tracked in [`peter6055/livemaid-project#260`](https://github.com/peter6055/livemaid-project/issues/260)), `cd/railway-pr` and `cd/railway-sandbox` register an ephemeral Railway SSH key, archive `/app/data` from the outgoing deployment over the Railway SSH relay (no LiveMaid data API), upload the archive as a GitHub artifact (1 day, the minimum; restore uses the job-local file, so the artifact is only a failure fallback), and extract it into the new container once the deployment is healthy. It works in standalone, workspace and demo deployments. Writes between snapshot and restore are lost, and `/app/data/.livemaid` (locks, rate limits, mutation journal, local secrets) is excluded. Remove this workaround once #260 lands.
+Diagrams and folders are stored on disk, not in MongoDB. Because Railway's Free plan allows one volume per project and the MongoDB service already uses it, Railway deployments replace the container filesystem and lose diagrams/folders on every deploy. Until diagram/folder storage moves to MongoDB (tracked in [`peter6055/livemaid-project#260`](https://github.com/peter6055/livemaid-project/issues/260)), `cd/railway-pr` registers an ephemeral Railway SSH key, archives `/app/data` from the outgoing deployment over the Railway SSH relay (no LiveMaid data API), keeps the snapshot in a job-local file on the runner (not a GitHub artifact), and extracts it into the new container once the deployment is healthy. The script refuses to run outside a GitHub Actions `pull_request` job for a PR environment; it is not a production backup. Writes between snapshot and restore are lost, `/app/data/.livemaid` (locks, rate limits, mutation journal, local secrets) is excluded, and restore is not deployment-id-bound or quiesced. `cd/railway-sandbox` does not snapshot or restore, so sandbox filesystem diagrams are lost on deploy. Remove this workaround once #260 lands.
 
 :::
 
@@ -201,4 +201,4 @@ The `ci/release` workflow computes the new version from the latest `vX.Y.Z` git 
 
 - Workflow: `cd/railway-sandbox` (`.github/workflows/railway-deploy-sandbox.yml`)
 - Trigger: successful completion of `ci/release` (`workflow_run`)
-- Action: it deploys the latest release to the Railway sandbox service.
+- Action: it deploys the latest release to the Railway sandbox service using the protected `railway-sandbox` GitHub Environment (deployment branch policy: `main` only). Its `RAILWAY_API_TOKEN` secret lives on that environment.

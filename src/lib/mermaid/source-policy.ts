@@ -307,6 +307,9 @@ function assertNoActiveSource(code: string) {
   if (/url\(\s*(?!['"]?#)/i.test(code)) {
     throw new MermaidPolicyError("policy", "Mermaid source may not load external URLs");
   }
+  if (/(?:^|[^a-z0-9_-])(?:-webkit-)?image-set\s*\(|\bimage\s*\(\s*['"]/i.test(code)) {
+    throw new MermaidPolicyError("policy", "Mermaid source may not load external images");
+  }
   if (lower.includes("<script") || lower.includes("<!entity")) {
     throw new MermaidPolicyError("policy", "Mermaid source may not contain script content");
   }

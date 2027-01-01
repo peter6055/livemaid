@@ -17,6 +17,38 @@ import { withPrivateApiResponse } from "@/lib/security/apiCache";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
+class BodyTooLargeError extends Error {}
+
+/** Count actual streamed bytes and cancel the source as soon as the cap is exceeded. */
+async function readBoundedBody(request: Request, maxBytes: number): Promise<string> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+    throw new BodyTooLargeError();
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      void reader.cancel().catch(() => {});
+      throw new BodyTooLargeError();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 async function handlePost(request: Request): Promise<Response> {
   // Logout accounting is charged before body work. Exhaustion never blocks a genuinely signed
   // revocation: only an unverifiable/forged request is rejected with 429.
@@ -36,15 +68,15 @@ async function handlePost(request: Request): Promise<Response> {
 
   let body: string;
   try {
-    body = await request.text();
-  } catch {
+    body = await readBoundedBody(request, MAX_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      return decision.allowed
+        ? Response.json({ error: "Logout token is too large" }, { status: 400 })
+        : rateLimitedResponse(decision.retryAfterSeconds);
+    }
     return decision.allowed
       ? Response.json({ error: "Invalid body" }, { status: 400 })
-      : rateLimitedResponse(decision.retryAfterSeconds);
-  }
-  if (body.length > MAX_BODY_BYTES) {
-    return decision.allowed
-      ? Response.json({ error: "Logout token is too large" }, { status: 400 })
       : rateLimitedResponse(decision.retryAfterSeconds);
   }
 

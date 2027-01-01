@@ -377,6 +377,24 @@ describe("preference synchronization", () => {
     expect(patches).toHaveLength(0);
   });
 
+  it("merges another tab's pending outbox fields instead of overwriting them", async () => {
+    await mount();
+    await hydrate();
+    // Another mounted tab queues a field after this provider read its initial outbox.
+    localStorage.setItem(pendingKey(LOCAL), envelope(LOCAL, { debugReporting: true }));
+
+    await act(async () => preferences.update("viewMode", "list"));
+    await tick();
+    expect(patches[0].body).toEqual({ debugReporting: true, viewMode: "list" });
+    expect(JSON.parse(localStorage.getItem(pendingKey(LOCAL)) ?? "null")).toEqual({
+      ownerKey: projection(LOCAL),
+      patch: { debugReporting: true, viewMode: "list" },
+    });
+
+    await acknowledge(0);
+    expect(localStorage.getItem(pendingKey(LOCAL))).toBeNull();
+  });
+
   it("retains pending edits when localStorage fails", async () => {
     const storage = window.localStorage;
     const setItem = vi.spyOn(storage, "setItem").mockImplementation((key, value) => {

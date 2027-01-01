@@ -154,7 +154,7 @@ describe("configuration failure is 503", () => {
 
   it("requires HTTPS for a production workspace", () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("WORKSPACES_ENABLED", "true");
+    vi.stubEnv("MODE", "WORKSPACE");
     configure("http://app.example.com");
     expect(deny([["origin", "http://app.example.com"]]).status).toBe(503);
 
@@ -166,7 +166,7 @@ describe("configuration failure is 503", () => {
 
   it("does not require HTTPS for the isolated non-production harness", () => {
     vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("WORKSPACES_ENABLED", "true");
+    vi.stubEnv("MODE", "WORKSPACE");
     configure("http://127.0.0.1:4173");
     expect(() =>
       assertTrustedMutationOrigin(mutation([["origin", "http://127.0.0.1:4173"]])),

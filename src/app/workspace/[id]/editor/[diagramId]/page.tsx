@@ -8,7 +8,7 @@ export default async function WorkspaceEditorPage({
 }: {
   params: Promise<{ id: string; diagramId: string }>;
 }) {
-  // Read DEMO_MODE at request time (runtime), never baked at build time.
+  // Read MODE at request time (runtime), never baked at build time.
   await connection();
 
   const { id: workspaceId, diagramId } = await params;

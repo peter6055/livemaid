@@ -125,9 +125,33 @@ export async function verifyAuditPartitionWith(
     head = (await db
       .collection<AuditHeadV1>("auditHeads")
       .findOne({ _id: partitionId }, { promoteLongs: false })) as AuditHeadV1 | null;
+    // The collection is shared across partitions. Push the head's exact workspaceId into the query
+    // so another partition's rows cannot consume the bounded window; the filter below still guards
+    // malformed rows. A head-less non-null partition falls back to a bounded store-wide scan.
+    let logFilter: { storeId: string; workspaceId?: string | null } = { storeId };
+    if (head) {
+      const candidate = head.workspaceId;
+      if (candidate === null || typeof candidate === "string") {
+        try {
+          if (partitionIdFor(storeId, candidate) === partitionId) {
+            logFilter = { storeId, workspaceId: candidate };
+          }
+        } catch {
+          // Invalid head workspace id falls back to the store-wide bounded scan.
+        }
+      }
+    } else {
+      try {
+        if (partitionIdFor(storeId, null) === partitionId) {
+          logFilter = { storeId, workspaceId: null };
+        }
+      } catch {
+        // Invalid store id is rejected by the partition filter below.
+      }
+    }
     rows = (await db
       .collection<AuditRowV1>("auditLogs")
-      .find({ storeId }, { promoteLongs: false })
+      .find(logFilter, { promoteLongs: false })
       .sort({ sequence: 1 })
       .limit(maxRows + 1)
       .toArray()) as unknown as AuditRowV1[];

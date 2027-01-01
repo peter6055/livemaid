@@ -53,14 +53,17 @@ type Member = {
   active: boolean;
 };
 
-async function fetchSessionUser(): Promise<{ id?: string } | null> {
+class SessionLoadError extends Error {}
+
+async function fetchSessionUser(): Promise<{ id: string }> {
   try {
     const res = await apiFetch(appUrl("/api/auth/session"), { credentials: "same-origin" });
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error("Session request failed");
     const data = (await res.json()) as { user?: { id?: string } };
-    return data.user ?? null;
+    if (!data.user?.id) throw new Error("Session user missing");
+    return { id: data.user.id };
   } catch {
-    return null;
+    throw new SessionLoadError("Session unavailable");
   }
 }
 
@@ -81,6 +84,7 @@ function memberInitials(member: Member): string {
 export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"member" | "admin">("member");
@@ -110,6 +114,7 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
 
   const loadMembers = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [data, user] = await Promise.all([
         fetchAllPages<Member>(appUrl(`/api/workspace/${workspaceId}/members`), (body) => {
@@ -118,10 +123,14 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
         }),
         fetchSessionUser(),
       ]);
-      if (user?.id) setCurrentUserId(user.id);
+      setCurrentUserId(user.id);
       setMembers(data);
-    } catch {
-      toast.error("Failed to load members");
+    } catch (error) {
+      setLoadError(
+        error instanceof SessionLoadError
+          ? "Could not verify your session. Please try again."
+          : "Could not load members. Please try again.",
+      );
     } finally {
       setLoading(false);
     }
@@ -206,7 +215,10 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
 
   const pendingCount = members.filter((member) => member.status === "pending").length;
   const adminCount = members.filter(
-    (member) => member.status === "active" && (member.role === "owner" || member.role === "admin"),
+    (member) =>
+      member.status === "active" &&
+      member.active !== false &&
+      (member.role === "owner" || member.role === "admin"),
   ).length;
 
   return (
@@ -216,6 +228,16 @@ export function WorkspaceMembersManager({ workspaceId }: { workspaceId: string }
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
+        </div>
+      ) : loadError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-3 text-sm text-muted-foreground"
+        >
+          <span>{loadError}</span>
+          <Button variant="outline" size="sm" onClick={() => void loadMembers()}>
+            Retry
+          </Button>
         </div>
       ) : (
         <>

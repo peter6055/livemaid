@@ -56,19 +56,53 @@ describe("workspace/creator visibility predicate", () => {
     );
   });
 
-  it("grants owners and admins workspace-less legacy/standalone records, but not members", () => {
-    const owner: VisibilityScope = { userId: "owner-1", workspaceId: WS1, role: "owner" };
-    const unscopedRecords = [
+  it("lets a workspace-less record's exact creator access it in any role", () => {
+    const owner: VisibilityScope = { userId: "user-1", workspaceId: WS1, role: "owner" };
+    const adminCreator: VisibilityScope = { userId: "user-1", workspaceId: WS1, role: "admin" };
+    const unscopedMine = [
       { createdBy: "user-1" },
-      { createdBy: null },
-      { createdBy: "stale-user" },
       { createdBy: "user-1", workspaceId: "" },
-      { workspaceId: null },
+      { createdBy: "user-1", workspaceId: null },
+      { createdBy: "user-1", workspaceId: undefined },
     ];
-    for (const record of unscopedRecords) {
+    for (const record of unscopedMine) {
+      expect(canAccessResource(member, record)).toBe(true);
+      expect(canAccessResource(adminCreator, record)).toBe(true);
+      expect(canAccessResource(owner, record)).toBe(true);
+    }
+  });
+
+  it("limits owners and admins on workspace-less records to genuinely creator-less ones", () => {
+    const owner: VisibilityScope = { userId: "owner-1", workspaceId: WS1, role: "owner" };
+    const creatorless = [
+      {},
+      { createdBy: null },
+      { createdBy: null, workspaceId: "" },
+      { createdBy: null, workspaceId: null },
+      { createdBy: undefined, workspaceId: "" },
+    ];
+    for (const record of creatorless) {
       expect(canAccessResource(admin, record)).toBe(true);
       expect(canAccessResource(owner, record)).toBe(true);
       expect(canAccessResource(member, record)).toBe(false);
+    }
+  });
+
+  it("denies workspace admins workspace-less records created by another real user", () => {
+    const owner: VisibilityScope = { userId: "owner-1", workspaceId: WS1, role: "owner" };
+    const otherUsers = [
+      { createdBy: "user-2" },
+      { createdBy: "user-2", workspaceId: "" },
+      { createdBy: "stale-user", workspaceId: null },
+    ];
+    for (const record of otherUsers) {
+      expect(canAccessResource(admin, record)).toBe(false);
+      expect(canAccessResource(owner, record)).toBe(false);
+      expect(canAccessResource(member, record)).toBe(false);
+    }
+    for (const createdBy of ["", "   ", "user-1 ", 0, 42, false, {}, []]) {
+      expect(canAccessResource(admin, { createdBy })).toBe(false);
+      expect(canAccessResource(owner, { createdBy })).toBe(false);
     }
   });
 
@@ -126,9 +160,11 @@ describe("workspace/creator visibility predicate", () => {
     expect(canAccessResource(undefined as unknown as VisibilityScope, mine)).toBe(false);
   });
 
-  it("filters without reordering and includes workspace-less legacy records for admins", () => {
+  it("filters without reordering and keeps workspace-less records creator-bound", () => {
     const adminOwn = { id: "admin-own", createdBy: "admin-1", workspaceId: WS1 };
-    const standalone = { id: "standalone", createdBy: "user-2" };
+    const otherStandalone = { id: "standalone", createdBy: "user-2" };
+    const memberStandalone = { id: "member-standalone", createdBy: "user-1" };
+    const creatorlessStandalone = { id: "creatorless-standalone", createdBy: null };
     const resources = [
       otherMember,
       foreignWorkspace,
@@ -136,10 +172,16 @@ describe("workspace/creator visibility predicate", () => {
       legacyForeign,
       adminOwn,
       legacyMine,
-      standalone,
+      otherStandalone,
+      memberStandalone,
+      creatorlessStandalone,
     ];
-    expect(filterVisibleResources(resources, member)).toEqual([mine]);
-    expect(filterVisibleResources(resources, admin)).toEqual([adminOwn, legacyMine, standalone]);
+    expect(filterVisibleResources(resources, member)).toEqual([mine, memberStandalone]);
+    expect(filterVisibleResources(resources, admin)).toEqual([
+      adminOwn,
+      legacyMine,
+      creatorlessStandalone,
+    ]);
   });
 
   it("uses the generic 404 for denied diagram and folder assertions", () => {
@@ -159,9 +201,12 @@ describe("workspace/creator visibility predicate", () => {
     }
     expect(() => assertDiagramAccess(member, mine)).not.toThrow();
     expect(() => assertFolderAccess(admin, legacyMine)).not.toThrow();
-    const workspaceLess = { id: "legacy", createdBy: "former-user" };
-    expect(() => assertDiagramAccess(admin, workspaceLess)).not.toThrow();
-    expect(() => assertFolderAccess(admin, workspaceLess)).not.toThrow();
+    const workspaceLessCreatorless = { id: "legacy", createdBy: null };
+    expect(() => assertDiagramAccess(admin, workspaceLessCreatorless)).not.toThrow();
+    expect(() => assertFolderAccess(admin, workspaceLessCreatorless)).not.toThrow();
+    const workspaceLessOther = { id: "legacy-other", createdBy: "former-user" };
+    expect(() => assertDiagramAccess(admin, workspaceLessOther)).toThrow(RouteAuthError);
+    expect(() => assertFolderAccess(admin, workspaceLessOther)).toThrow(RouteAuthError);
   });
 });
 

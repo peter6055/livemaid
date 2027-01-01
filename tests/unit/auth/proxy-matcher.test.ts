@@ -61,19 +61,18 @@ function enableAuth(): void {
   process.env.AUTH_OIDC_ISSUER = "https://idp.example.com";
   process.env.AUTH_OIDC_CLIENT_ID = "test-client-id";
   process.env.AUTH_OIDC_CLIENT_SECRET = "test-client-secret";
-  process.env.WORKSPACES_ENABLED = "true";
+  process.env.MODE = "WORKSPACE";
   process.env.MONGODB_URI = "mongodb://localhost/livemaid";
 }
 
 function clearAuthEnv(): void {
   for (const key of [
     "BASE_URL",
-    "DEMO_MODE",
+    "MODE",
     "AUTH_SECRET",
     "AUTH_OIDC_ISSUER",
     "AUTH_OIDC_CLIENT_ID",
     "AUTH_OIDC_CLIENT_SECRET",
-    "WORKSPACES_ENABLED",
     "MONGODB_URI",
   ]) {
     delete process.env[key];
@@ -83,7 +82,7 @@ function clearAuthEnv(): void {
 beforeEach(() => {
   clearAuthEnv();
   vi.mocked(isAuthEnabled).mockReset();
-  vi.mocked(isAuthEnabled).mockImplementation(() => process.env.WORKSPACES_ENABLED === "true");
+  vi.mocked(isAuthEnabled).mockImplementation(() => process.env.MODE === "WORKSPACE");
   vi.mocked(isMember).mockReset();
   vi.mocked(isMember).mockImplementation(async (_userId, workspaceId) =>
     /^[0-9a-f]{24}$/.test(workspaceId),

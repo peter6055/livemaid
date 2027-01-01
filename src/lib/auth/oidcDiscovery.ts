@@ -96,7 +96,10 @@ function validEndpoint(value: unknown): boolean {
   if (typeof value !== "string" || value.length === 0) return false;
   try {
     const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:";
+    if (url.protocol === "https:") return true;
+    return (
+      url.protocol === "http:" && process.env.NODE_ENV !== "production" && isLoopback(url.hostname)
+    );
   } catch {
     return false;
   }

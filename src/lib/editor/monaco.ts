@@ -25,6 +25,8 @@ function initialize(): Promise<Monaco> {
     // The installed entry ships no declaration file.
     // @ts-expect-error -- editor.all.js is an untyped installed ESM feature bundle.
     await import("monaco-editor/esm/vs/editor/editor.all.js");
+    // Keep the global exposed by the previous AMD/CDN load path; E2E helpers read models from it.
+    (globalThis as unknown as { monaco?: Monaco }).monaco = monaco as unknown as Monaco;
     loader.config({ monaco: monaco as unknown as Monaco });
     return loader.init();
   })();

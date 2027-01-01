@@ -6,7 +6,9 @@ const sidebars = {
     "intro",
     "supported-diagrams",
     "deployment/docker",
+    "deployment/nginx",
     "deployment/environment-variables",
+    "deployment/migration-1x-to-2x",
     {
       type: "category",
       label: "Access control",

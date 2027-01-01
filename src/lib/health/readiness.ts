@@ -133,7 +133,7 @@ export async function assertOidcIssuerBinding(
   if (!expected) throw new Error("AUTH_OIDC_ISSUER is not configured");
   const binding = await db
     .collection<{ _id: string; issuer?: string }>("authConfiguration")
-    .findOne({ _id: "oidc-issuer" }, { timeoutMS: remaining(options), signal: options.signal });
+    .findOne({ _id: "oidc-issuer" }, { maxTimeMS: remaining(options), signal: options.signal });
   if (binding) {
     if (typeof binding.issuer !== "string" || binding.issuer !== expected) {
       throw new Error("The stored OIDC issuer does not match AUTH_OIDC_ISSUER");
@@ -142,7 +142,7 @@ export async function assertOidcIssuerBinding(
   }
   const account = await db
     .collection("accounts")
-    .findOne({}, { projection: { _id: 1 }, timeoutMS: remaining(options), signal: options.signal });
+    .findOne({}, { projection: { _id: 1 }, maxTimeMS: remaining(options), signal: options.signal });
   if (account) throw new Error("Accounts exist without an OIDC issuer binding");
 }
 
@@ -180,7 +180,7 @@ async function workspaceDependencies(options: ReadinessCheckOptions): Promise<vo
 
   const client = getMongoReadinessClient();
   const db = client.db();
-  await db.command({ ping: 1 }, { timeoutMS: remaining(options), signal: options.signal });
+  await db.command({ ping: 1, maxTimeMS: remaining(options) }, { signal: options.signal });
   await assertRequiredIndexes(db, options);
   await assertOidcIssuerBinding(db, options);
 

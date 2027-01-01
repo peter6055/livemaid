@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 
@@ -21,6 +22,7 @@ const {
   restoreSnapshot,
   resolveSnapshotTarget,
   waitForNewDeployment,
+  assertPrSnapshotCliContext,
 } = (await import("../../../scripts/railway-data-snapshot.mjs")) as {
   parseSnapshotOutput: (output: string) => Buffer;
   buildSshArgs: (options: {
@@ -70,10 +72,17 @@ const {
     intervalMs?: number;
     nowFn?: () => number;
   }) => Promise<{ id: string; status: string; createdAt: string }>;
+  assertPrSnapshotCliContext: (env?: Record<string, string | undefined>) => void;
 };
 
 const archive = gzipSync(Buffer.from("diagram-json"));
 const archiveBase64 = archive.toString("base64");
+
+const prActionsEnv = {
+  GITHUB_ACTIONS: "true",
+  GITHUB_EVENT_NAME: "pull_request",
+  PR_NUMBER: "158",
+};
 
 describe("parseSnapshotOutput", () => {
   it("extracts the gzip archive between markers and ignores CLI noise", () => {
@@ -190,20 +199,90 @@ describe("captureSnapshot and restoreSnapshot", () => {
   });
 });
 
+describe("assertPrSnapshotCliContext", () => {
+  it("accepts a GitHub Actions pull_request fixture", () => {
+    expect(() => assertPrSnapshotCliContext(prActionsEnv)).not.toThrow();
+  });
+
+  it("refuses a missing GITHUB_ACTIONS value", () => {
+    expect(() =>
+      assertPrSnapshotCliContext({
+        GITHUB_EVENT_NAME: "pull_request",
+        PR_NUMBER: "158",
+      }),
+    ).toThrow(/GITHUB_ACTIONS/);
+  });
+
+  it("refuses a non-pull_request event", () => {
+    expect(() =>
+      assertPrSnapshotCliContext({
+        ...prActionsEnv,
+        GITHUB_EVENT_NAME: "push",
+      }),
+    ).toThrow(/GITHUB_EVENT_NAME|pull_request/);
+  });
+
+  it("refuses a missing PR_NUMBER", () => {
+    expect(() =>
+      assertPrSnapshotCliContext({
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+      }),
+    ).toThrow(/PR_NUMBER/);
+  });
+
+  it("refuses a set RAILWAY_ENVIRONMENT", () => {
+    expect(() =>
+      assertPrSnapshotCliContext({
+        ...prActionsEnv,
+        RAILWAY_ENVIRONMENT: "sandbox",
+      }),
+    ).toThrow(/RAILWAY_ENVIRONMENT/);
+  });
+});
+
 describe("resolveSnapshotTarget", () => {
-  it("matches a configured environment name", async () => {
-    const target = await resolveSnapshotTarget({
-      projectId: "project-1",
-      serviceName: "livemaid",
-      environmentName: "sandbox",
-      listFn: async () => [{ id: "env-sandbox", name: "sandbox" }],
-      domainFn: () => undefined,
-    });
-    expect(target).toEqual({
-      environmentId: "env-sandbox",
-      environmentName: "sandbox",
-      baseUrl: "https://livemaid-sandbox.up.railway.app",
-    });
+  it("refuses a provided sandbox environmentName", async () => {
+    await expect(
+      resolveSnapshotTarget({
+        projectId: "project-1",
+        serviceName: "livemaid",
+        prNumber: "158",
+        environmentName: "sandbox",
+        listFn: async () => [
+          { id: "env-sandbox", name: "sandbox" },
+          { id: "env-pr", name: "livemaid-pr-158" },
+        ],
+        domainFn: () => undefined,
+      }),
+    ).rejects.toThrow(/environmentName|sandbox|PR environment/i);
+  });
+
+  it("refuses a provided production environmentName", async () => {
+    await expect(
+      resolveSnapshotTarget({
+        projectId: "project-1",
+        serviceName: "livemaid",
+        prNumber: "158",
+        environmentName: "production",
+        listFn: async () => [
+          { id: "env-production", name: "production" },
+          { id: "env-pr", name: "livemaid-pr-158" },
+        ],
+        domainFn: () => undefined,
+      }),
+    ).rejects.toThrow(/environmentName|production|PR environment/i);
+  });
+
+  it("refuses a missing prNumber", async () => {
+    await expect(
+      resolveSnapshotTarget({
+        projectId: "project-1",
+        serviceName: "livemaid",
+        listFn: async () => [{ id: "env-pr", name: "livemaid-pr-158" }],
+        domainFn: () => undefined,
+      }),
+    ).rejects.toThrow(/prNumber/);
   });
 
   it("prefers livemaid-pr-<n> for a PR number", async () => {
@@ -224,6 +303,21 @@ describe("resolveSnapshotTarget", () => {
     });
   });
 
+  it("falls back to pr-<n> when livemaid-pr-<n> is missing", async () => {
+    const target = await resolveSnapshotTarget({
+      projectId: "project-1",
+      serviceName: "livemaid",
+      prNumber: "158",
+      listFn: async () => [{ id: "env-1", name: "pr-158" }],
+      domainFn: () => "preview.example.com",
+    });
+    expect(target).toEqual({
+      environmentId: "env-1",
+      environmentName: "pr-158",
+      baseUrl: "https://preview.example.com",
+    });
+  });
+
   it("returns null when the environment does not exist yet", async () => {
     const target = await resolveSnapshotTarget({
       projectId: "project-1",
@@ -239,9 +333,9 @@ describe("resolveSnapshotTarget", () => {
     const target = await resolveSnapshotTarget({
       projectId: "project-1",
       serviceName: "livemaid",
-      environmentName: "sandbox",
+      prNumber: "158",
       baseUrlOverride: "http://localhost:3434/",
-      listFn: async () => [{ id: "env-sandbox", name: "sandbox" }],
+      listFn: async () => [{ id: "env-pr", name: "livemaid-pr-158" }],
       domainFn: () => {
         throw new Error("domain lookup must not run");
       },
@@ -285,5 +379,21 @@ describe("waitForNewDeployment", () => {
         delayFn: async () => {},
       }),
     ).rejects.toThrow(/FAILED/);
+  });
+});
+
+describe("snapshot CLI context", () => {
+  it("exits non-zero when run without GitHub Actions context", () => {
+    const env = { ...process.env };
+    delete env.GITHUB_ACTIONS;
+    delete env.GITHUB_EVENT_NAME;
+    delete env.PR_NUMBER;
+    const result = spawnSync(process.execPath, ["scripts/railway-data-snapshot.mjs", "snapshot"], {
+      encoding: "utf8",
+      env,
+      timeout: 15_000,
+    });
+    expect(result.status).not.toBe(0);
+    expect(`${result.stderr}${result.stdout}`).toMatch(/GITHUB_ACTIONS/);
   });
 });

@@ -8,7 +8,7 @@ import {
 } from "@/lib/auth/cookiePolicy";
 import { DeploymentIdentityError } from "@/lib/auth/deploymentIdentity";
 
-const ENV_KEYS = ["BASE_URL", "WORKSPACES_ENABLED", "DEMO_MODE", "NODE_ENV"] as const;
+const ENV_KEYS = ["BASE_URL", "MODE", "NODE_ENV"] as const;
 const saved = new Map<string, string | undefined>();
 
 function id(canonical: string): string {
@@ -18,8 +18,7 @@ function id(canonical: string): string {
 beforeEach(() => {
   for (const key of ENV_KEYS) saved.set(key, process.env[key]);
   delete process.env.BASE_URL;
-  delete process.env.WORKSPACES_ENABLED;
-  delete process.env.DEMO_MODE;
+  delete process.env.MODE;
   vi.stubEnv("NODE_ENV", "development");
 });
 
@@ -147,13 +146,13 @@ describe("deployment cookie policy", () => {
 
   it("rejects a production deployment over plain HTTP", () => {
     vi.stubEnv("NODE_ENV", "production");
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     expect(() => getCookiePolicy("http://example.com")).toThrow(DeploymentIdentityError);
   });
 
   it("rejects a missing or malformed production deployment URL", () => {
     vi.stubEnv("NODE_ENV", "production");
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "WORKSPACE";
     expect(() => getCookiePolicy(undefined)).toThrow(DeploymentIdentityError);
     expect(() => getCookiePolicy("not a url")).toThrow(DeploymentIdentityError);
     expect(() => getCookiePolicy("https://user:secret@example.com")).toThrow(
@@ -171,8 +170,7 @@ describe("deployment cookie policy", () => {
       secure: false,
     });
 
-    process.env.DEMO_MODE = "true";
-    process.env.WORKSPACES_ENABLED = "true";
+    process.env.MODE = "DEMO";
     expect(getCookiePolicy(undefined)).toEqual(standalone);
   });
 });

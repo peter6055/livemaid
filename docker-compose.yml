@@ -9,7 +9,11 @@ services:
     restart: unless-stopped
 
   livemaid:
-    build: .
+    build:
+      context: .
+      args:
+        # BASE_URL is baked at build time (basePath, HTTPS headers); env_file is runtime-only.
+        BASE_URL: ${BASE_URL:-}
     container_name: livemaid
     ports:
       - "3000:3000"
