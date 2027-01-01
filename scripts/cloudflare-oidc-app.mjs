@@ -79,9 +79,11 @@ export function cloudflareConfigFromEnv(env = process.env) {
 }
 
 export function prAppName({ serviceName, prNumber }) {
-  ensure(Boolean(serviceName), "serviceName is required");
+  const trimmed = typeof serviceName === "string" ? serviceName.trim() : "";
+  ensure(Boolean(trimmed), "serviceName is required");
   ensure(Boolean(prNumber), "prNumber is required");
-  return `${serviceName}-pr-${prNumber}`;
+  const label = `${trimmed[0].toUpperCase()}${trimmed.slice(1)}`;
+  return `${label} / pr-${prNumber}`;
 }
 
 export function oidcCallbackUrl(baseUrl) {
