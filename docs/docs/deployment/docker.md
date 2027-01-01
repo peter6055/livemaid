@@ -10,7 +10,12 @@ Run LiveMaid with Docker Compose. The image is on the GitHub Container Registry.
 
 LiveMaid saves your diagrams in `./data` on your server.
 
-The container runs as the unprivileged `nextjs` user (UID 1001). That user must be able to write to the mounted folder. Before the first start, run `sudo chown -R 1001:1001 ./data`.
+The container runs as the unprivileged `nextjs` user (UID 1001). That user must be able to write to the mounted folder. From the directory containing `docker-compose.yml`, create the folder and give it to that user before the first start:
+
+```bash
+mkdir -p ./data
+sudo chown -R 1001:1001 ./data
+```
 
 ## Compose file
 
