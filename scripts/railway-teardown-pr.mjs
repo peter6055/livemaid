@@ -1,4 +1,9 @@
 import {
+  cloudflareConfigFromEnv,
+  deletePrOidcAppByName,
+  prAppName,
+} from "./cloudflare-oidc-app.mjs";
+import {
   gql,
   listEnvironments,
   pickEnvironment,
@@ -22,8 +27,24 @@ export function resolveTeardownTarget(environments, prNumber) {
   return pickEnvironment(environments, prEnvironmentCandidates(prNumber)) ?? null;
 }
 
+async function removeCloudflareApp(serviceName, prNumber) {
+  const config = cloudflareConfigFromEnv();
+  if (!config) {
+    console.log("Cloudflare OIDC app cleanup skipped: CLOUDFLARE_API_TOKEN is not set");
+    return;
+  }
+  const name = prAppName({ serviceName, prNumber });
+  const deleted = await deletePrOidcAppByName({ config, name });
+  console.log(
+    deleted > 0
+      ? `Deleted Cloudflare OIDC app ${name} for PR ${prNumber}`
+      : `No Cloudflare OIDC app named ${name} found for PR ${prNumber}`,
+  );
+}
+
 async function main() {
   const projectId = requireEnv("RAILWAY_PROJECT_ID");
+  const serviceName = requireEnv("RAILWAY_SERVICE_NAME");
   const prNumber = requireEnv("PR_NUMBER");
   const tokenInfo = pickToken();
 
@@ -31,13 +52,14 @@ async function main() {
   const target = resolveTeardownTarget(environments, prNumber);
   if (!target) {
     console.log(
-      `No Railway environment found for PR ${prNumber} (${prEnvironmentCandidates(prNumber).join(" or ")}); skipping teardown`,
+      `No Railway environment found for PR ${prNumber} (${prEnvironmentCandidates(prNumber).join(" or ")}); skipping Railway teardown`,
     );
-    return;
+  } else {
+    await deleteEnvironment(tokenInfo, target.id);
+    console.log(`Deleted Railway environment ${target.name} (${target.id}) for PR ${prNumber}`);
   }
 
-  await deleteEnvironment(tokenInfo, target.id);
-  console.log(`Deleted Railway environment ${target.name} (${target.id}) for PR ${prNumber}`);
+  await removeCloudflareApp(serviceName, prNumber);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
