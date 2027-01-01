@@ -70,9 +70,23 @@ export function createSentryAdapter(options: SentryAdapterOptions): TelemetryAda
     release: options.release,
     defaultIntegrations: false,
     integrations: [],
-    sendDefaultPii: false,
-    enableLogs: false,
-    enableMetrics: false,
+    // Sentry v11 defaults collect user info, headers, bodies and stack variables; this adapter
+    // sends only explicitly sanitized support/usage/debug events, so turn every automatic source off.
+    dataCollection: {
+      userInfo: false,
+      cookies: false,
+      httpHeaders: false,
+      httpBodies: [],
+      urlQueryParams: false,
+      graphQL: { document: false, variables: false },
+      genAI: { inputs: false, outputs: false },
+      mcp: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      queues: false,
+      hostName: false,
+      stackFrameVariables: false,
+      frameContextLines: 0,
+    },
     sendClientReports: false,
     replaysSessionSampleRate: 0,
     replaysOnErrorSampleRate: 0,
@@ -161,7 +175,8 @@ export function createSentryAdapter(options: SentryAdapterOptions): TelemetryAda
         window.removeEventListener("error", onError);
         window.removeEventListener("unhandledrejection", onRejection);
       }
-      scope.clear();
+      // Sentry v11 removed Scope.clear(); this scope only ever held the client binding, and
+      // detaching it above stops any further capture or dispatch.
       scope.setClient(undefined);
       const refs = client.getOptions();
       refs.enabled = false;

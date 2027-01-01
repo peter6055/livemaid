@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2027-01-01",
+  "notes": "Vendored copies embedded by Next.js carry no version metadata. Each entry records the SHA-256 of an inspected file and its advisory status. A matching vulnerable hash is a detected blocker; any unknown hash is BLOCKED until independently verified against an upstream artifact. Next 16.4.6 and 16.5.3 ship identical bytes for these four files.",
+  "vendored": [
+    {
+      "id": "next-compiled-cross-spawn",
+      "path": "node_modules/next/dist/compiled/cross-spawn/index.js",
+      "package": "cross-spawn",
+      "observedVersion": "7.0.6",
+      "status": "vulnerable",
+      "sha256": "d491d28d390ba0da47cdf9b376f4adf1f1e1bec32ca2c201cbc2bfd6ea3119ce",
+      "advisories": ["GHSA-ghv9-86vm-4v8m", "GHSA-w3gc-668g-rf8f", "GHSA-m6qr-m48x-3xhh"],
+      "evidence": "Compiled copy only detects node_modules/.bin shims and has no /e:on /v:off shell flags; upstream batch escaping and line-break rejection landed in cross-spawn 7.1.x."
+    },
+    {
+      "id": "next-compiled-ws",
+      "path": "node_modules/next/dist/compiled/ws/index.js",
+      "package": "ws",
+      "observedVersion": "8.21.0",
+      "status": "vulnerable",
+      "sha256": "af354cb13a11abe910cdbcb70943cb450b01b24f322026ae3f88d428d148395d",
+      "advisories": [
+        "GHSA-8862-65x6-997w",
+        "GHSA-25qv-j4h4-x525",
+        "GHSA-w7p6-25gg-jppr",
+        "GHSA-rx28-c24h-x234",
+        "GHSA-37g9-w4hg-h9qr"
+      ],
+      "evidence": "Compiled copy has no maxPendingAutoPongs budget; upstream 8.23.x adds pending automatic pong accounting and termination."
+    },
+    {
+      "id": "next-compiled-zod",
+      "path": "node_modules/next/dist/compiled/zod/index.cjs",
+      "package": "zod",
+      "observedVersion": "4.4.3",
+      "status": "vulnerable",
+      "sha256": "af7deaaff50a14c7d8b52f518e10dac800a350bf8eef43f8454006fa7a44e4da",
+      "advisories": ["GHSA-mrhx-c7xc-m3w5"],
+      "evidence": "Oversized constrained array validation visits every element before reporting too_big; patched zod rejects from the collection size without visiting elements."
+    },
+    {
+      "id": "next-devtools-zod",
+      "path": "node_modules/next/dist/compiled/next-devtools/index.js",
+      "package": "zod",
+      "observedVersion": "4.4.3",
+      "status": "vulnerable",
+      "sha256": "fb678a98cca7e2e326078777133499f8a714fc5e8a481aba9eafa74e36dc00bd",
+      "advisories": ["GHSA-mrhx-c7xc-m3w5"],
+      "evidence": "next-devtools embeds a second copy of the vulnerable zod schema implementation."
+    }
+  ]
+}

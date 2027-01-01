@@ -240,6 +240,6 @@ describe("consent transport", () => {
     await transport.send(envelope("event"));
     await transport.send(envelope("event"));
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
-    expect(dropped).toHaveBeenCalledWith("ratelimit_backoff", expect.anything());
+    expect(dropped).toHaveBeenCalledWith("ratelimit_backoff", "error", 1);
   });
 });
