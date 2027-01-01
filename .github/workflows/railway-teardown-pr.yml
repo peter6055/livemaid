@@ -14,7 +14,8 @@ jobs:
   teardown:
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-    environment: railway-pr
+    # No GitHub Environment: teardown must run automatically without approval, using the
+    # repository-level RAILWAY_API_TOKEN secret rather than the protected railway-pr secret.
     permissions:
       contents: read
 
