@@ -1,5 +1,6 @@
 import { DiagramDocument, Folder } from "@/lib/api/storage";
 import { useTheme } from "next-themes";
+import { usePreferences } from "@/lib/preferences/provider";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -17,6 +18,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { cardMenuContentClass, cardMenuItemClass } from "@/components/ui/card-menu";
 import { BrandLogo } from "@/components/BrandLogo";
 import {
   Loader2,
@@ -34,6 +36,7 @@ import {
 } from "lucide-react";
 import { getDiagramCapability } from "@/lib/diagrams/catalog";
 import { diagramTypeLabel } from "@/lib/diagrams/utils";
+import { appUrl } from "@/lib/api/url";
 
 interface EditorHeaderProps {
   doc: DiagramDocument | null;
@@ -76,6 +79,7 @@ export function EditorHeader({
   // doesn't reflect the actual dark/light in effect. Use the resolved value so the toggle's state
   // and action stay correct even before the user has explicitly picked a theme.
   const { resolvedTheme, setTheme } = useTheme();
+  const { update: updatePreference } = usePreferences();
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -139,7 +143,7 @@ export function EditorHeader({
   }, [isEditingName]);
 
   return (
-    <header className="h-14 border-b border-border bg-background flex items-center px-4 justify-between shrink-0 z-20">
+    <header className="h-14 border-b border-border bg-background flex items-center px-5 justify-between shrink-0 z-20">
       <div className="flex items-center">
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -153,14 +157,14 @@ export function EditorHeader({
           >
             <Menu className="w-5 h-5" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-48 bg-background border-border">
+          <DropdownMenuContent align="start" className={cardMenuContentClass}>
             {!isDemo && (
               <DropdownMenuItem
                 onClick={(e) => {
                   e.preventDefault();
                   onNewDiagram();
                 }}
-                className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2"
+                className={cardMenuItemClass}
               >
                 <PlusSquare className="w-4 h-4" />
                 <span>New Diagram</span>
@@ -168,7 +172,7 @@ export function EditorHeader({
             )}
             {!isDemo && (
               <a
-                href="/"
+                href={appUrl("/")}
                 target="_blank"
                 rel="noopener noreferrer"
                 onMouseDown={(e) => {
@@ -183,36 +187,34 @@ export function EditorHeader({
                   }
                 }}
               >
-                <DropdownMenuItem className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2">
+                <DropdownMenuItem className={cardMenuItemClass}>
                   <Copy className="w-4 h-4" />
                   <span>Duplicate</span>
                 </DropdownMenuItem>
               </a>
             )}
             {!isDemo && (
-              <DropdownMenuItem
-                onClick={onRename}
-                className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2"
-              >
+              <DropdownMenuItem onClick={onRename} className={cardMenuItemClass}>
                 <PencilLine className="w-4 h-4" />
                 <span>Rename</span>
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem
-              onClick={onVersionHistory}
-              className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2"
-            >
+            <DropdownMenuItem onClick={onVersionHistory} className={cardMenuItemClass}>
               <History className="w-4 h-4" />
               <span>Version History</span>
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={(e) => {
                 e.preventDefault();
-                setTheme(resolvedTheme === "dark" ? "light" : "dark");
+                const next = resolvedTheme === "dark" ? "light" : "dark";
+                // Persist the choice too: the preferences provider restores the stored account theme,
+                // so a next-themes-only change would be reverted on the next render.
+                updatePreference("theme", next);
+                setTheme(next);
               }}
-              className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex justify-between items-center w-full"
+              className={`${cardMenuItemClass} justify-between`}
             >
-              <span className="flex items-center gap-2">
+              <span className="flex items-center gap-2.5">
                 <Moon className="w-4 h-4" />
                 <span>Dark Mode</span>
               </span>
@@ -225,13 +227,13 @@ export function EditorHeader({
               </div>
             </DropdownMenuItem>
             <Link
-              href="/"
+              href={appUrl("/")}
               onClick={(e) => {
                 e.preventDefault();
                 onNavigate("/", "Returning to Workspace...");
               }}
             >
-              <DropdownMenuItem className="cursor-pointer rounded-md px-3 py-2.5 text-[15px] focus:bg-accent focus:text-accent-foreground flex items-center gap-2">
+              <DropdownMenuItem className={cardMenuItemClass}>
                 <LayoutDashboard className="w-4 h-4" />
                 <span>Dashboard</span>
               </DropdownMenuItem>
@@ -239,7 +241,7 @@ export function EditorHeader({
           </DropdownMenuContent>
         </DropdownMenu>
         <Link
-          href="/"
+          href={appUrl("/")}
           onClick={(e) => {
             e.preventDefault();
             onNavigate("/", "Returning to Workspace...");
@@ -258,7 +260,7 @@ export function EditorHeader({
               <BreadcrumbLink
                 render={
                   <Link
-                    href="/"
+                    href={appUrl("/")}
                     onClick={(e) => {
                       e.preventDefault();
                       onNavigate("/", "Returning to Workspace...");
@@ -276,7 +278,7 @@ export function EditorHeader({
                   <BreadcrumbLink
                     render={
                       <Link
-                        href={`/?folder=${folder.id}`}
+                        href={appUrl(`/?folder=${folder.id}`)}
                         onClick={(e) => {
                           e.preventDefault();
                           onNavigate(`/?folder=${folder.id}`, "Returning to Workspace...");

@@ -1,11 +1,16 @@
 export function getEnvironment(): string {
   const mode = process.env.NODE_ENV === "development" ? "Dev" : "Prod";
-  const demo = process.env.DEMO_MODE === "true" ? " Demo" : "";
+  const demo = isDemoMode() ? " Demo" : "";
   return `${mode}${demo}`;
 }
 
 export function isDemoMode(): boolean {
-  return process.env.DEMO_MODE === "true";
+  return process.env.MODE?.trim().toUpperCase() === "DEMO";
+}
+
+/** Required 2.x upgrade vars that are unset; drives the dashboard upgrade notice. */
+export function getMissingUpgradeEnv(): string[] {
+  return ["BASE_URL", "MONGODB_URI"].filter((name) => !process.env[name]?.trim());
 }
 
 export function getRawVersion(): string {

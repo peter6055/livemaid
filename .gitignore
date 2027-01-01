@@ -55,14 +55,23 @@ next-env.d.ts
 
 # local data
 data/
+/mongo-data/
 
 # generated build-time version file (used by Railway CI handoff)
 .build-version
 
 # opencode agent config
 .opencode/
+.openchamber/
 
 .config/
 
 # local test-server build artifacts
 tmp/
+
+# Generated HTML reports for the dedicated auth/security/oidc/deploy configs
+playwright-report-*/
+
+# Generated single-script Mermaid renderer artifact (built by
+# scripts/build-mermaid-renderer.mjs from next.config / tests)
+/public/renderer/

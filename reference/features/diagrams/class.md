@@ -1,6 +1,6 @@
 # Class Diagram Plugin
 
-## 1. Class Diagrams
+## Class Diagrams
 
 - Class diagrams are implemented as a dedicated plugin registered under `classDiagram`.
 - Plugin modules used by the server-side registry must not carry `"use client"` or import

@@ -1,5 +1,14 @@
 name: cd/railway-pr
 
+# TEMPORARY WORKAROUND (until diagrams/folders move to MongoDB):
+# PR preview only. Railway's Free plan allows one volume per project and MongoDB already
+# uses it, so LiveMaid's filesystem diagrams/folders are lost on every deploy. Until the
+# MongoDB diagram/folder storage migration lands (peter6055/livemaid-project#260),
+# archive /app/data from the outgoing deployment over the Railway SSH relay (no LiveMaid
+# data API), keep the snapshot on the runner, and extract it after the new deployment is
+# healthy. This is not a production backup; sandbox and production must not use this path.
+# Limits: writes between snapshot and restore are lost; /app/data/.livemaid (locks,
+# rate-limit counters, mutation journal and local secrets) is excluded.
 on:
   pull_request:
     branches:
@@ -13,7 +22,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    environment: railway-pr
     permissions:
       contents: read
 
@@ -32,10 +42,48 @@ jobs:
       - name: Install Railway CLI
         run: npm install -g @railway/cli
 
+      # TEMPORARY (peter6055/livemaid-project#260): register an ephemeral SSH key for the
+      # SSH snapshot/restore steps; removed in the final always() step.
+      - name: Setup ephemeral Railway SSH key
+        run: node scripts/railway-data-snapshot.mjs setup-ssh
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+
+      # TEMPORARY (peter6055/livemaid-project#260): preserve diagrams/folders across this
+      # PR preview deploy. Snapshot stays on the runner; not a production backup.
+      - name: Snapshot diagrams and folders before deploy
+        run: node scripts/railway-data-snapshot.mjs snapshot
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SNAPSHOT_FILE: /tmp/livemaid-pr-${{ github.event.pull_request.number }}.json
+
       - name: Resolve off-peak region and deploy PR environment
         run: node scripts/railway-deploy-pr.mjs
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
           RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
+          RAILWAY_TEMPLATE_ENV_ID: ${{ vars.RAILWAY_TEMPLATE_ENV_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+
+      # TEMPORARY (peter6055/livemaid-project#260): restore the job-local pre-deploy snapshot.
+      - name: Restore diagrams and folders after deploy
+        run: node scripts/railway-data-snapshot.mjs restore
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SNAPSHOT_FILE: /tmp/livemaid-pr-${{ github.event.pull_request.number }}.json
+          SNAPSHOT_WAIT_TIMEOUT_MS: 600000
+
+      - name: Remove ephemeral Railway SSH key
+        if: always()
+        run: node scripts/railway-data-snapshot.mjs cleanup-ssh
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

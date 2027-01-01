@@ -45,6 +45,7 @@ interface SelectionToolbarProps {
   inlineInputRef: RefObject<HTMLDivElement | null>;
   commentAnchorRef: RefObject<HTMLButtonElement | null>;
   onOpenSelectionCommentComposer?: () => void;
+  selectedNodeHasComment?: boolean;
   handleEditClick: (e: React.MouseEvent | Event) => void;
   handleAddNodeFromSelected: (
     startId: string | null,
@@ -165,6 +166,7 @@ export function SelectionToolbar({
   inlineInputRef,
   commentAnchorRef,
   onOpenSelectionCommentComposer,
+  selectedNodeHasComment = false,
   handleEditClick,
   handleAddNodeFromSelected,
   onOpenShapePicker,
@@ -527,7 +529,7 @@ export function SelectionToolbar({
               />
             ))}
 
-          {onOpenSelectionCommentComposer && selectedNodeId && (
+          {onOpenSelectionCommentComposer && selectedNodeId && !selectedNodeHasComment && (
             <button
               ref={commentAnchorRef}
               type="button"

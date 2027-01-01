@@ -9,12 +9,11 @@ export function cn(...inputs: ClassValue[]) {
 // ---------------------------------------------------------------------------
 // HTML sanitization
 //
-// The editor accepts HTML inside contentEditable nodes and feeds it back into
-// Mermaid labels. Mermaid is configured with `securityLevel: "loose"` and
-// `flowchart: { htmlLabels: true }`, so anything that survives into the label
-// source is rendered as live HTML in the SVG. DOMPurify is the only robust way
-// to strip active/disallowed content (scripts, iframes, event handlers,
-// javascript: URLs, …) before the value is stored or re-rendered.
+// Mermaid is configured with `securityLevel: "strict"` (see src/lib/mermaid)
+// and `htmlLabels: true`, so labels are still rendered as HTML. Anything that
+// survives into the label source is rendered inside the SVG; DOMPurify strips
+// active/disallowed content (scripts, iframes, event handlers, javascript:
+// URLs, …) before the value is stored or re-rendered.
 //
 // The `dompurify` ESM build auto-binds to `window` when one exists (browser and
 // jsdom test environment). In a window-less Node context (unit tests) its
@@ -259,10 +258,10 @@ export function containsHtml(str: string): boolean {
  * - Normalizes whitespace
  * - Removes browser-added line wraps at word-boundary characters (/, -, .)
  *
- * The input is sanitized first (see `sanitizeHtml`): Mermaid runs with
- * `securityLevel: "loose"` and `htmlLabels: true`, so any active/disallowed
- * content (scripts, iframes, event handlers, …) must be stripped before the
- * value is stored in the diagram source.
+ * The input is sanitized first (see `sanitizeHtml`): Mermaid renders label HTML
+ * under strict security, so any active/disallowed content (scripts, iframes,
+ * event handlers, …) must still be stripped before the value is stored in the
+ * diagram source.
  */
 export function normalizeHtmlForMermaid(html: string): string {
   // sanitizeHtml (DOMPurify) is the security boundary. The regexes below are

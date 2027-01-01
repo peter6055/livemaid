@@ -1,6 +1,6 @@
 # ER Diagram Plugin
 
-## 2. ER Diagrams
+## ER Diagrams
 
 - ER diagrams are implemented as a dedicated plugin registered under `erDiagram`.
 - Plugin modules follow the same server-safe rule: no top-level `"use client"` or client-only

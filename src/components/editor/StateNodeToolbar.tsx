@@ -16,9 +16,11 @@ import {
   Diamond,
   Split,
   Merge,
+  SeparatorHorizontal,
 } from "lucide-react";
 import type { StateNodeShapeKind } from "@/lib/diagrams/stateDiagram";
 import { NodeStylePopover } from "./NodeStylePopover";
+import { popoverSideClasses, useFlipToolbarBelow } from "./toolbarPlacement";
 
 interface StateNodeToolbarProps {
   /** Which kind of element is selected — drives the tooltip + available actions. */
@@ -101,12 +103,15 @@ export function StateNodeToolbar({
   onMoveToRoot,
   currentShape = "state",
   onChangeShape,
+  onAddConcurrencyDivider,
 }: StateNodeToolbarProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [styleOpen, setStyleOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [shapeOpen, setShapeOpen] = useState(false);
+  // Flip below the node when the pane has no room above it (toolbar would land under the header).
+  const below = useFlipToolbarBelow(containerRef);
 
   // Block native canvas mousedown/dblclick leakage (same rationale as the other inline toolbars).
   useEffect(() => {
@@ -154,11 +159,13 @@ export function StateNodeToolbar({
       data-scale-lock
       data-inline-toolbar
       data-state-node-toolbar
-      data-base-transform="translateX(-50%) translateY(-100%)"
-      className="absolute left-1/2 pointer-events-auto z-30 origin-bottom"
+      data-base-transform={below ? "translateX(-50%)" : "translateX(-50%) translateY(-100%)"}
+      className={`absolute left-1/2 pointer-events-auto z-30 ${below ? "origin-top" : "origin-bottom"}`}
       style={{
-        top: `calc(-14px * var(--zoom-inverse-scale, ${1 / scale}))`,
-        transform: `translateX(-50%) translateY(-100%) scale(var(--zoom-inverse-scale, ${1 / scale}))`,
+        top: below
+          ? `calc(100% + 14px * var(--zoom-inverse-scale, ${1 / scale}))`
+          : `calc(-14px * var(--zoom-inverse-scale, ${1 / scale}))`,
+        transform: `translateX(-50%)${below ? "" : " translateY(-100%)"} scale(var(--zoom-inverse-scale, ${1 / scale}))`,
         padding: "12px",
       }}
       onMouseDown={(e) => e.stopPropagation()}
@@ -209,7 +216,7 @@ export function StateNodeToolbar({
 
             {moveOpen && (
               <div
-                className="absolute left-0 bottom-full z-40 mb-2 flex w-52 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
+                className={`absolute left-0 z-40 ${popoverSideClasses(below)} flex w-52 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl`}
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -338,7 +345,7 @@ export function StateNodeToolbar({
 
             {shapeOpen && (
               <div
-                className="absolute left-0 bottom-full z-40 mb-2 grid w-44 grid-cols-2 gap-1.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
+                className={`absolute left-0 z-40 ${popoverSideClasses(below)} grid w-44 grid-cols-2 gap-1.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl`}
                 onClick={(e) => e.stopPropagation()}
               >
                 {STATE_SHAPES.map((shape) => {
@@ -368,6 +375,23 @@ export function StateNodeToolbar({
           </div>
         )}
 
+        {/* Concurrency divider (composites): insert a parallel region inside the composite. */}
+        {onAddConcurrencyDivider && (
+          <button
+            type="button"
+            className="pointer-events-auto flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            title="Add concurrency divider"
+            onMouseDownCapture={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onAddConcurrencyDivider();
+            }}
+          >
+            <SeparatorHorizontal className="h-3.5 w-3.5" />
+            Divider
+          </button>
+        )}
+
         {/* Add note (state / composite) — pick placement (left/right) FIRST, then create. */}
         {showStateActions && onAddNote && (
           <div className="relative">
@@ -394,7 +418,7 @@ export function StateNodeToolbar({
 
             {noteOpen && (
               <div
-                className="absolute left-0 bottom-full z-40 mb-2 flex w-44 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
+                className={`absolute left-0 z-40 ${popoverSideClasses(below)} flex w-44 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl`}
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">

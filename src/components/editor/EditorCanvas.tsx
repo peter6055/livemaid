@@ -30,6 +30,7 @@ import { ClassPropertyPanel } from "./ClassPropertyPanel";
 import type { ClassConnectMenuState } from "./ClassConnectMenu";
 import CanvasSvgLayer, { CanvasBackdrop } from "./CanvasSvgLayer";
 import { isEdgeId } from "@/lib/diagrams/utils";
+import { hasActiveCommentForNode } from "@/lib/diagrams/commentAnchors";
 import { isSubgraphTitleId } from "@/lib/diagrams/flowchart/subgraphTitle";
 import { classNameFromSvgId, getNamespaceNames } from "@/lib/diagrams/classDiagram";
 import type { ParsedClass, ClassEdits } from "@/lib/diagrams/classDiagram";
@@ -601,6 +602,10 @@ export function EditorCanvas({
   // pan the canvas during timeline reorder auto-scroll.
   const transformInstanceRef = useRef<ReactZoomPanPinchRef | null>(null);
   const commentAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const selectedNodeHasComment = useMemo(
+    () => hasActiveCommentForNode(comments, selectedNodeId, sequenceMessageEntries),
+    [comments, selectedNodeId, sequenceMessageEntries],
+  );
 
   const viewport = containerRef.current?.closest(".relative.overflow-hidden");
   const viewportWidth = viewport?.clientWidth || 800;
@@ -757,6 +762,7 @@ export function EditorCanvas({
           el.closest?.(".seq-msg-reorder-handle") ||
           el.closest?.(".timeline-reorder-handle") ||
           el.closest?.("[data-flowchart-shape-picker]") ||
+          el.closest?.("[data-canvas-toolbar]") ||
           el.closest?.('[data-slot^="dropdown-menu"]'),
         );
       });
@@ -1258,7 +1264,6 @@ export function EditorCanvas({
     setClassConnect,
     setClassConnectMenu,
     onLinkNoteToClass,
-    onAddClassRelationship,
   });
 
   return (
@@ -1940,6 +1945,7 @@ export function EditorCanvas({
                   inlineInputRef={inlineInputRef}
                   commentAnchorRef={commentAnchorRef}
                   onOpenSelectionCommentComposer={onOpenSelectionCommentComposer}
+                  selectedNodeHasComment={selectedNodeHasComment}
                   handleEditClick={handleEditClick}
                   handleAddNodeFromSelected={handleAddNodeFromSelected}
                   onOpenShapePicker={handleOpenShapePicker}

@@ -20,6 +20,7 @@ List the checks you ran, or explain why verification was not run.
 - [ ] `npm run format:check`
 - [ ] `npm run test`
 - [ ] `npm run build`
+- [ ] `npm run docs:build`, if `docs/` changed
 - [ ] Browser/manual verification, if UI behavior changed
 
 ## Screenshots or Recordings

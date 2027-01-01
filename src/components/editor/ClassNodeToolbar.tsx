@@ -12,6 +12,7 @@ import {
   Palette,
 } from "lucide-react";
 import { NodeStylePopover } from "./NodeStylePopover";
+import { popoverSideClasses, useFlipToolbarBelow } from "./toolbarPlacement";
 
 interface ClassNodeToolbarProps {
   /** Which kind of element is selected — drives the available actions + tooltips. */
@@ -61,6 +62,8 @@ export function ClassNodeToolbar({
   const containerRef = useRef<HTMLDivElement>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
+  // Flip below the node when the pane has no room above it (toolbar would land under the header).
+  const below = useFlipToolbarBelow(containerRef);
 
   // Block native canvas mousedown/dblclick leakage (same rationale as the other inline toolbars).
   useEffect(() => {
@@ -108,11 +111,13 @@ export function ClassNodeToolbar({
       data-scale-lock
       data-inline-toolbar
       data-class-node-toolbar
-      data-base-transform="translateX(-50%) translateY(-100%)"
-      className="absolute left-1/2 pointer-events-auto z-30 origin-bottom"
+      data-base-transform={below ? "translateX(-50%)" : "translateX(-50%) translateY(-100%)"}
+      className={`absolute left-1/2 pointer-events-auto z-30 ${below ? "origin-top" : "origin-bottom"}`}
       style={{
-        top: `calc(-14px * var(--zoom-inverse-scale, ${1 / scale}))`,
-        transform: `translateX(-50%) translateY(-100%) scale(var(--zoom-inverse-scale, ${1 / scale}))`,
+        top: below
+          ? `calc(100% + 14px * var(--zoom-inverse-scale, ${1 / scale}))`
+          : `calc(-14px * var(--zoom-inverse-scale, ${1 / scale}))`,
+        transform: `translateX(-50%)${below ? "" : " translateY(-100%)"} scale(var(--zoom-inverse-scale, ${1 / scale}))`,
         padding: "12px",
       }}
       onMouseDown={(e) => e.stopPropagation()}
@@ -160,7 +165,7 @@ export function ClassNodeToolbar({
 
             {moveOpen && (
               <div
-                className="absolute left-0 bottom-full z-40 mb-2 flex w-52 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
+                className={`absolute left-0 z-40 ${popoverSideClasses(below)} flex w-52 flex-col gap-0.5 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl`}
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
