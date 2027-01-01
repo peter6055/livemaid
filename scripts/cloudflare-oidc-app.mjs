@@ -83,7 +83,7 @@ export function prAppName({ serviceName, prNumber }) {
   ensure(Boolean(trimmed), "serviceName is required");
   ensure(Boolean(prNumber), "prNumber is required");
   const label = `${trimmed[0].toUpperCase()}${trimmed.slice(1)}`;
-  return `${label} / pr-${prNumber}`;
+  return `pr-${prNumber} / ${label}`;
 }
 
 export function oidcCallbackUrl(baseUrl) {

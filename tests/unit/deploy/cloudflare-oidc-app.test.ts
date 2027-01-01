@@ -99,7 +99,7 @@ function templateApp(overrides: App = {}): App {
 function prApp(overrides: App = {}): App {
   const base = templateApp({
     id: "app-160",
-    name: "Livemaid / pr-160",
+    name: "pr-160 / Livemaid",
     policies: undefined,
     saas_app: {
       auth_type: "oidc",
@@ -258,8 +258,8 @@ describe("cloudflareConfigFromEnv", () => {
 
 describe("PR app naming and URLs", () => {
   it("names the Cloudflare app after the service and PR number", () => {
-    expect(cf.prAppName({ serviceName: "livemaid", prNumber: "160" })).toBe("Livemaid / pr-160");
-    expect(cf.prAppName({ serviceName: "Livemaid", prNumber: 42 })).toBe("Livemaid / pr-42");
+    expect(cf.prAppName({ serviceName: "livemaid", prNumber: "160" })).toBe("pr-160 / Livemaid");
+    expect(cf.prAppName({ serviceName: "Livemaid", prNumber: 42 })).toBe("pr-42 / Livemaid");
     expect(() => cf.prAppName({ serviceName: "", prNumber: "160" })).toThrow(/serviceName/);
   });
 
@@ -351,7 +351,7 @@ describe("provisionPrOidc", () => {
     });
 
     expect(result).toEqual({
-      appName: "Livemaid / pr-160",
+      appName: "pr-160 / Livemaid",
       clientId: "client-created-1",
       issuer: "https://elogy.cloudflareaccess.com/cdn-cgi/access/sso/oidc/client-created-1",
       action: "created",
@@ -361,7 +361,7 @@ describe("provisionPrOidc", () => {
 
     const post = fake.calls.find((call) => call.method === "POST");
     expect(post?.body).toMatchObject({
-      name: "Livemaid / pr-160",
+      name: "pr-160 / Livemaid",
       type: "saas",
       allowed_idps: ["idp-1"],
       session_duration: "24h",
@@ -411,7 +411,7 @@ describe("provisionPrOidc", () => {
     ).rejects.toThrow("railway variable set failed");
 
     expect(fake.calls.some((call) => call.method === "DELETE")).toBe(true);
-    expect(fake.apps.some((app) => app.name === "Livemaid / pr-160")).toBe(false);
+    expect(fake.apps.some((app) => app.name === "pr-160 / Livemaid")).toBe(false);
   });
 
   it("reuses an existing PR app when Railway already has matching credentials", async () => {
@@ -434,7 +434,7 @@ describe("provisionPrOidc", () => {
     });
 
     expect(result).toEqual({
-      appName: "Livemaid / pr-160",
+      appName: "pr-160 / Livemaid",
       clientId: "client-existing",
       issuer,
       action: "reused",
@@ -510,7 +510,7 @@ describe("provisionPrOidc", () => {
     expect(fake.calls.filter((call) => call.method === "POST")).toHaveLength(1);
     expect(setVariables).toHaveBeenCalledTimes(1);
     const names = fake.apps.map((app) => app.name);
-    expect(names.filter((name) => name === "Livemaid / pr-160")).toHaveLength(1);
+    expect(names.filter((name) => name === "pr-160 / Livemaid")).toHaveLength(1);
   });
 
   it("recreates when the existing app matches but the Railway secret is missing", async () => {
@@ -629,12 +629,12 @@ describe("deletePrOidcAppByName", () => {
 
     const deleted = await cf.deletePrOidcAppByName({
       config: config(),
-      name: "Livemaid / pr-160",
+      name: "pr-160 / Livemaid",
       fetchImpl: fake.fetchImpl,
     });
 
     expect(deleted).toBe(1);
-    expect(fake.apps.some((app) => app.name === "Livemaid / pr-160")).toBe(false);
+    expect(fake.apps.some((app) => app.name === "pr-160 / Livemaid")).toBe(false);
     expect(fake.apps.some((app) => app.name === "other-pr")).toBe(true);
     expect(fake.calls.find((call) => call.method === "DELETE")?.url).toContain("/app-160");
   });
@@ -645,7 +645,7 @@ describe("deletePrOidcAppByName", () => {
     await expect(
       cf.deletePrOidcAppByName({
         config: config(),
-        name: "Livemaid / pr-160",
+        name: "pr-160 / Livemaid",
         fetchImpl: fake.fetchImpl,
       }),
     ).resolves.toBe(0);
@@ -664,7 +664,7 @@ describe("deletePrOidcAppByName", () => {
 
     const deleted = await cf.deletePrOidcAppByName({
       config: config(),
-      name: "Livemaid / pr-160",
+      name: "pr-160 / Livemaid",
       fetchImpl: fake.fetchImpl,
     });
 
