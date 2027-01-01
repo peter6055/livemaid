@@ -79,6 +79,7 @@ export async function stubDashboardDiagrams(page: Page, getDiagrams: () => StubD
         recent,
         folderCounts,
         workspaceTotal: diagrams.length,
+        historyIssueCount: 0,
       }),
     });
   });
