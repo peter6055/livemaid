@@ -93,6 +93,16 @@ describe("UpgradeNoticeDialog", () => {
     expect(rows[1].textContent).toContain("Missing");
   });
 
+  it("does not close when pressing outside the dialog", () => {
+    render(["BASE_URL"]);
+    flushSync(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      document.body.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      document.body.click();
+    });
+    expect(document.querySelector("[role='dialog']")).not.toBeNull();
+  });
+
   it("can be dismissed for the current dashboard visit", () => {
     render(["BASE_URL"]);
     flushSync(() => {
