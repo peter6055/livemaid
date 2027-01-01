@@ -798,9 +798,9 @@ describe("Railway PR OIDC workflow contract", () => {
     );
     expect(deployStep?.env).toMatchObject({
       CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}",
-      CLOUDFLARE_ACCOUNT_ID: "${{ vars.CLOUDFLARE_ACCOUNT_ID }}",
-      CLOUDFLARE_OIDC_TEMPLATE_APP_ID: "${{ vars.CLOUDFLARE_OIDC_TEMPLATE_APP_ID }}",
-      CLOUDFLARE_ACCESS_TEAM_DOMAIN: "${{ vars.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}",
+      CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+      CLOUDFLARE_OIDC_TEMPLATE_APP_ID: "${{ secrets.CLOUDFLARE_OIDC_TEMPLATE_APP_ID }}",
+      CLOUDFLARE_ACCESS_TEAM_DOMAIN: "${{ secrets.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}",
     });
   });
 
@@ -812,9 +812,9 @@ describe("Railway PR OIDC workflow contract", () => {
     expect(teardownStep?.env).toMatchObject({
       RAILWAY_SERVICE_NAME: "${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}",
       CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}",
-      CLOUDFLARE_ACCOUNT_ID: "${{ vars.CLOUDFLARE_ACCOUNT_ID }}",
-      CLOUDFLARE_OIDC_TEMPLATE_APP_ID: "${{ vars.CLOUDFLARE_OIDC_TEMPLATE_APP_ID }}",
-      CLOUDFLARE_ACCESS_TEAM_DOMAIN: "${{ vars.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}",
+      CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+      CLOUDFLARE_OIDC_TEMPLATE_APP_ID: "${{ secrets.CLOUDFLARE_OIDC_TEMPLATE_APP_ID }}",
+      CLOUDFLARE_ACCESS_TEAM_DOMAIN: "${{ secrets.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}",
     });
   });
 });

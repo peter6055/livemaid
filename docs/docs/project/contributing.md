@@ -148,7 +148,7 @@ Before you push, run `npm run prepush` locally. It runs all five checks (typeche
 
 :::info
 
-The `railway-pr` GitHub Environment needs the `RAILWAY_API_TOKEN` secret and the repository needs the `RAILWAY_PROJECT_ID` and `RAILWAY_TEMPLATE_ENV_ID` variables. To automate PR OIDC sign-in, add a `CLOUDFLARE_API_TOKEN` secret (Cloudflare token with **Access: Apps and Policies Edit**) and three repository variables: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_OIDC_TEMPLATE_APP_ID` (the template "Preprod / Livemaid" Access app) and `CLOUDFLARE_ACCESS_TEAM_DOMAIN` (for example `elogy.cloudflareaccess.com`). Without the token the workflow skips Cloudflare app management and leaves the template environment's OIDC values untouched. Redeploying a PR (pushing commits) never resets its database: the MongoDB volume persists across deployments and is only removed when the PR environment is torn down.
+The `railway-pr` GitHub Environment needs the `RAILWAY_API_TOKEN` secret and the repository needs the `RAILWAY_PROJECT_ID` and `RAILWAY_TEMPLATE_ENV_ID` variables. To automate PR OIDC sign-in, add four repository secrets: `CLOUDFLARE_API_TOKEN` (Cloudflare token with **Access: Apps and Policies Edit**), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_OIDC_TEMPLATE_APP_ID` (the template "Preprod / Livemaid" Access app) and `CLOUDFLARE_ACCESS_TEAM_DOMAIN` (for example `elogy.cloudflareaccess.com`). Without the token the workflow skips Cloudflare app management and leaves the template environment's OIDC values untouched. Redeploying a PR (pushing commits) never resets its database: the MongoDB volume persists across deployments and is only removed when the PR environment is torn down.
 
 :::
 
