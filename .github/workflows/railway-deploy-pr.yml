@@ -48,6 +48,7 @@ jobs:
         run: node scripts/railway-data-snapshot.mjs setup-ssh
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
 
       # TEMPORARY (peter6055/livemaid-project#260): preserve diagrams/folders across this
       # PR preview deploy. Snapshot stays on the runner; not a production backup.
@@ -85,3 +86,4 @@ jobs:
         run: node scripts/railway-data-snapshot.mjs cleanup-ssh
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

@@ -9,6 +9,7 @@ const read = (relative: string) => fs.readFileSync(path.join(root, relative), "u
 type WorkflowJob = {
   if?: string;
   environment?: string;
+  steps?: Array<{ run?: string; env?: Record<string, string> }>;
 };
 
 type Workflow = {
@@ -32,6 +33,10 @@ describe("Railway PR snapshot workflow contract", () => {
     expect(text).toContain("node scripts/railway-data-snapshot.mjs snapshot");
     expect(text).toContain("node scripts/railway-data-snapshot.mjs restore");
     expect(text).toContain("node scripts/railway-data-snapshot.mjs cleanup-ssh");
+    const snapshotSteps =
+      job.steps?.filter((step) => step.run?.includes("railway-data-snapshot.mjs")) ?? [];
+    expect(snapshotSteps).toHaveLength(4);
+    for (const step of snapshotSteps) expect(step.env).toHaveProperty("PR_NUMBER");
     expect(text).toContain("/tmp/livemaid-pr-${{ github.event.pull_request.number }}.json");
     expect(text).not.toContain("upload-artifact");
     expect(text).not.toContain("railway-data-snapshot-pr-");
