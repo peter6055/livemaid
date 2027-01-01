@@ -59,10 +59,6 @@ sudo chown -R 1001:1001 ./data
 
 ### 3. Add MongoDB
 
-:::info
-MongoDB is not a breaking change yet: if you skip it, your diagrams keep working and your settings stay in the browser. Future versions will strictly require MongoDB, so treat this as a required step in the v2 upgrade.
-:::
-
 Set `MONGODB_URI` in `.env`, then restart. Without it, settings stay in the browser and the preferences API returns `503`. Your old 1.x browser layout settings are not carried over, so those reset once.
 
 ### 4. Set up authentication (optional)

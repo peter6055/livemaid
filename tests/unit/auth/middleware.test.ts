@@ -41,8 +41,8 @@ vi.mock("@/lib/security/rateLimitRequest", () => ({
 import middleware from "@/proxy";
 import { isAuthEnabled, isMember } from "@/lib/auth";
 import { getSessionCookieDescriptor } from "@/lib/auth/sessionCookies";
-import { DatabaseUnavailableError } from "@/lib/security/rateLimit";
-import { assertPreAuthRateLimit } from "@/lib/security/rateLimitRequest";
+import { DatabaseUnavailableError, RateLimitUnavailableError } from "@/lib/security/rateLimit";
+import { assertPreAuthRateLimit, rateLimitResponseFor } from "@/lib/security/rateLimitRequest";
 
 function authEnabledFromEnv(): boolean {
   return (
@@ -237,6 +237,55 @@ describe("middleware", () => {
     expect(body).toContain("Database unavailable");
     expect(body).not.toContain("rate_limit_unavailable");
     logged.mockRestore();
+  });
+
+  it("shows a service error screen for rate-limit 503s on page navigations but keeps JSON for APIs", async () => {
+    enableAuth();
+    const rateLimitBody = JSON.stringify({
+      error: "Service unavailable",
+      code: "rate_limit_unavailable",
+    });
+    const rateLimit503 = () =>
+      new Response(rateLimitBody, {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      });
+
+    vi.mocked(assertPreAuthRateLimit).mockRejectedValueOnce(new RateLimitUnavailableError());
+    vi.mocked(rateLimitResponseFor).mockReturnValueOnce(rateLimit503());
+    const page = (await middleware(
+      new NextRequest("http://localhost:3434/editor/abc", {
+        headers: {
+          host: "localhost:3434",
+          "x-forwarded-proto": "http",
+          accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+      }),
+    )) as Response;
+    expect(page.status).toBe(503);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    const body = await page.text();
+    expect(body).toContain("Service unavailable");
+    expect(body).toContain("BASE_URL");
+    expect(body).not.toContain("rate_limit_unavailable");
+
+    vi.mocked(assertPreAuthRateLimit).mockRejectedValueOnce(new RateLimitUnavailableError());
+    vi.mocked(rateLimitResponseFor).mockReturnValueOnce(rateLimit503());
+    const api = (await middleware(
+      new NextRequest("http://localhost:3434/api/diagrams", {
+        headers: {
+          host: "localhost:3434",
+          "x-forwarded-proto": "http",
+          accept: "text/html",
+        },
+      }),
+    )) as Response;
+    expect(api.status).toBe(503);
+    expect(api.headers.get("content-type")).toContain("application/json");
+    expect(await api.json()).toEqual({
+      error: "Service unavailable",
+      code: "rate_limit_unavailable",
+    });
   });
 
   it("bypasses auth when MODE is DEMO", async () => {

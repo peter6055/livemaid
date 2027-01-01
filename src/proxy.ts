@@ -120,13 +120,13 @@ function redirectToRestricted(request: NextRequest): Response {
 
 // Fail closed: if the auth state cannot be read, requests must not be served
 // unauthenticated. A 503 error screen is shown until the database is reachable.
-function authStateUnavailableResponse(nonce: string): Response {
+function unavailableScreenResponse(nonce: string, title: string, paragraphs: string[]): Response {
   const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Database unavailable — LiveMaid</title>
+<title>${title} — LiveMaid</title>
 <style nonce="${nonce}">
   :root { color-scheme: light dark; }
   body {
@@ -154,9 +154,8 @@ function authStateUnavailableResponse(nonce: string): Response {
 </head>
 <body>
   <main class="card">
-    <h1>Database unavailable</h1>
-    <p>LiveMaid cannot reach MongoDB, so it cannot verify who is signed in. Requests are blocked until the database is reachable again.</p>
-    <p>Check that MongoDB is running and that <code>MONGODB_URI</code> is correct.</p>
+    <h1>${title}</h1>
+    ${paragraphs.map((paragraph) => `<p>${paragraph}</p>`).join("\n    ")}
     <a href="">Retry</a>
   </main>
 </body>
@@ -170,6 +169,20 @@ function authStateUnavailableResponse(nonce: string): Response {
       "retry-after": "30",
     },
   });
+}
+
+function authStateUnavailableResponse(nonce: string): Response {
+  return unavailableScreenResponse(nonce, "Database unavailable", [
+    "LiveMaid cannot reach MongoDB, so it cannot verify who is signed in. Requests are blocked until the database is reachable again.",
+    "Check that MongoDB is running and that <code>MONGODB_URI</code> is correct.",
+  ]);
+}
+
+function serviceUnavailableResponse(nonce: string): Response {
+  return unavailableScreenResponse(nonce, "Service unavailable", [
+    "LiveMaid cannot process requests right now because its authentication checks are unavailable.",
+    "Check that <code>BASE_URL</code> matches the address you use in the browser and that <code>MONGODB_URI</code> is correct, then restart the app.",
+  ]);
 }
 
 export default async function proxy(request: NextRequest): Promise<Response> {
@@ -252,6 +265,14 @@ export default async function proxy(request: NextRequest): Promise<Response> {
       }
       const limited = rateLimitResponseFor(error);
       if (limited) {
+        const wantsHtml = request.headers.get("accept")?.toLowerCase().includes("text/html");
+        if (limited.status === 503 && !isPrivateApi && wantsHtml) {
+          return deny(
+            finalize(serviceUnavailableResponse(nonce)),
+            "security_unavailable",
+            limited.status,
+          );
+        }
         return deny(
           finalize(limited),
           limited.status === 429 ? "rate_limited" : "security_unavailable",

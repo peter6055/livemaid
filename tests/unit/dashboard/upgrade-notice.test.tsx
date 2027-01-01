@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { UpgradeNoticeDialog } from "@/components/UpgradeNoticeDialog";
 import { getMissingUpgradeEnv } from "@/lib/env";
@@ -9,15 +9,15 @@ const originalBaseUrl = process.env.BASE_URL;
 const originalMongoUri = process.env.MONGODB_URI;
 
 let container: HTMLDivElement | null = null;
+let root: Root | null = null;
 
 function render(missingEnv: string[]) {
   container = document.createElement("div");
   document.body.appendChild(container);
-  const root = createRoot(container);
+  root = createRoot(container);
   flushSync(() => {
-    root.render(<UpgradeNoticeDialog missingEnv={missingEnv} />);
+    root!.render(<UpgradeNoticeDialog missingEnv={missingEnv} />);
   });
-  return root;
 }
 
 beforeEach(() => {
@@ -26,9 +26,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (root) flushSync(() => root!.unmount());
+  root = null;
   container?.remove();
   container = null;
-  document.body.innerHTML = "";
   if (originalBaseUrl === undefined) delete process.env.BASE_URL;
   else process.env.BASE_URL = originalBaseUrl;
   if (originalMongoUri === undefined) delete process.env.MONGODB_URI;
@@ -69,27 +70,34 @@ describe("UpgradeNoticeDialog", () => {
     const dialog = document.querySelector("[role='dialog']");
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("Welcome to LiveMaid v2");
-    expect(dialog?.textContent).toContain("BASE_URL and MONGODB_URI");
+    const rows = dialog?.querySelectorAll("li") ?? [];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("BASE_URL");
+    expect(rows[0].textContent).toContain("Missing");
+    expect(rows[1].textContent).toContain("MONGODB_URI");
     const link = dialog?.querySelector("a");
     expect(link?.getAttribute("href")).toBe(
       "https://peter6055.github.io/livemaid/deployment/migration-1x-to-2x",
     );
   });
 
-  it("names only the missing variable", () => {
+  it("shows each variable with its Set or Missing status", () => {
     render(["MONGODB_URI"]);
-    expect(document.querySelector("[role='dialog']")?.textContent).toContain(
-      "missing MONGODB_URI.",
-    );
+    const dialog = document.querySelector("[role='dialog']");
+    const rows = dialog?.querySelectorAll("li") ?? [];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("BASE_URL");
+    expect(rows[0].textContent).toContain("Set");
+    expect(rows[0].textContent).not.toContain("Missing");
+    expect(rows[1].textContent).toContain("MONGODB_URI");
+    expect(rows[1].textContent).toContain("Missing");
   });
 
   it("can be dismissed for the current dashboard visit", () => {
     render(["BASE_URL"]);
-    const button = Array.from(document.querySelectorAll("button")).find((el) =>
-      el.textContent?.includes("Continue for now"),
-    );
-    expect(button).toBeTruthy();
-    flushSync(() => button!.click());
+    flushSync(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
     expect(document.querySelector("[role='dialog']")).toBeNull();
   });
 });
