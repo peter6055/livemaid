@@ -134,6 +134,7 @@ async function handleGet(request: Request) {
             recent: Omit<DiagramMeta, "createdAt">[];
             folderCounts: Record<string, number>;
             workspaceTotal: number;
+            historyIssueCount: number;
           }
         | undefined;
       if (dashboard && folderId) {
@@ -144,6 +145,7 @@ async function handleGet(request: Request) {
         if (fresh) assertFolderAccess(fresh, folder);
       }
       let recent: DiagramMeta[] = [];
+      let historyIssueCount = 0;
       const matches = async (visit: (meta: DiagramMeta) => void, includeSummary = false) => {
         if (includeSummary || !dashboard || view !== "recent") {
           const recentTop = new BoundedTop<DiagramMeta>(20, diagramIsBetter);
@@ -152,9 +154,13 @@ async function handleGet(request: Request) {
           let folderCount = 0;
           let countsOverflow = false;
           let workspaceTotal = 0;
-          await store.scanDiagrams((document) => {
+          const visitDocument = (document: DiagramDocument, historyValid: boolean) => {
             if (countsOverflow) return;
             if (document.deletedAt || (fresh && !canAccessResource(fresh, document))) return;
+            if (!historyValid) {
+              if (includeSummary) historyIssueCount += 1;
+              return;
+            }
             if (includeSummary) {
               workspaceTotal += 1;
               if (document.folderId !== null) {
@@ -181,7 +187,12 @@ async function handleGet(request: Request) {
             }
             if (lowerSearch && !document.name.toLowerCase().includes(lowerSearch)) return;
             visit(metadata(document));
-          });
+          };
+          if (dashboard) {
+            await store.scanDiagramListing(visitDocument);
+          } else {
+            await store.scanDiagrams((document) => visitDocument(document, true));
+          }
           // Scan visitors cannot throw route errors: the filesystem adapter maps them to 503.
           if (countsOverflow) throw new RouteAuthError("Dashboard metadata too large", 413);
           if (includeSummary) {
@@ -192,6 +203,7 @@ async function handleGet(request: Request) {
                 .map(({ id, name, updatedAt }) => ({ id, name, updatedAt })),
               folderCounts,
               workspaceTotal,
+              historyIssueCount,
             };
           }
         }

@@ -88,12 +88,27 @@ describe("stored history validation", () => {
       [{ ...entry(0), id: "bad/id" }],
       [{ ...entry(0), timestamp: "2020-01-01T00:00:00Z" }],
       [{ ...entry(0), label: 7 }],
-      [{ ...entry(0), label: "x".repeat(257) }],
       [{ ...entry(0), starred: "true" }],
     ];
     for (const value of invalid) {
       expect(() => validateStoredHistory(value)).toThrow(StoredHistoryError);
     }
+  });
+
+  it("accepts an existing long stored snapshot label unchanged", () => {
+    const label = "x".repeat(257);
+    const history = [entry(0, { label })];
+    const snapshot = structuredClone(history);
+
+    validateStoredHistory(history);
+    expect(history).toEqual(snapshot);
+    expect(history[0].label).toBe(label);
+  });
+
+  it("rejects a stored snapshot label that is not a string", () => {
+    expect(() => validateStoredHistory([entry(0, { label: 7 as never })])).toThrow(
+      StoredHistoryError,
+    );
   });
 
   it("rejects a non-array publication and an oversized legacy array", () => {
@@ -166,6 +181,12 @@ describe("history metadata command", () => {
         status: 400,
       });
     }
+  });
+
+  it("rejects a new rename label longer than 256 characters", () => {
+    expect(
+      errorOf(() => parseHistoryPatch({ historyPatch: { id: "h0", label: "x".repeat(257) } })),
+    ).toMatchObject({ name: "HistoryRequestError", status: 400 });
   });
 
   it("changes only supplied fields and keeps provenance", () => {

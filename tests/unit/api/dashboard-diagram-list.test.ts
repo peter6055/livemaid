@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StorageMutationError, type DiagramDocument, type Folder } from "@/lib/api/storageTypes";
+import { StoredHistoryError, validateStoredHistory } from "@/lib/api/diagramHistory";
 
 const state = vi.hoisted(() => ({
   diagrams: [] as DiagramDocument[],
@@ -10,6 +11,7 @@ const state = vi.hoisted(() => ({
   budget: 4_259_840,
   loaded: [] as string[],
   scans: 0,
+  failScan: false,
 }));
 
 vi.mock("@/lib/api/limits", async (importOriginal) => {
@@ -41,26 +43,58 @@ vi.mock("@/lib/security/securityEvents", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/security/securityEvents")>()),
   recordSecurityEvent: async () => {},
 }));
-vi.mock("@/lib/api/storage", () => ({
-  withStoreMutation: async (operation: (store: unknown) => Promise<unknown>) =>
-    operation({
-      scanDiagrams: async (visit: (document: DiagramDocument) => void) => {
-        state.scans += 1;
-        try {
-          for (const document of state.diagrams) visit(document);
-        } catch (error) {
-          // Match scanRecords: only storage errors survive the filesystem scan boundary.
-          if (error instanceof StorageMutationError) throw error;
-          throw new StorageMutationError("unavailable");
-        }
-      },
-      getDiagram: async (id: string) => {
-        state.loaded.push(id);
-        return state.diagrams.find((document) => document.id === id) ?? null;
-      },
-      getFolder: async (id: string) => state.folders.find((folder) => folder.id === id) ?? null,
-    }),
-}));
+vi.mock("@/lib/api/storage", () => {
+  const historyValid = (document: DiagramDocument): boolean => {
+    const raw = document as unknown as Record<string, unknown>;
+    if (
+      Object.prototype.hasOwnProperty.call(raw, "versionHistory") &&
+      !Array.isArray(raw.versionHistory)
+    )
+      return false;
+    try {
+      validateStoredHistory(document.versionHistory);
+      return true;
+    } catch (error) {
+      if (error instanceof StoredHistoryError) return false;
+      throw new StorageMutationError("unavailable");
+    }
+  };
+  return {
+    withStoreMutation: async (operation: (store: unknown) => Promise<unknown>) =>
+      operation({
+        scanDiagrams: async (visit: (document: DiagramDocument) => void) => {
+          state.scans += 1;
+          try {
+            for (const document of state.diagrams) {
+              if (state.failScan) throw new StorageMutationError("unavailable");
+              visit(document);
+            }
+          } catch (error) {
+            // Match scanRecords: only storage errors survive the filesystem scan boundary.
+            if (error instanceof StorageMutationError) throw error;
+            throw new StorageMutationError("unavailable");
+          }
+        },
+        scanDiagramListing: async (
+          visit: (document: DiagramDocument, historyValid: boolean) => void,
+        ) => {
+          state.scans += 1;
+          if (state.failScan) throw new StorageMutationError("unavailable");
+          try {
+            for (const document of state.diagrams) visit(document, historyValid(document));
+          } catch (error) {
+            if (error instanceof StorageMutationError) throw error;
+            throw new StorageMutationError("unavailable");
+          }
+        },
+        getDiagram: async (id: string) => {
+          state.loaded.push(id);
+          return state.diagrams.find((document) => document.id === id) ?? null;
+        },
+        getFolder: async (id: string) => state.folders.find((folder) => folder.id === id) ?? null,
+      }),
+  };
+});
 
 import { GET } from "@/app/api/diagrams/route";
 import { NEXT_AFTER_HEADER, NEXT_OFFSET_HEADER } from "@/lib/api/limits";
@@ -82,6 +116,13 @@ function diagram(id: string, overrides: Partial<DiagramDocument> = {}): DiagramD
     ...overrides,
   };
 }
+const duplicateHistory = () => [
+  { id: "same", code: "graph TD", timestamp: timestamp(1) },
+  { id: "same", code: "graph TD", timestamp: timestamp(1) },
+];
+const noncanonicalHistory = () => [
+  { id: "v1", code: "graph TD", timestamp: "2026-01-01T00:00:00Z" },
+];
 function request(query = "") {
   return GET(new Request(`http://localhost/api/diagrams?${query}`));
 }
@@ -114,6 +155,7 @@ beforeEach(() => {
   state.budget = 4_259_840;
   state.loaded = [];
   state.scans = 0;
+  state.failScan = false;
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -226,6 +268,7 @@ describe("dashboard diagram pages", () => {
       recent: [],
       folderCounts: {},
       workspaceTotal: 0,
+      historyIssueCount: 0,
     });
     expect(response.headers.get(NEXT_OFFSET_HEADER)).toBeNull();
     expect(response.headers.get(NEXT_AFTER_HEADER)).toBeNull();
@@ -250,6 +293,7 @@ describe("dashboard diagram pages", () => {
       ],
       folderCounts: { "folder-a": 1 },
       workspaceTotal: 3,
+      historyIssueCount: 0,
     });
     expect(response.headers.get(NEXT_OFFSET_HEADER)).toBe("1");
     expect(state.loaded).toEqual(["root-new"]);
@@ -465,6 +509,83 @@ describe("dashboard diagram pages", () => {
     expect(state.loaded).toEqual([]);
   });
 
+  it("lists healthy diagrams and counts malformed-history records without including or double-counting them", async () => {
+    state.diagrams = [
+      diagram("healthy", { folderId: "filed", updatedAt: timestamp(1) }),
+      diagram("invalid-live", {
+        folderId: "hidden",
+        updatedAt: timestamp(9),
+        versionHistory: duplicateHistory(),
+      }),
+      diagram("invalid-deleted", {
+        deletedAt: timestamp(5),
+        folderId: "hidden",
+        versionHistory: noncanonicalHistory(),
+      }),
+    ];
+    const response = await dashboard("view=all");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      items: [state.diagrams[0]],
+      total: 1,
+      recent: [{ id: "healthy", name: "healthy", updatedAt: timestamp(1) }],
+      folderCounts: { filed: 1 },
+      workspaceTotal: 1,
+      historyIssueCount: 1,
+    });
+    const cursor = await request("dashboard=1&view=all&limit=1&offset=0&after=healthy");
+    expect(cursor.status).toBe(200);
+    expect((await cursor.json()).historyIssueCount).toBe(1);
+    expect(state.scans).toBe(3);
+  });
+
+  it("fails the dashboard listing when storage is unavailable", async () => {
+    state.failScan = true;
+    const response = await dashboard();
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "Storage is temporarily unavailable" });
+  });
+
+  it("does not count inaccessible or deleted malformed-history records", async () => {
+    state.authEnabled = true;
+    const workspaceId = state.session.user.workspaceId;
+    state.diagrams = [
+      diagram("own", { workspaceId, createdBy: "alice" }),
+      diagram("own-invalid", {
+        workspaceId,
+        createdBy: "alice",
+        versionHistory: duplicateHistory(),
+      }),
+      diagram("colleague-invalid", {
+        workspaceId,
+        createdBy: "bob",
+        versionHistory: duplicateHistory(),
+      }),
+      diagram("foreign-invalid", {
+        workspaceId: "6af948aebc57a59c868280b9",
+        createdBy: "alice",
+        versionHistory: duplicateHistory(),
+      }),
+      diagram("legacy-invalid", { workspaceId, versionHistory: duplicateHistory() }),
+      diagram("deleted-invalid", {
+        workspaceId,
+        createdBy: "alice",
+        deletedAt: timestamp(2),
+        versionHistory: duplicateHistory(),
+      }),
+    ];
+    const response = await dashboard("view=all");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      items: [state.diagrams[0]],
+      total: 1,
+      workspaceTotal: 1,
+      recent: [{ id: "own", name: "own", updatedAt: timestamp(1) }],
+      folderCounts: {},
+      historyIssueCount: 1,
+    });
+  });
+
   it("excludes foreign workspace, foreign creator and deleted data from every summary and page", async () => {
     state.authEnabled = true;
     const workspaceId = state.session.user.workspaceId;
@@ -492,6 +613,7 @@ describe("dashboard diagram pages", () => {
       workspaceTotal: 1,
       recent: [{ id: "own", name: "own", updatedAt: timestamp(1) }],
       folderCounts: { "own-folder": 1 },
+      historyIssueCount: 0,
     });
     state.role = "admin";
     expect(await ids(await dashboard("view=all"))).toEqual(["legacy", "own"]);

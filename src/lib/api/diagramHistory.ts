@@ -108,7 +108,8 @@ export function validateStoredHistory(history: unknown): asserts history is Vers
       throw new StoredHistoryError("Stored version history entry timestamp is not canonical");
     }
     if (entry.label !== undefined) {
-      if (typeof entry.label !== "string" || entry.label.length > MAX_HISTORY_LABEL_LENGTH) {
+      // Legacy stored snapshots may carry labels longer than the edit limit.
+      if (typeof entry.label !== "string") {
         throw new StoredHistoryError("Stored version history entry label is invalid");
       }
     }

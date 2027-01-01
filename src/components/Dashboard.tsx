@@ -28,6 +28,7 @@ import {
   X,
   FolderPlus,
   ChevronRight,
+  AlertTriangle,
   ArrowDownUp,
   Home,
   Sun,
@@ -51,6 +52,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 
 import { SettingsDialog } from "@/components/SettingsDialog";
+import { UpgradeNoticeDialog } from "@/components/UpgradeNoticeDialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -97,6 +99,7 @@ type DashboardPage = {
   recent: Pick<DiagramDocument, "id" | "name" | "updatedAt">[];
   folderCounts: Record<string, number>;
   workspaceTotal: number;
+  historyIssueCount: number;
 };
 
 // URL query values are untrusted: only exact known enums are accepted, anything else is ignored.
@@ -192,6 +195,7 @@ export default function Dashboard({
   workspaceId,
   workspacesEnabled = false,
   session = null,
+  missingUpgradeEnv = [],
 }: {
   isDemo?: boolean;
   appVersion?: string;
@@ -199,6 +203,7 @@ export default function Dashboard({
   workspaceId?: string;
   workspacesEnabled?: boolean;
   session?: Session | null;
+  missingUpgradeEnv?: string[];
 }) {
   const { setTheme, resolvedTheme } = useTheme();
   // next-themes resolves the active theme only on the client, so theme-dependent UI must wait until
@@ -283,6 +288,7 @@ export default function Dashboard({
   const [workspaceTotal, setWorkspaceTotal] = useState(0);
   const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
   const [recentDiagrams, setRecentDiagrams] = useState<DashboardPage["recent"]>([]);
+  const [historyIssueCount, setHistoryIssueCount] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -526,6 +532,8 @@ export default function Dashboard({
             page.total < 0 ||
             !Number.isSafeInteger(page.workspaceTotal) ||
             page.workspaceTotal < 0 ||
+            !Number.isSafeInteger(page.historyIssueCount) ||
+            page.historyIssueCount < 0 ||
             !Array.isArray(page.recent) ||
             !page.folderCounts ||
             typeof page.folderCounts !== "object"
@@ -615,6 +623,7 @@ export default function Dashboard({
           setWorkspaceTotal(page.workspaceTotal);
           setRecentDiagrams(page.recent);
           setFolderCounts(page.folderCounts);
+          setHistoryIssueCount(page.historyIssueCount);
           setHasMore(next !== null);
           break;
         }
@@ -663,6 +672,7 @@ export default function Dashboard({
     pagingRef.current = paging;
     if (!background) {
       setDiagrams([]);
+      setHistoryIssueCount(0);
       setHasMore(false);
     }
     void loadDiagramPage(false);
@@ -2099,6 +2109,19 @@ export default function Dashboard({
               </div>
             </div>
 
+            {historyIssueCount > 0 && (
+              <div
+                role="status"
+                className="mb-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400"
+              >
+                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>
+                  {historyIssueCount} diagram{historyIssueCount === 1 ? "" : "s"} could not be
+                  listed because {historyIssueCount === 1 ? "its" : "their"} stored version history
+                  could not be validated. The original files were not changed.
+                </p>
+              </div>
+            )}
             {folderError && (
               <div
                 role="alert"
@@ -2465,6 +2488,8 @@ export default function Dashboard({
         isAdmin={session?.user?.role === "admin" || session?.user?.role === "owner"}
         defaultTab={settingsTab}
       />
+
+      <UpgradeNoticeDialog missingEnv={missingUpgradeEnv} />
     </div>
   );
 }

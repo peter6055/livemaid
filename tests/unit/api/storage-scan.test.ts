@@ -90,6 +90,90 @@ describe("bounded storage scans", () => {
     expect(inFlight).toBe(0);
   });
 
+  it("flags malformed stored history during listing without repairing while strict scans still reject", async () => {
+    const healthy = diagram("healthy");
+    const liveInvalid = {
+      ...diagram("live-invalid"),
+      versionHistory: [
+        { id: "same", code: "graph TD", timestamp: now },
+        { id: "same", code: "graph TD", timestamp: now },
+      ],
+    };
+    const deletedInvalid = {
+      ...diagram("deleted-invalid", now),
+      versionHistory: [{ id: "v1", code: "graph TD", timestamp: "2025-01-01T00:00:00Z" }],
+    };
+    const files = [
+      path.join(dir, `${healthy.id}.json`),
+      path.join(dir, `${liveInvalid.id}.json`),
+      path.join(dir, `${deletedInvalid.id}.json`),
+    ];
+    await Promise.all([
+      fs.writeFile(files[0], JSON.stringify(healthy)),
+      fs.writeFile(files[1], JSON.stringify(liveInvalid)),
+      fs.writeFile(files[2], JSON.stringify(deletedInvalid)),
+    ]);
+    const before = await Promise.all(files.map((file) => fs.readFile(file, "utf-8")));
+    const storage = createFileSystemStorageAdapter();
+    const listed: Array<[string, boolean]> = [];
+    await storage.withStoreMutation((store) =>
+      store.scanDiagramListing((document, historyValid) => {
+        listed.push([document.id, historyValid]);
+      }),
+    );
+    expect(listed.sort()).toEqual([
+      ["deleted-invalid", false],
+      ["healthy", true],
+      ["live-invalid", false],
+    ]);
+    expect(await Promise.all(files.map((file) => fs.readFile(file, "utf-8")))).toEqual(before);
+    await expect(
+      storage.withStoreMutation((store) => store.scanDiagrams(() => {})),
+    ).rejects.toMatchObject({ code: "unavailable" });
+  });
+
+  it("flags raw non-array stored history during listing while strict scans reject", async () => {
+    await fs.writeFile(
+      path.join(dir, "raw.json"),
+      JSON.stringify({ ...diagram("raw"), versionHistory: "invalid" }),
+    );
+    const storage = createFileSystemStorageAdapter();
+    const listed: Array<[string, boolean]> = [];
+    await storage.withStoreMutation((store) =>
+      store.scanDiagramListing((document, historyValid) => {
+        listed.push([document.id, historyValid]);
+      }),
+    );
+    expect(listed).toEqual([["raw", false]]);
+    await expect(
+      storage.withStoreMutation((store) => store.scanDiagrams(() => {})),
+    ).rejects.toMatchObject({ code: "unavailable" });
+  });
+
+  it.each(["unreadable", "corrupt", "structural"])(
+    "rejects a %s record during listing scans",
+    async (failure) => {
+      const file = path.join(dir, "bad.json");
+      if (failure === "structural") {
+        await fs.writeFile(file, "null");
+      } else {
+        await fs.writeFile(file, failure === "corrupt" ? "not JSON" : JSON.stringify(diagram("a")));
+      }
+      if (failure === "unreadable") {
+        const original = fs.readFile.bind(fs);
+        vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+          if (String(args[0]) === file) throw new Error("injected read failure");
+          return original(...args);
+        });
+      }
+      await expect(
+        createFileSystemStorageAdapter().withStoreMutation((store) =>
+          store.scanDiagramListing(() => {}),
+        ),
+      ).rejects.toMatchObject({ code: "unavailable" });
+    },
+  );
+
   it("scans all live and deleted diagrams and folders and validates deleted history", async () => {
     await fs.mkdir(path.join(dir, "folders"));
     const folders = ["a", "b", "c"].map((id, i) => ({

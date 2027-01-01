@@ -1,6 +1,6 @@
 import { isAuthEnabled } from "@/lib/auth";
 import { getPageSession } from "@/lib/auth/pageAccess";
-import { isDemoMode, getDisplayVersion, getRawVersion } from "@/lib/env";
+import { isDemoMode, getDisplayVersion, getRawVersion, getMissingUpgradeEnv } from "@/lib/env";
 import Dashboard from "@/components/Dashboard";
 import { connection } from "next/server";
 
@@ -32,6 +32,7 @@ export default async function WorkspaceDashboardPage({
       workspaceId={workspaceId}
       workspacesEnabled={authEnabled}
       session={session}
+      missingUpgradeEnv={getMissingUpgradeEnv()}
     />
   );
 }

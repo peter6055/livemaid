@@ -382,6 +382,14 @@ export interface StorageMutation {
   getFolders(): Promise<Folder[]>;
   getFolder(id: string): Promise<Folder | null>;
   scanDiagrams(visitor: (document: DiagramDocument) => void): Promise<void>;
+  /**
+   * Listing-only scan: invalid stored version history is surfaced as `historyValid=false` for the
+   * normalized document instead of failing the whole scan. Filesystem, JSON and structural
+   * failures still reject as unavailable.
+   */
+  scanDiagramListing(
+    visitor: (document: DiagramDocument, historyValid: boolean) => void,
+  ): Promise<void>;
   scanFolders(visitor: (folder: Folder) => void): Promise<void>;
   createDiagram(document: DiagramDocument, audit?: StorageAuditIntent): Promise<void>;
   createFolder(folder: Folder, audit?: StorageAuditIntent): Promise<void>;

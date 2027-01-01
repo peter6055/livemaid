@@ -23,6 +23,7 @@ import { BrandLogo } from "@/components/BrandLogo";
 import {
   Loader2,
   Menu,
+  Download,
   History,
   PlusSquare,
   Copy,
@@ -50,6 +51,7 @@ interface EditorHeaderProps {
   onNewDiagram: () => void;
   onRename: () => void;
   onRenameInline?: (name: string) => void;
+  onExport: () => void;
   onVersionHistory: () => void;
   onComments: () => void;
   currentType?: string;
@@ -68,6 +70,7 @@ export function EditorHeader({
   onNewDiagram,
   onRename,
   onRenameInline,
+  onExport,
   onVersionHistory,
   onComments,
   currentType,
@@ -357,6 +360,15 @@ export function EditorHeader({
         </span>
       </div>
       <div className="flex items-center gap-3 text-sm font-medium mr-4">
+        <button
+          type="button"
+          onClick={onExport}
+          className={actionButtonClass}
+          aria-label="Export diagram"
+        >
+          <Download className="w-4 h-4" />
+          <span>Export</span>
+        </button>
         <button
           type="button"
           onClick={onVersionHistory}

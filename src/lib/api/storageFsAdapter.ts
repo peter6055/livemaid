@@ -196,6 +196,24 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
     validateStoredHistory(document.versionHistory);
     return document;
   };
+  const parseDiagramListing = (raw: unknown) => {
+    const hasRawHistory =
+      typeof raw === "object" &&
+      raw !== null &&
+      Object.prototype.hasOwnProperty.call(raw, "versionHistory");
+    const document = normalizeDiagramDocument(raw as DiagramDocument);
+    let historyValid = true;
+    try {
+      if (hasRawHistory && !Array.isArray((raw as Record<string, unknown>).versionHistory)) {
+        throw new StoredHistoryError("Stored version history is not an array");
+      }
+      validateStoredHistory(document.versionHistory);
+    } catch (error) {
+      if (!(error instanceof StoredHistoryError)) throw error;
+      historyValid = false;
+    }
+    return { document, historyValid };
+  };
   const parseFolder = (raw: unknown) => normalizeFolder(raw as Folder);
 
   // Every diagram publication must prove server-owned history within the shared bounds. The PUT
@@ -493,6 +511,14 @@ export function createFileSystemStorageAdapter(): StorageAdapter {
       scanDiagrams(visitor) {
         assertLive();
         return trackScan(scanRecords(DATA_DIR, ensureDataDir, parseDiagram, visitor));
+      },
+      scanDiagramListing(visitor) {
+        assertLive();
+        return trackScan(
+          scanRecords(DATA_DIR, ensureDataDir, parseDiagramListing, ({ document, historyValid }) =>
+            visitor(document, historyValid),
+          ),
+        );
       },
       scanFolders(visitor) {
         assertLive();

@@ -154,6 +154,24 @@ describe("buildDiagramUpdate", () => {
     expect(updated.updatedAt).toBe(EDITED_AT);
   });
 
+  it("preserves a legacy long snapshot label through unrelated updates", () => {
+    const label = "x".repeat(257);
+    const existing = makeDiagram({ versionHistory: [entry(0, { label })] });
+    const updated = buildDiagramUpdate(existing, "diagram-1", { name: "renamed" });
+
+    expect(updated.versionHistory[0].label).toBe(label);
+  });
+
+  it("allows shortening a legacy long label within the 256-character limit", () => {
+    const existing = makeDiagram({ versionHistory: [entry(0, { label: "x".repeat(257) })] });
+    const shortened = "y".repeat(256);
+    const updated = buildDiagramUpdate(existing, "diagram-1", {
+      historyPatch: { id: "h0", label: shortened },
+    });
+
+    expect(updated.versionHistory[0].label).toBe(shortened);
+  });
+
   it("clears a label with null or empty string", () => {
     const existing = makeDiagram({ versionHistory: [entry(0)] });
     expect(
