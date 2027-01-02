@@ -169,6 +169,7 @@ test("a mutation during an in-flight continuation cannot be overwritten by the o
           recent: stale.slice(0, 5),
           folderCounts: {},
           workspaceTotal: 30,
+          historyIssueCount: 0,
         },
       })
       .catch(() => {});

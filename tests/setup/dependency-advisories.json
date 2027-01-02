@@ -1,0 +1,583 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2027-01-01",
+  "source": "GitHub Dependabot open alerts for peter6055/livemaid (root + docs npm manifests), with advisory ranges and first patched versions. Historical ranges retained so regression detection keeps covering fixed advisories.",
+  "advisories": [
+    {
+      "ghsa": "GHSA-w4g8-mp59-hhc3",
+      "cve": "CVE-2026-162268",
+      "package": "glob",
+      "severity": "low",
+      "vulnerableRanges": [">= 9.2.0, < 15.0.14"],
+      "patchedVersions": ["15.0.14"],
+      "summary": "Glob: Bypass of childrenIgnored() in GlobWalker.#step() and Processor.processPatterns() for Literal Path Prefixes"
+    },
+    {
+      "ghsa": "GHSA-8862-65x6-997w",
+      "cve": "CVE-2026-162250",
+      "package": "ws",
+      "severity": "high",
+      "vulnerableRanges": [">= 8.0.0, < 8.23.4", ">= 7.0.0, < 7.5.16"],
+      "patchedVersions": ["8.23.4", "7.5.16"],
+      "summary": "ws: DoS via unaborted decompression after payload limit exceeded"
+    },
+    {
+      "ghsa": "GHSA-25qv-j4h4-x525",
+      "cve": "CVE-2026-162251",
+      "package": "ws",
+      "severity": "high",
+      "vulnerableRanges": [">= 8.0.0, < 8.23.4", ">= 7.0.0, < 7.5.16"],
+      "patchedVersions": ["8.23.4", "7.5.16"],
+      "summary": "ws: DoS via event loop blocking when parsing WebSocket frames"
+    },
+    {
+      "ghsa": "GHSA-ph72-6qx5-m2gq",
+      "cve": "CVE-2026-162270",
+      "package": "glob",
+      "severity": "medium",
+      "vulnerableRanges": [">= 10.4.0, <= 15.0.4"],
+      "patchedVersions": ["15.0.5"],
+      "summary": "Glob: includeChildMatches:false ignore pattern built from unescaped directory name leaks children and suppresses siblings"
+    },
+    {
+      "ghsa": "GHSA-w7p6-25gg-jppr",
+      "cve": "CVE-2026-162252",
+      "package": "ws",
+      "severity": "high",
+      "vulnerableRanges": [">= 8.0.0, < 8.23.2", ">= 7.0.0, < 7.5.15"],
+      "patchedVersions": ["8.23.2", "7.5.15"],
+      "summary": "ws: DoS via uncaught TypeError when parsing WebSocket frames"
+    },
+    {
+      "ghsa": "GHSA-rx28-c24h-x234",
+      "cve": "CVE-2026-162253",
+      "package": "ws",
+      "severity": "high",
+      "vulnerableRanges": [">= 8.0.0, < 8.23.2", ">= 7.0.0, < 7.5.15"],
+      "patchedVersions": ["8.23.2", "7.5.15"],
+      "summary": "ws: Memory exhaustion DoS via retained backing buffers"
+    },
+    {
+      "ghsa": "GHSA-c5cf-gf4q-92vj",
+      "cve": "CVE-2026-126835",
+      "package": "mongodb",
+      "severity": "medium",
+      "vulnerableRanges": [">= 6.7.0, < 7.9.0"],
+      "patchedVersions": ["7.9.0"],
+      "summary": "MongoDB Node.js Driver: OIDC ENVIRONMENT confusion bypasses ALLOWED_HOSTS and leaks human-callback bearer tokens"
+    },
+    {
+      "ghsa": "GHSA-qmhq-mh7j-xr7c",
+      "cve": "CVE-2026-126837",
+      "package": "mongodb",
+      "severity": "critical",
+      "vulnerableRanges": [">= 3.3.3, < 7.8.0"],
+      "patchedVersions": ["7.8.0"],
+      "summary": "MongoDB Node.js driver SRV validation can redirect database traffic outside the expected domain"
+    },
+    {
+      "ghsa": "GHSA-ghv9-86vm-4v8m",
+      "cve": "CVE-2026-137199",
+      "package": "cross-spawn",
+      "severity": "critical",
+      "vulnerableRanges": [">= 7.0.0, < 7.1.0"],
+      "patchedVersions": ["7.1.0"],
+      "summary": "cross-spawn: Command injection on Windows when spawning batch files"
+    },
+    {
+      "ghsa": "GHSA-2xrw-5p2q-h55j",
+      "cve": "CVE-2026-162278",
+      "package": "js-yaml",
+      "severity": "high",
+      "vulnerableRanges": [">= 4.0.0, < 4.3.3"],
+      "patchedVersions": ["4.3.3"],
+      "summary": "js-yaml: Uncontrolled Resource Consumption"
+    },
+    {
+      "ghsa": "GHSA-fqqw-8w82-9whr",
+      "cve": "CVE-2026-162103",
+      "package": "html-minifier-terser",
+      "severity": "high",
+      "vulnerableRanges": ["<= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: Template injection through escaped template delimiters that minification decodes"
+    },
+    {
+      "ghsa": "GHSA-xj2w-hgmw-33h3",
+      "cve": "CVE-2026-162104",
+      "package": "html-minifier-terser",
+      "severity": "medium",
+      "vulnerableRanges": ["<= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: Cross-site scripting through CSS and JavaScript escapes in attribute values"
+    },
+    {
+      "ghsa": "GHSA-xwg2-h89f-j6f4",
+      "cve": "CVE-2026-162106",
+      "package": "html-minifier-terser",
+      "severity": "medium",
+      "vulnerableRanges": [">= 5.0.0, <= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: Default `ignoreCustomFragment`s allows XSS by matching text in separate values as one template block"
+    },
+    {
+      "ghsa": "GHSA-8qm5-hj8f-2jcg",
+      "cve": "CVE-2026-162107",
+      "package": "html-minifier-terser",
+      "severity": "medium",
+      "vulnerableRanges": ["<= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: XSS through malformed markup read differently than in browsers"
+    },
+    {
+      "ghsa": "GHSA-rhj3-8v7v-9x9v",
+      "cve": "CVE-2026-162109",
+      "package": "html-minifier-terser",
+      "severity": "medium",
+      "vulnerableRanges": ["<= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: XSS through content of `noscript`, `noframes`, and `noembed` elements"
+    },
+    {
+      "ghsa": "GHSA-8hjf-fpv2-qp3w",
+      "cve": "CVE-2026-162110",
+      "package": "html-minifier-terser",
+      "severity": "high",
+      "vulnerableRanges": ["<= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: Denial of service through quadratic processing time on crafted input"
+    },
+    {
+      "ghsa": "GHSA-64vc-xmc6-68xc",
+      "cve": "CVE-2026-162112",
+      "package": "html-minifier-terser",
+      "severity": "medium",
+      "vulnerableRanges": ["<= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: `minifyURLs` origin confusion: same-origin URLs rewritten to `javascript:` (XSS) or cross-origin hosts"
+    },
+    {
+      "ghsa": "GHSA-w94h-pxwq-2r67",
+      "cve": "CVE-2026-162111",
+      "package": "html-minifier-terser",
+      "severity": "medium",
+      "vulnerableRanges": ["<= 8.0.0"],
+      "patchedVersions": [],
+      "summary": "HTML Minifier: XSS through `processScripts` templates when `decodeEntities` or `minifyCSS` is enabled"
+    },
+    {
+      "ghsa": "GHSA-67qx-9g9r-35qr",
+      "cve": "CVE-2026-145164",
+      "package": "domutils",
+      "severity": "high",
+      "vulnerableRanges": [">= 2.8.0, <= 4.0.2"],
+      "patchedVersions": ["4.1.0"],
+      "summary": "domutils: Nested feed items multiply media objects in getFeed()"
+    },
+    {
+      "ghsa": "GHSA-42h4-gpjh-8xhf",
+      "cve": "CVE-2026-145165",
+      "package": "domutils",
+      "severity": "high",
+      "vulnerableRanges": [">= 1.3.0, <= 4.0.2"],
+      "patchedVersions": ["4.1.0"],
+      "summary": "domutils: Many nodes from deeply nested or wide documents cause excessive CPU use in removeSubsets()"
+    },
+    {
+      "ghsa": "GHSA-qx47-vpjg-465w",
+      "cve": "CVE-2026-145168",
+      "package": "domutils",
+      "severity": "medium",
+      "vulnerableRanges": [">= 3.1.0, <= 4.0.2"],
+      "patchedVersions": ["4.1.0"],
+      "summary": "domutils: Deeply nested documents make find() and findAll() take quadratic time"
+    },
+    {
+      "ghsa": "GHSA-f3vc-4w2g-4762",
+      "cve": "CVE-2026-145167",
+      "package": "domutils",
+      "severity": "medium",
+      "vulnerableRanges": [">= 1.1.0, <= 4.0.2"],
+      "patchedVersions": ["4.1.0"],
+      "summary": "domutils: Deeply nested documents overflow the call stack during text extraction"
+    },
+    {
+      "ghsa": "GHSA-5pwf-qwq7-cwxj",
+      "cve": "CVE-2026-145166",
+      "package": "domutils",
+      "severity": "medium",
+      "vulnerableRanges": [">= 1.0.0, <= 4.0.2"],
+      "patchedVersions": ["4.1.0"],
+      "summary": "domutils: Deeply nested documents overflow the call stack in findOne(), existsOne() and getElementById()"
+    },
+    {
+      "ghsa": "GHSA-pvqx-4ghw-x6gp",
+      "cve": "CVE-2026-145158",
+      "package": "domutils",
+      "severity": "medium",
+      "vulnerableRanges": [">= 1.5.0, <= 4.0.2"],
+      "patchedVersions": ["4.1.0"],
+      "summary": "domutils: Comparing the positions of deeply nested nodes takes quadratic time"
+    },
+    {
+      "ghsa": "GHSA-67xj-gfww-g738",
+      "cve": "CVE-2026-144684",
+      "package": "postcss-selector-parser",
+      "severity": "medium",
+      "vulnerableRanges": [">= 7.0.0, < 7.1.8", ">= 4.0.0-rc.0, < 6.1.6"],
+      "patchedVersions": ["7.1.8", "6.1.6"],
+      "summary": "postcss-selector-parser: Quadratic complexity in selector parsing allows CPU exhaustion"
+    },
+    {
+      "ghsa": "GHSA-wp8c-jm64-5g84",
+      "cve": "CVE-2026-133245",
+      "package": "parse5",
+      "severity": "high",
+      "vulnerableRanges": [">= 7.0.0, < 8.1.1"],
+      "patchedVersions": ["8.1.1"],
+      "summary": "parse5: denial of service through incorrect low-surrogate pairing"
+    },
+    {
+      "ghsa": "GHSA-rfgr-cjwv-66j6",
+      "cve": "CVE-2026-137201",
+      "package": "semver",
+      "severity": "medium",
+      "vulnerableRanges": [">= 7.0.0, < 7.8.6", ">= 6.0.0, < 6.3.2"],
+      "patchedVersions": ["7.8.6", "6.3.2"],
+      "summary": "node-semver has Regular Expression Denial of Service (ReDoS) in range parsing"
+    },
+    {
+      "ghsa": "GHSA-4x64-245j-54h4",
+      "cve": "CVE-2026-141401",
+      "package": "css-what",
+      "severity": "medium",
+      "vulnerableRanges": [">= 3.0.0, < 8.1.0"],
+      "patchedVersions": ["8.1.0"],
+      "summary": "css-what accepts and re-emits raw CSS structural delimiters in selectors (scope-escape / CSS injection in consumers)"
+    },
+    {
+      "ghsa": "GHSA-2xp8-p559-r942",
+      "cve": "CVE-2026-141400",
+      "package": "css-what",
+      "severity": "medium",
+      "vulnerableRanges": [">= 2.0.0, < 8.1.0"],
+      "patchedVersions": ["8.1.0"],
+      "summary": "css-what: Deeply nested selectors overflow the parser call stack"
+    },
+    {
+      "ghsa": "GHSA-9j36-46c5-8qff",
+      "cve": "CVE-2026-141399",
+      "package": "css-what",
+      "severity": "medium",
+      "vulnerableRanges": [">= 3.0.0, < 8.1.0"],
+      "patchedVersions": ["8.1.0"],
+      "summary": "css-what: Serializing deeply nested selector ASTs exhausts the call stack"
+    },
+    {
+      "ghsa": "GHSA-mxfr-rg9v-vp3c",
+      "cve": "CVE-2026-144303",
+      "package": "websocket-driver",
+      "severity": "high",
+      "vulnerableRanges": ["< 0.8.3"],
+      "patchedVersions": ["0.8.3"],
+      "summary": "websocket-driver: Server crash triggered by client sending message data in the same TCP chunk as request headers"
+    },
+    {
+      "ghsa": "GHSA-pgmr-8h6h-x8vv",
+      "cve": "CVE-2026-144302",
+      "package": "websocket-driver",
+      "severity": "high",
+      "vulnerableRanges": ["< 0.8.3"],
+      "patchedVersions": ["0.8.3"],
+      "summary": "websocket-driver: Memory exhaustion triggered by client continuing to send message data after the server sent a Close frame"
+    },
+    {
+      "ghsa": "GHSA-w3gc-668g-rf8f",
+      "cve": "CVE-2026-137197",
+      "package": "cross-spawn",
+      "severity": "high",
+      "vulnerableRanges": [">= 7.0.0, < 7.1.1"],
+      "patchedVersions": ["7.1.1"],
+      "summary": "cross-spawn: Command injection on Windows when the command is not a plain program name or path"
+    },
+    {
+      "ghsa": "GHSA-m6qr-m48x-3xhh",
+      "cve": "CVE-2026-137198",
+      "package": "cross-spawn",
+      "severity": "high",
+      "vulnerableRanges": [">= 7.0.4, < 7.1.0"],
+      "patchedVersions": ["7.1.0"],
+      "summary": "cross-spawn: Argument injection on Windows via backslashes before a double quote"
+    },
+    {
+      "ghsa": "GHSA-j7r2-xppq-m353",
+      "cve": "CVE-2026-140000",
+      "package": "websocket-driver",
+      "severity": "high",
+      "vulnerableRanges": ["< 0.8.2"],
+      "patchedVersions": ["0.8.2"],
+      "summary": "websocket-driver: Memory exhaustion triggered by small fragment frames holding long-lived references to TCP reads"
+    },
+    {
+      "ghsa": "GHSA-7487-9gcw-9w8w",
+      "cve": "CVE-2026-140001",
+      "package": "websocket-driver",
+      "severity": "high",
+      "vulnerableRanges": ["< 0.8.1"],
+      "patchedVersions": ["0.8.1"],
+      "summary": "websocket-driver: Memory exhaustion triggered by buffering of zero-length fragmented frames"
+    },
+    {
+      "ghsa": "GHSA-v674-7268-hvqh",
+      "cve": "CVE-2026-140002",
+      "package": "websocket-driver",
+      "severity": "high",
+      "vulnerableRanges": ["< 0.8.1"],
+      "patchedVersions": ["0.8.1"],
+      "summary": "websocket-driver: Memory exhaustion triggered by buffering of data received after socket is closed"
+    },
+    {
+      "ghsa": "GHSA-hvp5-3mrg-q5hg",
+      "cve": "CVE-2026-140102",
+      "package": "http-proxy-middleware",
+      "severity": "high",
+      "vulnerableRanges": [">= 0.8.0, < 2.0.12"],
+      "patchedVersions": ["2.0.12"],
+      "summary": "http-proxy-middleware: Unauthenticated remote gateway crash via an `Upgrade` request to a path outside `pathFilter` followed by a TCP RST (ws: true)"
+    },
+    {
+      "ghsa": "GHSA-6jpm-p5cq-9q44",
+      "cve": "CVE-2026-140012",
+      "package": "terser",
+      "severity": "medium",
+      "vulnerableRanges": [">= 5.0.0, < 5.51.3"],
+      "patchedVersions": ["5.51.3"],
+      "summary": "Terser: Input sourcemap sourcesContent leaks, revealing input source code"
+    },
+    {
+      "ghsa": "GHSA-c4gv-fww2-jp3r",
+      "cve": "CVE-2026-140003",
+      "package": "websocket-driver",
+      "severity": "high",
+      "vulnerableRanges": ["< 0.8.0"],
+      "patchedVersions": ["0.8.0"],
+      "summary": "websocket-driver: Denial of service triggered by malformed Sec-WebSocket-Key1 header"
+    },
+    {
+      "ghsa": "GHSA-v36f-rjg3-3v46",
+      "cve": "CVE-2026-140004",
+      "package": "websocket-driver",
+      "severity": "critical",
+      "vulnerableRanges": ["< 0.8.0"],
+      "patchedVersions": ["0.8.0"],
+      "summary": "websocket-driver: Message corruption and denial of service triggered by crafted client message"
+    },
+    {
+      "ghsa": "GHSA-9g4r-f5gq-qjrr",
+      "cve": "CVE-2026-140005",
+      "package": "websocket-driver",
+      "severity": "high",
+      "vulnerableRanges": ["< 0.8.0"],
+      "patchedVersions": ["0.8.0"],
+      "summary": "websocket-driver: Denial of service triggered by client sending a single pong frame"
+    },
+    {
+      "ghsa": "GHSA-37g9-w4hg-h9qr",
+      "cve": "CVE-2026-140009",
+      "package": "ws",
+      "severity": "high",
+      "vulnerableRanges": [">= 8.0.0, < 8.23.0", ">= 7.0.0, < 7.5.14"],
+      "patchedVersions": ["8.23.0", "7.5.14"],
+      "summary": "ws: Memory exhaustion DoS via unbounded automatic pong responses"
+    },
+    {
+      "ghsa": "GHSA-m5mm-p8h7-m29v",
+      "cve": "CVE-2026-115897",
+      "package": "serialize-javascript",
+      "severity": "low",
+      "vulnerableRanges": ["< 7.1.3"],
+      "patchedVersions": ["7.1.3"],
+      "summary": "Serialize JavaScript: Cross-site scripting (XSS) via unescaped </script at the end of a serialized function body"
+    },
+    {
+      "ghsa": "GHSA-5gmw-xhrv-c9v3",
+      "cve": "CVE-2026-104848",
+      "package": "tinypool",
+      "severity": "critical",
+      "vulnerableRanges": ["<= 2.1.0"],
+      "patchedVersions": ["2.1.1"],
+      "summary": "Tinypool: Prototype Pollution gadget in worker options leads to Remote Code Execution"
+    },
+    {
+      "ghsa": "GHSA-85c8-ppgw-ccpr",
+      "cve": "CVE-2026-104849",
+      "package": "tinypool",
+      "severity": "critical",
+      "vulnerableRanges": ["< 2.1.2"],
+      "patchedVersions": ["2.1.2"],
+      "summary": "Tinypool: Prototype Pollution Gadget to RCE in run() options"
+    },
+    {
+      "ghsa": "GHSA-qj8w-gfj5-8c6v",
+      "cve": "CVE-2026-34043",
+      "package": "serialize-javascript",
+      "severity": "medium",
+      "vulnerableRanges": [">= 5.0.0, < 7.0.5"],
+      "patchedVersions": ["7.0.5"],
+      "summary": "Serialize JavaScript has CPU Exhaustion Denial of Service via crafted array-like objects"
+    },
+    {
+      "ghsa": "GHSA-w5hq-g745-h8pq",
+      "cve": "CVE-2026-41907",
+      "package": "uuid",
+      "severity": "medium",
+      "vulnerableRanges": ["< 11.1.1"],
+      "patchedVersions": ["11.1.1"],
+      "summary": "uuid: Missing buffer bounds check in v3/v5/v6 when buf is provided"
+    },
+    {
+      "ghsa": "GHSA-5c6j-r48x-rmvq",
+      "cve": null,
+      "package": "serialize-javascript",
+      "severity": "high",
+      "vulnerableRanges": ["<= 7.0.2"],
+      "patchedVersions": ["7.0.3"],
+      "summary": "Serialize JavaScript is Vulnerable to RCE via RegExp.flags and Date.prototype.toISOString()"
+    },
+    {
+      "ghsa": "GHSA-69rp-mmxg-f33g",
+      "cve": "CVE-2026-162208",
+      "package": "@isaacs/nonrecursive-glob-match",
+      "severity": "medium",
+      "vulnerableRanges": [">= 1.0.1, <= 1.1.10"],
+      "patchedVersions": ["1.1.11"],
+      "summary": "minimatch: DFA cache eviction bypass causes excessive memory retention in minimatch with fixed patterns"
+    },
+    {
+      "ghsa": "GHSA-69rp-mmxg-f33g",
+      "cve": "CVE-2026-162208",
+      "package": "minimatch",
+      "severity": "medium",
+      "vulnerableRanges": [">= 11.0.0, <= 11.0.22"],
+      "patchedVersions": ["11.0.23"],
+      "summary": "minimatch: DFA cache eviction bypass causes excessive memory retention in minimatch with fixed patterns"
+    },
+    {
+      "ghsa": "GHSA-x3pc-7mcg-p4r2",
+      "cve": "CVE-2026-162209",
+      "package": "minimatch",
+      "severity": "medium",
+      "vulnerableRanges": [">= 11.0.8, < 11.0.14"],
+      "patchedVersions": ["11.0.14"],
+      "summary": "minimatch cache weight ignores optimizationLevel:2 row expansion, retaining about 50 MB per 144-byte pattern and exhausting the Node.js heap"
+    },
+    {
+      "ghsa": "GHSA-49wm-jrhm-7jr8",
+      "cve": "CVE-2026-162211",
+      "package": "minimatch",
+      "severity": "low",
+      "vulnerableRanges": [">= 11.0.3, <= 11.0.11"],
+      "patchedVersions": ["11.0.12"],
+      "summary": "minimatch: Cache poisoning via `optionsKey()`: `JSON.stringify` maps `null`, `NaN`, and `\u00b1Infinity` to the same key for `maxGlobstarRecursion` and `braceExpandMax`"
+    },
+    {
+      "ghsa": "GHSA-2mvf-44v5-7m6v",
+      "cve": "CVE-2026-162249",
+      "package": "minimatch",
+      "severity": "low",
+      "vulnerableRanges": [">= 11.0.6, <= 11.0.10"],
+      "patchedVersions": ["11.0.11"],
+      "summary": "minimatch: Cache poisoning through `defaults()`: `optionsKey()`'s JSON key omits inherited options that `copyOptions()` passes to the matcher"
+    },
+    {
+      "ghsa": "GHSA-p9q2-3w37-w9wr",
+      "cve": "CVE-2026-162207",
+      "package": "minimatch",
+      "severity": "medium",
+      "vulnerableRanges": [">= 11.0.0, < 11.0.25"],
+      "patchedVersions": ["11.0.25"],
+      "summary": "minimatch: Superlinear Compile-Time CPU DoS in mergeRows via Repeated #mergeKeys Recomputation"
+    },
+    {
+      "ghsa": "GHSA-mc5p-3gj7-h877",
+      "cve": "CVE-2026-144776",
+      "package": "es-toolkit",
+      "severity": "high",
+      "vulnerableRanges": [">= 1.26.0, < 1.53.1"],
+      "patchedVersions": ["1.53.1"],
+      "summary": "es-toolkit `compat` `template` compiles attacker-controlled options into executable source (three injection sites)"
+    },
+    {
+      "ghsa": "GHSA-p4f5-76q4-ffq7",
+      "cve": "CVE-2026-140097",
+      "package": "vite",
+      "severity": "critical",
+      "vulnerableRanges": [">= 8.3.0, < 8.3.7"],
+      "patchedVersions": ["8.3.7"],
+      "summary": "Vite: Network-exposed development server permits remote code execution"
+    },
+    {
+      "ghsa": "GHSA-c859-jr93-m5j4",
+      "cve": "CVE-2026-140006",
+      "package": "minimatch",
+      "severity": "medium",
+      "vulnerableRanges": [">= 7.4.0, <= 11.0.7"],
+      "patchedVersions": ["11.0.8"],
+      "summary": "minimatch: minimatch.escape() output matches more or less than the literal input"
+    },
+    {
+      "ghsa": "GHSA-3924-r96c-gp9w",
+      "cve": "CVE-2026-141514",
+      "package": "minimatch",
+      "severity": "low",
+      "vulnerableRanges": [">= 11.0.6, <= 11.0.9"],
+      "patchedVersions": ["11.0.10"],
+      "summary": "minimatch: Proto Key Bypasses Cache-Key Weighting in minimatch's Shared Matcher Cache"
+    },
+    {
+      "ghsa": "GHSA-hrxw-jjj6-2g2j",
+      "cve": "CVE-2026-144292",
+      "package": "dompurify",
+      "severity": "high",
+      "vulnerableRanges": ["< 3.5.0"],
+      "patchedVersions": ["3.5.0"],
+      "summary": "DOMPurify SAFE_FOR_TEMPLATES bypass: nested <form> makes a template expression reassemble when sanitized output is reparsed"
+    },
+    {
+      "ghsa": "GHSA-qm7q-q8h9-jg8q",
+      "cve": "CVE-2026-140391",
+      "package": "dompurify",
+      "severity": "medium",
+      "vulnerableRanges": ["< 3.4.18"],
+      "patchedVersions": ["3.4.18"],
+      "summary": "DOMPurify: SAFE_FOR_TEMPLATES bypass: template expressions reassemble when sanitized output is reparsed (nested <form> and orphaned end tags)"
+    },
+    {
+      "ghsa": "GHSA-qxr8-q827-836c",
+      "cve": "CVE-2026-137196",
+      "package": "glob",
+      "severity": "medium",
+      "vulnerableRanges": [">= 13.0.5, <= 14.0.5"],
+      "patchedVersions": ["14.0.6"],
+      "summary": "Glob : `ignore` patterns lack the braceExpandMax limit applied to `pattern`"
+    },
+    {
+      "ghsa": "GHSA-g3hv-75wg-m249",
+      "cve": "CVE-2026-118764",
+      "package": "minimatch",
+      "severity": "medium",
+      "vulnerableRanges": [">= 7.0.0, < 11.0.1"],
+      "patchedVersions": ["11.0.1"],
+      "summary": "minimatch has potential denial of service via globparts amplification"
+    },
+    {
+      "ghsa": "GHSA-mrhx-c7xc-m3w5",
+      "cve": "CVE-2023-54404",
+      "package": "zod",
+      "severity": "high",
+      "vulnerableRanges": ["< 4.6.6"],
+      "patchedVersions": ["4.6.6"],
+      "summary": "Zod can exhaust memory while validating oversized constrained collections"
+    }
+  ]
+}

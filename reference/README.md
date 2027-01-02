@@ -41,6 +41,7 @@ Source of truth for LiveMaid architecture, design, and features. **Read only wha
 | [`storage.md`](./architecture/storage.md)                                         | Local-first storage, adapter seam                       |
 | [`preferences.md`](./architecture/preferences.md)                                 | Per-user preferences (MongoDB), client sync, consent    |
 | [`auth.md`](./architecture/auth.md)                                               | Authentication, workspaces, and legacy transition       |
+| [`dependency-security.md`](./architecture/dependency-security.md)                 | Dependency advisories, SBOM checker, runtime floor      |
 | [`editor-split.md`](./architecture/editor-split.md)                               | Split-screen WYSIWYG model                              |
 | [`plugins.md`](./architecture/plugins.md)                                         | Diagram plugin architecture                             |
 | [`canvas-interaction-boundary.md`](./architecture/canvas-interaction-boundary.md) | Where interaction logic lives (hooks vs canvas modules) |
