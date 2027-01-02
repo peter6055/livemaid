@@ -4,7 +4,7 @@ const { ensureIndexesMock } = vi.hoisted(() => ({ ensureIndexesMock: vi.fn() }))
 
 vi.mock("@/lib/db/indexes", () => ({ ensureIndexes: ensureIndexesMock }));
 
-import { getMongoClient } from "@/lib/db/client";
+import { getMongoClient, getMongoReadinessClient } from "@/lib/db/client";
 
 const MONGO_URI = "mongodb://localhost:27017/livemaid";
 
@@ -14,6 +14,7 @@ describe("db client", () => {
     delete process.env.MONGODB_URI;
     delete globalThis.__livemaidMongoClient;
     delete globalThis.__livemaidMongoIndexes;
+    delete globalThis.__livemaidReadinessMongoClient;
   });
 
   it("does not throw at import time", () => {
@@ -60,5 +61,27 @@ describe("db client", () => {
     await expect(getMongoClient()).resolves.toBeDefined();
 
     expect(ensureIndexesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("recreates the app client when its topology closes", async () => {
+    process.env.MONGODB_URI = MONGO_URI;
+    ensureIndexesMock.mockResolvedValue(true);
+
+    const first = await getMongoClient();
+    first.emit("topologyClosed", { topologyId: 1 });
+    const second = await getMongoClient();
+
+    expect(second).not.toBe(first);
+    expect(ensureIndexesMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("recreates the readiness client when its topology closes", () => {
+    process.env.MONGODB_URI = MONGO_URI;
+
+    const first = getMongoReadinessClient();
+    first.emit("topologyClosed", { topologyId: 1 });
+    const second = getMongoReadinessClient();
+
+    expect(second).not.toBe(first);
   });
 });
