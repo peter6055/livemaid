@@ -9,6 +9,7 @@ const {
   prEnvironmentCandidates,
   pickEnvironment,
   ensurePrEnvironment,
+  gql,
 } = (await import("../../../scripts/railway-deploy-pr.mjs")) as {
   resolvePrBaseUrl: (input: {
     serviceName: string;
@@ -30,6 +31,15 @@ const {
     ) => Promise<EnvNode>;
     delayFn?: (ms: number) => Promise<void>;
   }) => Promise<EnvNode>;
+  gql: (
+    tokenInfo: { token: string; isProject: boolean },
+    query: string,
+    variables: Record<string, unknown>,
+    options?: {
+      fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
+      delayFn?: (ms: number) => Promise<void>;
+    },
+  ) => Promise<unknown>;
 };
 
 const { resolveTeardownTarget } = (await import("../../../scripts/railway-teardown-pr.mjs")) as {
@@ -218,5 +228,25 @@ describe("resolveTeardownTarget", () => {
 
   it("returns null when no matching environment exists", () => {
     expect(resolveTeardownTarget([{ id: "3", name: "production" }], "42")).toBeNull();
+  });
+});
+
+describe("gql", () => {
+  const tokenInfo = { token: "fake", isProject: false };
+
+  it("retries a Railway 429 and honors Retry-After", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response("rate limited", { status: 429, headers: { "retry-after": "2" } }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { ok: true } }), { status: 200 }));
+    const delayFn = vi.fn(async () => {});
+
+    await expect(gql(tokenInfo, "{ ok }", {}, { fetchImpl, delayFn })).resolves.toEqual({
+      ok: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(delayFn).toHaveBeenCalledWith(2000);
   });
 });
