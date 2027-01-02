@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Telemetry durability is exercised by the real security-event suite; proxy suites must
+// not create a live observation store while testing status/authority mapping.
+vi.mock("@/lib/security/securityEvents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/security/securityEvents")>()),
+  recordSecurityEvent: vi.fn(async () => {}),
+}));
 import { NextRequest } from "next/server";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 

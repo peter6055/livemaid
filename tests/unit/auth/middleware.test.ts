@@ -1,4 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+
+// Telemetry durability is exercised by the real security-event suite; proxy suites must
+// not create a live observation store while testing status/authority mapping.
+vi.mock("@/lib/security/securityEvents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/security/securityEvents")>()),
+  recordSecurityEvent: vi.fn(async () => {}),
+}));
 import { NextResponse, NextRequest } from "next/server";
 
 // The proxy now validates the Cookie header through the cookie-only boundary instead of the

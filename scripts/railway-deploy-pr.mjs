@@ -26,7 +26,15 @@ export function pickToken() {
   );
 }
 
-export async function gql(tokenInfo, query, variables) {
+const RATE_LIMIT_MAX_ATTEMPTS = 5;
+const defaultDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function gql(
+  tokenInfo,
+  query,
+  variables,
+  { fetchImpl = fetch, delayFn = defaultDelay } = {},
+) {
   const headers = {
     "Content-Type": "application/json",
   };
@@ -35,11 +43,20 @@ export async function gql(tokenInfo, query, variables) {
   } else {
     headers["Authorization"] = `Bearer ${tokenInfo.token}`;
   }
-  const res = await fetch(API, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ query, variables }),
-  });
+  let res;
+  for (let attempt = 1; ; attempt += 1) {
+    res = await fetchImpl(API, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query, variables }),
+    });
+    // A 429 means Railway rejected the request unapplied, so retrying is safe.
+    if (res.status !== 429 || attempt === RATE_LIMIT_MAX_ATTEMPTS) break;
+    const retryAfter = Number(res.headers?.get?.("retry-after"));
+    const waitMs =
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** (attempt - 1);
+    await delayFn(Math.min(waitMs, 60_000));
+  }
   if (!res.ok) throw new Error(`Railway API returned ${res.status}`);
   const { data, errors } = await res.json();
   if (errors) throw new Error(JSON.stringify(errors));
