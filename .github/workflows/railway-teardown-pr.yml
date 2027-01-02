@@ -1,7 +1,8 @@
 name: cd/railway-pr-teardown
 
 on:
-  pull_request:
+  # pull_request_target runs the default-branch workflow, never PR-controlled YAML.
+  pull_request_target:
     types: [closed]
     branches:
       - main
@@ -14,13 +15,19 @@ jobs:
   teardown:
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-    environment: railway-pr
+    # Auto-runs without reviewer approval. railway-teardown must restrict deployments to the
+    # main branch so only trusted default-branch runs can read its provider secrets.
+    environment: railway-teardown
     permissions:
       contents: read
 
     steps:
-      - name: Checkout repository
+      # Trusted code only: teardown holds repository secrets and must not execute PR code.
+      - name: Checkout default branch
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -32,4 +39,9 @@ jobs:
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME || github.event.repository.name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_OIDC_TEMPLATE_APP_ID: ${{ secrets.CLOUDFLARE_OIDC_TEMPLATE_APP_ID }}
+          CLOUDFLARE_ACCESS_TEAM_DOMAIN: ${{ secrets.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}
