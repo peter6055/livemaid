@@ -56,10 +56,15 @@ describe("Railway PR snapshot workflow contract", () => {
     expect(doc.jobs.deploy.environment).toBe("railway-sandbox");
   });
 
-  it("tears down same-repo PR environments with the railway-pr environment token", () => {
-    const { doc } = loadWorkflow(".github/workflows/railway-teardown-pr.yml");
+  it("tears down same-repo PR environments from trusted code in railway-teardown", () => {
+    const { text, doc } = loadWorkflow(".github/workflows/railway-teardown-pr.yml");
     const job = doc.jobs.teardown;
     expect(job.if).toContain("github.event.pull_request.head.repo.full_name == github.repository");
-    expect(job.environment).toBe("railway-pr");
+    expect(job.environment).toBe("railway-teardown");
+    expect(text).toContain("pull_request_target:");
+    expect(text).not.toMatch(/^\s+pull_request:/m);
+    expect(text).toContain("ref: ${{ github.event.repository.default_branch }}");
+    expect(text).not.toContain("pull_request.head.sha");
+    expect(text).not.toContain("pull_request.merge_commit_sha");
   });
 });

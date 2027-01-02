@@ -1,4 +1,9 @@
 import { spawnSync } from "node:child_process";
+import {
+  cloudflareConfigFromEnv,
+  oidcCallbackUrl,
+  provisionPrOidc,
+} from "./cloudflare-oidc-app.mjs";
 import { pickOffPeakRegion } from "./railway-region.mjs";
 
 const API = "https://backboard.railway.com/graphql/v2";
@@ -252,6 +257,109 @@ export function setBaseUrlVariable({ baseUrl, projectId, environmentName, servic
   }
 }
 
+export function parseServiceVariables(jsonText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error("railway variable list returned invalid JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("railway variable list returned unexpected JSON");
+  }
+  return parsed;
+}
+
+export function readServiceVariables({
+  projectId,
+  environmentName,
+  serviceName,
+  env,
+  run = spawnSync,
+}) {
+  const result = run(
+    "railway",
+    [
+      "variable",
+      "list",
+      "--project",
+      projectId,
+      "--environment",
+      environmentName,
+      "--service",
+      serviceName,
+      "--json",
+    ],
+    { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `railway variable list failed with exit code ${result.status ?? result.error?.message}`,
+    );
+  }
+  return parseServiceVariables(result.stdout ?? "");
+}
+
+export function setServiceVariables({
+  variables,
+  projectId,
+  environmentName,
+  serviceName,
+  env,
+  run = spawnSync,
+}) {
+  const plain = variables.filter((variable) => !variable.secret);
+  if (plain.length > 0) {
+    const result = run(
+      "railway",
+      [
+        "variable",
+        "set",
+        ...plain.map((variable) => `${variable.key}=${variable.value}`),
+        "--skip-deploys",
+        "--project",
+        projectId,
+        "--environment",
+        environmentName,
+        "--service",
+        serviceName,
+      ],
+      { stdio: "inherit", env },
+    );
+    if (result.status !== 0) {
+      throw new Error(
+        `railway variable set failed for ${plain
+          .map((variable) => variable.key)
+          .join(", ")} (exit code ${result.status ?? result.error?.message})`,
+      );
+    }
+  }
+  for (const variable of variables.filter((entry) => entry.secret)) {
+    const result = run(
+      "railway",
+      [
+        "variable",
+        "set",
+        variable.key,
+        "--stdin",
+        "--skip-deploys",
+        "--project",
+        projectId,
+        "--environment",
+        environmentName,
+        "--service",
+        serviceName,
+      ],
+      { env, input: variable.value, stdio: ["pipe", "inherit", "inherit"] },
+    );
+    if (result.status !== 0) {
+      throw new Error(
+        `railway variable set failed for ${variable.key} (exit code ${result.status ?? result.error?.message})`,
+      );
+    }
+  }
+}
+
 export async function updateRegion(tokenInfo, serviceId, environmentId, regionId) {
   const input = {
     multiRegionConfig: { [regionId]: { numReplicas: 1 } },
@@ -272,6 +380,51 @@ export async function updateRegion(tokenInfo, serviceId, environmentId, regionId
     }`,
     { serviceId, environmentId, input },
   );
+}
+
+async function configurePrOidc({
+  baseUrl,
+  projectId,
+  environmentName,
+  serviceName,
+  prNumber,
+  env,
+}) {
+  const cloudflare = cloudflareConfigFromEnv();
+  if (!cloudflare) {
+    console.log("Cloudflare OIDC app sync skipped: CLOUDFLARE_API_TOKEN is not set");
+    return;
+  }
+  const result = await provisionPrOidc({
+    config: cloudflare,
+    serviceName,
+    prNumber,
+    redirectUri: oidcCallbackUrl(baseUrl),
+    readVariables: () =>
+      readServiceVariables({
+        projectId,
+        environmentName,
+        serviceName,
+        env,
+      }),
+    setVariables: (variables) =>
+      setServiceVariables({
+        variables,
+        projectId,
+        environmentName,
+        serviceName,
+        env,
+      }),
+  });
+  if (result.action === "created") {
+    console.log(`Created Cloudflare OIDC app ${result.appName} for PR ${prNumber}`);
+  } else if (result.action === "recreated") {
+    console.log(
+      `Replaced Cloudflare OIDC app ${result.appName} after its Railway credentials were missing`,
+    );
+  } else {
+    console.log(`Reusing Cloudflare OIDC app ${result.appName} for PR ${prNumber}`);
+  }
 }
 
 async function main() {
@@ -321,6 +474,15 @@ async function main() {
     projectId,
     environmentName: env.name,
     serviceName,
+    env: childEnv,
+  });
+
+  await configurePrOidc({
+    baseUrl,
+    projectId,
+    environmentName: env.name,
+    serviceName,
+    prNumber,
     env: childEnv,
   });
 
