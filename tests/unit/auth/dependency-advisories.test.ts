@@ -76,8 +76,14 @@ interface SecurityModule {
   runSecurityCheck: (options: Record<string, unknown>) => Promise<CheckResult>;
 }
 
+interface RendererBuildModule {
+  computeFingerprint: (root?: string) => string;
+}
+
 const security = (await import("../../setup/dependency-security.mjs")) as SecurityModule;
 const { compareVersions, satisfiesRange, runSecurityCheck } = security;
+const rendererBuild =
+  (await import("../../../scripts/build-mermaid-renderer.mjs")) as RendererBuildModule;
 
 const ROOT = path.resolve(__dirname, "../../..");
 const SCRIPT = path.join(ROOT, "tests/setup/dependency-security.mjs");
@@ -525,6 +531,79 @@ describe("installed dependency check", () => {
       ]),
     );
   });
+
+  it("encodes scoped package PURLs by path segment", async () => {
+    const { root, lock } = baseFixture();
+    addInstalled(root, lock, "@isaacs/nonrecursive-glob-match", "1.1.16");
+    const vendored = writeVendored(root, []);
+    finalizeFixture(root, lock);
+
+    const result = await runSecurityCheck({ mode: "installed", root, vendored });
+
+    expect(result.exitCode).toBe(0);
+    expect(
+      result.report.components.find((entry) => entry.name === "@isaacs/nonrecursive-glob-match")
+        ?.purl,
+    ).toBe("pkg:npm/%40isaacs/nonrecursive-glob-match@1.1.16");
+  });
+
+  it("blocks installed packages missing from the lockfile", async () => {
+    const { root, lock } = baseFixture();
+    addInstalled(root, lock, "ws", "8.23.4");
+    writeJson(path.join(root, "node_modules/extra/node_modules/ws/package.json"), {
+      name: "ws",
+      version: "8.21.0",
+      license: "MIT",
+    });
+    const vendored = writeVendored(root, []);
+    finalizeFixture(root, lock);
+
+    const result = await runSecurityCheck({ mode: "installed", root, vendored });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.incomplete).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "node_modules/extra/node_modules/ws/package.json",
+          package: "ws",
+          reason: expect.stringContaining("not in the lockfile"),
+        }),
+      ]),
+    );
+  });
+
+  it("omits skipped optional packages from dependency edges", async () => {
+    const { root, lock } = baseFixture();
+    lock.packages[""] = {
+      name: "fixture-app",
+      version: "1.2.3",
+      dependencies: { next: "16.5.3" },
+    };
+    addInstalled(root, lock, "next", "16.5.3");
+    lock.packages["node_modules/next"] = {
+      version: "16.5.3",
+      license: "MIT",
+      optionalDependencies: { "@next/swc-darwin-arm64": "16.5.3" },
+    };
+    lock.packages["node_modules/@next/swc-darwin-arm64"] = {
+      version: "16.5.3",
+      license: "MIT",
+      optional: true,
+    };
+    const vendored = writeVendored(root, []);
+    finalizeFixture(root, lock);
+
+    const result = await runSecurityCheck({ mode: "installed", root, vendored });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.report.components.map((entry) => entry["bom-ref"])).toEqual([
+      "node_modules/next",
+    ]);
+    expect(result.report.dependencies).toEqual([
+      { ref: "root-application", dependsOn: ["node_modules/next"] },
+      { ref: "node_modules/next", dependsOn: [] },
+    ]);
+  });
 });
 
 describe("npm audit report validation", () => {
@@ -631,6 +710,14 @@ describe("npm audit report validation", () => {
         metadata: { vulnerabilities: zeros },
       }),
     ],
+    [
+      "metadata severity counts inconsistent with total",
+      JSON.stringify({
+        auditReportVersion: 2,
+        vulnerabilities: {},
+        metadata: { vulnerabilities: { ...zeros, high: 1, total: 0 } },
+      }),
+    ],
   ])("blocks incomplete audit evidence: %s", async (_label, content) => {
     const root = tempDir();
     const audit = writeAudit(root, content);
@@ -653,10 +740,60 @@ describe("npm audit report validation", () => {
   });
 });
 
-function rendererHtml(meta: boolean): string {
-  return `<!doctype html><html><head>${
-    meta ? '<meta name="livemaid-mermaid-renderer" content="fixture" />' : ""
-  }</head><body><script>1</script></body></html>`;
+const RENDERER_EVIDENCE_SOURCES = [
+  "src/lib/mermaid/renderer.ts",
+  "src/lib/mermaid/source-policy.ts",
+  "src/lib/mermaid/svg-policy.ts",
+  "src/lib/diagrams/constants.ts",
+  "scripts/mermaid-typescript-loader.cjs",
+  "scripts/build-mermaid-renderer.mjs",
+];
+
+const RENDERER_EVIDENCE_DEPENDENCIES = [
+  "webpack",
+  "typescript",
+  "mermaid",
+  "dompurify",
+  "css-tree",
+  "js-yaml",
+  "@fontsource-variable/recursive",
+  "@fontsource-variable/open-sans",
+  "@fontsource-variable/inter",
+  "@fontsource-variable/merriweather",
+  "@fontsource-variable/source-code-pro",
+];
+
+function writeRendererEvidence(root: string): string {
+  for (const relativePath of RENDERER_EVIDENCE_SOURCES) {
+    writeFile(path.join(root, relativePath), `fixture ${relativePath}`);
+  }
+  writeFile(
+    path.join(root, "src/lib/mermaid/font-manifest.ts"),
+    'export const MERMAID_FONT_FACES_JSON = `[{"family":"Inter","package":"@fontsource-variable/inter","css":["index.css"]}]`;',
+  );
+  writeJson(path.join(root, "package.json"), { name: "fixture-app", version: "1.2.3" });
+  writeJson(path.join(root, "package-lock.json"), {
+    name: "fixture-app",
+    version: "1.2.3",
+    lockfileVersion: 3,
+    packages: {},
+  });
+  for (const dependency of RENDERER_EVIDENCE_DEPENDENCIES) {
+    writeJson(path.join(root, "node_modules", dependency, "package.json"), {
+      name: dependency,
+      version: "1.0.0",
+    });
+  }
+  writeFile(path.join(root, "node_modules/@fontsource-variable/inter/index.css"), "/* fixture */");
+  return rendererBuild.computeFingerprint(root);
+}
+
+function rendererHtml(fingerprint: string | null): string {
+  const meta =
+    fingerprint === null
+      ? ""
+      : `<meta name="livemaid-mermaid-renderer" content="${fingerprint}" />`;
+  return `<!doctype html><html><head>${meta}</head><body><script>1</script></body></html>`;
 }
 
 describe("artifact dependency check", () => {
@@ -665,8 +802,9 @@ describe("artifact dependency check", () => {
     const dist = path.join(root, "standalone");
     const renderer = path.join(root, "public", "mermaid.html");
     const bytes = "artifact-vulnerable-vendored-bytes";
+    const fingerprint = writeRendererEvidence(root);
     writeFile(path.join(dist, VENDORED_NEXT_PATH), bytes);
-    writeFile(renderer, rendererHtml(true));
+    writeFile(renderer, rendererHtml(fingerprint));
     writeJson(path.join(dist, "server", "app", "page.js.nft.json"), {
       version: 1,
       files: [`../../${VENDORED_NEXT_PATH}`],
@@ -727,7 +865,7 @@ describe("artifact dependency check", () => {
     const missingMetaDist = path.join(missingMeta, "standalone");
     const missingMetaRenderer = path.join(missingMeta, "mermaid.html");
     writeFile(path.join(missingMetaDist, VENDORED_NEXT_PATH), bytes);
-    writeFile(missingMetaRenderer, rendererHtml(false));
+    writeFile(missingMetaRenderer, rendererHtml(null));
     const missingMetaResult = await runSecurityCheck({
       mode: "artifact",
       root: missingMeta,
@@ -770,8 +908,9 @@ describe("artifact dependency check", () => {
     const empty = tempDir();
     const emptyDist = path.join(empty, "standalone");
     const emptyRenderer = path.join(empty, "mermaid.html");
+    const emptyFingerprint = writeRendererEvidence(empty);
     writeFile(path.join(emptyDist, "package.json"), "{}");
-    writeFile(emptyRenderer, rendererHtml(true));
+    writeFile(emptyRenderer, rendererHtml(emptyFingerprint));
     const emptyResult = await runSecurityCheck({
       mode: "artifact",
       root: empty,
@@ -789,8 +928,9 @@ describe("artifact dependency check", () => {
     const unknown = tempDir();
     const unknownDist = path.join(unknown, "standalone");
     const unknownRenderer = path.join(unknown, "mermaid.html");
+    const unknownFingerprint = writeRendererEvidence(unknown);
     writeFile(path.join(unknownDist, VENDORED_NEXT_PATH), "tampered bytes");
-    writeFile(unknownRenderer, rendererHtml(true));
+    writeFile(unknownRenderer, rendererHtml(unknownFingerprint));
     const unknownResult = await runSecurityCheck({
       mode: "artifact",
       root: unknown,
@@ -815,8 +955,9 @@ describe("artifact dependency check", () => {
     const dist = path.join(root, "standalone");
     const renderer = path.join(root, "mermaid.html");
     const bytes = "artifact-vendored-vulnerable";
+    const fingerprint = writeRendererEvidence(root);
     writeFile(path.join(dist, VENDORED_NEXT_PATH), bytes);
-    writeFile(renderer, rendererHtml(true));
+    writeFile(renderer, rendererHtml(fingerprint));
     writeJson(path.join(dist, "server", "app", "page.js.nft.json"), {
       version: 1,
       files: ["../../node_modules/next/dist/compiled/ws/index.js"],
@@ -847,9 +988,10 @@ describe("artifact dependency check", () => {
     const dist = path.join(root, "standalone");
     const renderer = path.join(root, "mermaid.html");
     const bytes = "artifact-vendored-vulnerable";
+    const fingerprint = writeRendererEvidence(root);
     writeFile(path.join(dist, VENDORED_NEXT_PATH), bytes);
-    writeFile(path.join(root, "node_modules", "next", "dist", "compiled", "ws", "index.js"), "ws");
-    writeFile(renderer, rendererHtml(true));
+    writeFile(path.join(root, "node_modules", "next", "dist", "compiled", "ws", "index.js"), bytes);
+    writeFile(renderer, rendererHtml(fingerprint));
     writeJson(path.join(dist, "server", "app", "page.js.nft.json"), {
       version: 1,
       files: ["../../../node_modules/next/dist/compiled/ws/index.js"],
@@ -860,11 +1002,124 @@ describe("artifact dependency check", () => {
       root,
       dist,
       renderer,
-      vendored: writeVendored(root, [vendoredEntry(bytes)]),
+      vendored: writeVendored(root, [
+        vendoredEntry(bytes),
+        vendoredEntry(bytes, {
+          id: "next-compiled-ws",
+          path: "node_modules/next/dist/compiled/ws/index.js",
+          package: "ws",
+          observedVersion: "8.21.0",
+          advisories: ["GHSA-8862-65x6-997w"],
+        }),
+      ]),
     });
 
     expect(result.exitCode).toBe(1);
     expect(result.incomplete).toEqual([]);
+    expect(
+      result.report.components.find(
+        (entry) =>
+          entry["bom-ref"] === "artifact:trace:node_modules/next/dist/compiled/ws/index.js",
+      ),
+    ).toBeDefined();
+  });
+
+  it("blocks renderer artifacts with stale fingerprints or missing evidence", async () => {
+    const stale = tempDir();
+    const staleDist = path.join(stale, "standalone");
+    const staleRenderer = path.join(stale, "mermaid.html");
+    const bytes = "artifact-vulnerable-vendored-bytes";
+    writeRendererEvidence(stale);
+    writeFile(path.join(staleDist, VENDORED_NEXT_PATH), bytes);
+    writeFile(staleRenderer, rendererHtml("0".repeat(64)));
+    const staleResult = await runSecurityCheck({
+      mode: "artifact",
+      root: stale,
+      dist: staleDist,
+      renderer: staleRenderer,
+      vendored: writeVendored(stale, [vendoredEntry(bytes)]),
+    });
+    expect(staleResult.exitCode).toBe(2);
+    expect(staleResult.incomplete).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: expect.stringContaining("does not match") }),
+      ]),
+    );
+    expect(
+      staleResult.report.components.find((entry) => entry.name === "livemaid-mermaid-renderer")
+        ?.properties,
+    ).toEqual(
+      expect.arrayContaining([
+        { name: "evidence", value: "unknown" },
+        { name: "advisory-coverage", value: "unverified" },
+      ]),
+    );
+
+    const missingEvidence = tempDir();
+    const missingEvidenceDist = path.join(missingEvidence, "standalone");
+    const missingEvidenceRenderer = path.join(missingEvidence, "mermaid.html");
+    const fingerprint = writeRendererEvidence(missingEvidence);
+    writeFile(path.join(missingEvidenceDist, VENDORED_NEXT_PATH), bytes);
+    writeFile(missingEvidenceRenderer, rendererHtml(fingerprint));
+    fs.rmSync(path.join(missingEvidence, "src/lib/mermaid/renderer.ts"));
+    const missingEvidenceResult = await runSecurityCheck({
+      mode: "artifact",
+      root: missingEvidence,
+      dist: missingEvidenceDist,
+      renderer: missingEvidenceRenderer,
+      vendored: writeVendored(missingEvidence, [vendoredEntry(bytes)]),
+    });
+    expect(missingEvidenceResult.exitCode).toBe(2);
+    expect(missingEvidenceResult.incomplete).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: expect.stringContaining("cannot be verified") }),
+      ]),
+    );
+  });
+
+  it("blocks stale compiled dependencies resolved outside the dist tree", async () => {
+    const root = tempDir();
+    const dist = path.join(root, "standalone");
+    const renderer = path.join(root, "mermaid.html");
+    const bytes = "artifact-vendored-vulnerable";
+    const fingerprint = writeRendererEvidence(root);
+    writeFile(path.join(dist, VENDORED_NEXT_PATH), bytes);
+    writeFile(
+      path.join(root, "node_modules", "next", "dist", "compiled", "ws", "index.js"),
+      "stale bytes",
+    );
+    writeFile(renderer, rendererHtml(fingerprint));
+    writeJson(path.join(dist, "server", "app", "page.js.nft.json"), {
+      version: 1,
+      files: ["../../../node_modules/next/dist/compiled/ws/index.js"],
+    });
+
+    const result = await runSecurityCheck({
+      mode: "artifact",
+      root,
+      dist,
+      renderer,
+      vendored: writeVendored(root, [
+        vendoredEntry(bytes),
+        vendoredEntry(bytes, {
+          id: "next-compiled-ws",
+          path: "node_modules/next/dist/compiled/ws/index.js",
+          package: "ws",
+          observedVersion: "8.21.0",
+          advisories: ["GHSA-8862-65x6-997w"],
+        }),
+      ]),
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(result.incomplete).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "node_modules/next/dist/compiled/ws/index.js",
+          reason: expect.stringContaining("unknown component"),
+        }),
+      ]),
+    );
   });
 
   it("writes CycloneDX output from the command line and keeps paths relative", async () => {

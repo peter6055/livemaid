@@ -92,22 +92,22 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-export function readFontManifest() {
-  const text = fs.readFileSync(path.join(ROOT, FONT_MANIFEST), "utf8");
+export function readFontManifest(root = ROOT) {
+  const text = fs.readFileSync(path.join(root, FONT_MANIFEST), "utf8");
   const match = /MERMAID_FONT_FACES_JSON\s*=\s*`([\s\S]*?)`/.exec(text);
   if (!match) throw new Error("Font manifest JSON string is missing");
   return JSON.parse(match[1]);
 }
 
-function dependencyVersion(name) {
-  const pkg = readJson(path.join(ROOT, "node_modules", name, "package.json"));
+function dependencyVersion(name, root = ROOT) {
+  const pkg = readJson(path.join(root, "node_modules", name, "package.json"));
   return `${name}@${pkg.version}`;
 }
 
-function fontAssetFingerprint(manifest) {
+function fontAssetFingerprint(manifest, root = ROOT) {
   const hash = crypto.createHash("sha256");
   for (const face of manifest) {
-    const dir = path.join(ROOT, "node_modules", face.package);
+    const dir = path.join(root, "node_modules", face.package);
     for (const css of face.css) {
       const cssPath = path.join(dir, css);
       hash.update(cssPath);
@@ -122,14 +122,14 @@ function fontAssetFingerprint(manifest) {
   return hash.digest("hex");
 }
 
-export function computeFingerprint() {
+export function computeFingerprint(root = ROOT) {
   const hash = crypto.createHash("sha256");
   for (const relative of FP_SOURCES) {
     hash.update(relative);
-    hash.update(fs.readFileSync(path.join(ROOT, relative)));
+    hash.update(fs.readFileSync(path.join(root, relative)));
   }
-  for (const dependency of FP_DEPENDENCIES) hash.update(dependencyVersion(dependency));
-  hash.update(fontAssetFingerprint(readFontManifest()));
+  for (const dependency of FP_DEPENDENCIES) hash.update(dependencyVersion(dependency, root));
+  hash.update(fontAssetFingerprint(readFontManifest(root), root));
   return hash.digest("hex");
 }
 

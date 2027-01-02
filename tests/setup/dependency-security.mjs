@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { computeFingerprint as computeRendererFingerprint } from "../../scripts/build-mermaid-renderer.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_NAME = "livemaid-dependency-security";
@@ -18,7 +19,7 @@ const TOOL_VERSION = "1.0.0";
 const WALK_LIMIT = 50_000;
 const GHSA_PATTERN = /GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}/gi;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/i;
-const RENDERER_META = /<meta\b[^>]*\bname\s*=\s*["']livemaid-mermaid-renderer["']/i;
+const RENDERER_FINGERPRINT_META = "livemaid-mermaid-renderer";
 const TRACE_COMPILED = /(?:^|\/)node_modules\/next\/dist\/compiled\/(?:cross-spawn|ws|zod)\//;
 const NEXT_VENDORED_NAMES =
   /(?:^|\/)node_modules\/next\/dist\/compiled\/(?:cross-spawn\/index\.js|ws\/index\.js|zod\/index\.cjs|next-devtools\/index\.js)$/;
@@ -234,7 +235,7 @@ function extractLicense(packageJson) {
 }
 
 const npmPurl = (name, version) =>
-  `pkg:npm/${encodeURIComponent(name)}@${encodeURIComponent(version)}`;
+  `pkg:npm/${name.split("/").map(encodeURIComponent).join("/")}@${encodeURIComponent(version)}`;
 
 function makeComponent(
   ref,
@@ -430,6 +431,47 @@ function recordVendored(entry, hash, relativePath, ref, components, findings, in
   }
 }
 
+function walkInstalledPackages(manifestDir) {
+  const packages = [];
+  const visitNodeModules = (nodeModulesDir, parentKey) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(nodeModulesDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (entry.name.startsWith("@")) {
+        const scopeDir = path.join(nodeModulesDir, entry.name);
+        let scoped;
+        try {
+          scoped = fs.readdirSync(scopeDir, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        scoped.sort((left, right) => left.name.localeCompare(right.name));
+        for (const child of scoped) {
+          if (child.isSymbolicLink() || !child.isDirectory()) continue;
+          visitPackage(path.join(scopeDir, child.name), `${entry.name}/${child.name}`, parentKey);
+        }
+      } else {
+        visitPackage(path.join(nodeModulesDir, entry.name), entry.name, parentKey);
+      }
+    }
+  };
+  const visitPackage = (packageDir, name, parentKey) => {
+    const key = `${parentKey ? `${parentKey}/` : ""}node_modules/${name}`;
+    const manifestPath = path.join(packageDir, "package.json");
+    if (fs.existsSync(manifestPath)) packages.push({ key, name, manifestPath });
+    visitNodeModules(path.join(packageDir, "node_modules"), key);
+  };
+  visitNodeModules(path.join(manifestDir, "node_modules"), "");
+  return packages;
+}
+
 function runInstalled({ root, rootPackage, inventories }) {
   const components = [];
   const dependencies = [];
@@ -466,6 +508,28 @@ function runInstalled({ root, rootPackage, inventories }) {
     const refs = new Map(
       entries.map(([key]) => [key, manifest.prefix ? `${manifest.prefix}/${key}` : key]),
     );
+    const lockKeys = new Set(Object.keys(lock.packages));
+    for (const installed of walkInstalledPackages(manifest.dir)) {
+      if (lockKeys.has(installed.key)) continue;
+      const relativePackageDir = toPosix(path.join(manifest.prefix, installed.key));
+      const relativePackageJson = `${relativePackageDir}/package.json`;
+      let name = installed.name;
+      let version;
+      try {
+        const manifestData = JSON.parse(fs.readFileSync(installed.manifestPath, "utf8"));
+        if (isPlainObject(manifestData)) {
+          if (typeof manifestData.name === "string" && manifestData.name) name = manifestData.name;
+          if (typeof manifestData.version === "string" && manifestData.version)
+            version = manifestData.version;
+        }
+      } catch {
+        // The unlisted package is drift even if its manifest cannot be parsed.
+      }
+      block(incomplete, "installed package is not in the lockfile", relativePackageJson, {
+        package: name,
+        ...(version ? { version } : {}),
+      });
+    }
     for (const [key, entry] of entries) {
       const name = derivePackageName(key, entry);
       const version = entry.version;
@@ -554,7 +618,14 @@ function runInstalled({ root, rootPackage, inventories }) {
       }
     }
   }
-  dependencies.unshift({ ref: "root-application", dependsOn: rootDependencyRefs });
+  const emittedRefs = new Set(components.map((component) => component["bom-ref"]));
+  for (const edge of dependencies) {
+    edge.dependsOn = edge.dependsOn.filter((ref) => emittedRefs.has(ref));
+  }
+  dependencies.unshift({
+    ref: "root-application",
+    dependsOn: rootDependencyRefs.filter((ref) => emittedRefs.has(ref)),
+  });
   for (const entry of [...inventories.vendored].sort((a, b) => a.path.localeCompare(b.path))) {
     let bytes;
     try {
@@ -647,6 +718,8 @@ function runAudit({ rootPackage, auditPath }) {
       incomplete,
       `audit report metadata total ${meta.total} does not match ${Object.keys(data.vulnerabilities).length} vulnerability entries`,
     );
+  } else if (meta.info + meta.low + meta.moderate + meta.high + meta.critical !== meta.total) {
+    block(incomplete, `audit report metadata severity counts do not sum to total ${meta.total}`);
   }
   if (vulnsValid) {
     for (const [packageName, vulnerability] of Object.entries(data.vulnerabilities).sort(
@@ -739,6 +812,17 @@ function matchArtifactVendored(relativePath, vendored) {
   return NEXT_VENDORED_NAMES.test(relativePath) ? { entry: null } : null;
 }
 
+function readMetaTags(html) {
+  const tags = new Map();
+  for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = match[0];
+    const name = /\bname\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1];
+    const content = /\bcontent\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1];
+    if (name && content !== undefined) tags.set(name.toLowerCase(), content);
+  }
+  return tags;
+}
+
 function runArtifact({ root, rootPackage, inventories, distPath, rendererPath }) {
   const components = [];
   const dependencies = [{ ref: "root-application", dependsOn: [] }];
@@ -777,9 +861,35 @@ function runArtifact({ root, rootPackage, inventories, distPath, rendererPath })
       if (!bytes.length) {
         block(incomplete, "renderer artifact is empty", rendererDisplay);
       } else {
-        const hasMeta = RENDERER_META.test(bytes.toString("utf8"));
-        if (!hasMeta)
+        const fingerprint = readMetaTags(bytes.toString("utf8")).get(RENDERER_FINGERPRINT_META);
+        let rendererVerified = false;
+        if (fingerprint === undefined) {
           block(incomplete, "renderer artifact lacks fingerprint meta tag", rendererDisplay);
+        } else if (!isValidSha256(fingerprint)) {
+          block(incomplete, "renderer fingerprint meta tag is malformed", rendererDisplay);
+        } else {
+          let expectedFingerprint = null;
+          try {
+            expectedFingerprint = computeRendererFingerprint(root);
+          } catch {
+            block(
+              incomplete,
+              "renderer fingerprint cannot be verified: build/dependency evidence is missing",
+              rendererDisplay,
+            );
+          }
+          if (expectedFingerprint !== null) {
+            if (expectedFingerprint.toLowerCase() !== fingerprint.toLowerCase()) {
+              block(
+                incomplete,
+                "renderer fingerprint does not match current build/dependency evidence",
+                rendererDisplay,
+              );
+            } else {
+              rendererVerified = true;
+            }
+          }
+        }
         const version =
           typeof rootPackage.version === "string" && rootPackage.version
             ? rootPackage.version
@@ -794,9 +904,12 @@ function runArtifact({ root, rootPackage, inventories, distPath, rendererPath })
           properties: [
             prop("path", rendererDisplay),
             prop("scope", "runtime"),
-            prop("evidence", hasMeta ? "verified" : "unknown"),
+            prop("evidence", rendererVerified ? "verified" : "unknown"),
             prop("hash-basis", "file"),
-            prop("advisory-coverage", "verified-by-dependency-lock"),
+            prop(
+              "advisory-coverage",
+              rendererVerified ? "verified-by-dependency-lock" : "unverified",
+            ),
           ],
         });
       }
@@ -804,6 +917,7 @@ function runArtifact({ root, rootPackage, inventories, distPath, rendererPath })
   }
   if (distExists) {
     let matchedVendored = 0;
+    const scannedTargets = new Set();
     for (const relativePath of files) {
       const match = matchArtifactVendored(relativePath, inventories.vendored);
       if (!match) continue;
@@ -813,9 +927,11 @@ function runArtifact({ root, rootPackage, inventories, distPath, rendererPath })
       }
       matchedVendored += 1;
       const entry = match.entry;
+      const absolute = path.resolve(distPath, relativePath);
+      scannedTargets.add(absolute);
       let bytes;
       try {
-        bytes = fs.readFileSync(path.join(distPath, relativePath));
+        bytes = fs.readFileSync(absolute);
       } catch {
         block(incomplete, "vendored file unreadable", relativePath, { package: entry.package });
         continue;
@@ -845,13 +961,46 @@ function runArtifact({ root, rootPackage, inventories, distPath, rendererPath })
       for (const item of trace.files) {
         if (typeof item !== "string" || !TRACE_COMPILED.test(item)) continue;
         // Non-standalone traces resolve compiled dependencies from the project node_modules;
-        // standalone traces resolve them inside their own copied tree. Existence is what matters.
+        // standalone traces resolve them inside their own copied tree.
         const resolved = path.resolve(path.dirname(traceAbsolute), item);
         if (!fs.existsSync(resolved)) {
           block(incomplete, "trace references a missing compiled dependency", traceRelative, {
             target: displayPath(root, resolved),
           });
+          continue;
         }
+        if (scannedTargets.has(resolved)) continue;
+        scannedTargets.add(resolved);
+        const match = matchArtifactVendored(toPosix(resolved), inventories.vendored);
+        if (!match) continue;
+        const targetDisplay = displayPath(root, resolved);
+        if (!match.entry) {
+          block(incomplete, "unrecognized compiled dependency referenced by trace", targetDisplay);
+          continue;
+        }
+        let bytes;
+        try {
+          bytes = fs.readFileSync(resolved);
+        } catch {
+          block(
+            incomplete,
+            "compiled dependency referenced by trace is unreadable",
+            targetDisplay,
+            {
+              package: match.entry.package,
+            },
+          );
+          continue;
+        }
+        recordVendored(
+          match.entry,
+          sha256(bytes),
+          targetDisplay,
+          `artifact:trace:${targetDisplay}`,
+          components,
+          findings,
+          incomplete,
+        );
       }
     }
   }

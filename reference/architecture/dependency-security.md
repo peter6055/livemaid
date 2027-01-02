@@ -74,16 +74,19 @@ node tests/setup/dependency-security.mjs --root . --mode audit --audit audit.jso
 Exit codes: `0` clean and complete, `1` vulnerable copy detected, `2` incomplete/blocked evidence
 (missing file, lock/installed drift, unknown vendored hash, malformed/truncated audit JSON).
 
-Output is a sanitized CycloneDX 1.6 BOM with PURL, version, license, path, SHA-256 and evidence
-status per component, dependency edges, and detected vulnerabilities. The checker never reads env
+Output is a sanitized CycloneDX 1.6 BOM with PURL (scoped package names keep their `/` namespace
+separator), version, license, path, SHA-256 and evidence status per component, dependency edges
+(limited to emitted components), and detected vulnerabilities. The checker never reads env
 secrets, installs packages, or runs a server.
 
-Installed mode verifies that every lockfile entry exists on disk at the locked version. Any drift,
-missing package or unknown vendored hash is `BLOCKED` (`2`). Audit mode requires
-`auditReportVersion: 2`, a `vulnerabilities` object and numeric `metadata.vulnerabilities`; error
-text, empty JSON or partial output is `BLOCKED`, never a clean bill. Artifact mode hashes vendored
-copies in the supplied dist tree, validates trace entries that list them, and records the renderer
-artifact.
+Installed mode verifies that every lockfile entry exists on disk at the locked version and blocks
+any installed package that is absent from the lockfile. Any drift, missing package or unknown
+vendored hash is `BLOCKED` (`2`). Audit mode requires `auditReportVersion: 2`, a `vulnerabilities`
+object and numeric `metadata.vulnerabilities` whose severity counts sum to `total`; error text,
+empty JSON, contradictory counts or partial output is `BLOCKED`, never a clean bill. Artifact mode
+hashes vendored copies in the supplied dist tree, hashes trace-resolved compiled dependencies
+outside that tree against the same inventory, and verifies the renderer fingerprint against the
+current build/dependency evidence before marking it verified.
 
 `tests/unit/auth/dependency-advisories.test.ts` covers the version boundaries, each affected copy
 path, drift/unknown/missing evidence, audit validation and artifact scanning. The former pure
